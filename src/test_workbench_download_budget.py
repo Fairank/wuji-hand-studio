@@ -27,6 +27,62 @@ class DownloadBudgetTests(unittest.TestCase):
     def store(self,**kwargs):return module.WorkbenchRelease(self.data,'0.2.29',runner=self.network,**kwargs)
     def no_stage(self):self.assertEqual(list((self.data/'updates/versions').glob('.prepare-*')),[])
 
+    def test_timeout_recovers_with_verified_range(self):
+        calls=[]
+        class Interrupted(Response):
+            def read(inner,amount=-1):
+                if inner.tell():raise TimeoutError()
+                return super().read(amount)
+        def transport(request,timeout):
+            calls.append(request.get_header('Range'))
+            if len(calls)==1:raise TimeoutError('handshake')
+            if len(calls)==2:return Interrupted(self.payload,self.url)
+            r=Response(self.payload[65536:],self.url,status=206)
+            r.headers['Content-Range']=f'bytes 65536-{len(self.payload)-1}/{len(self.payload)}'
+            return r
+        store=self.store();store.runner=transport
+        with patch.object(module.time,'sleep'):
+            packet=store.prepare(self.release)
+        self.assertEqual(calls,[None,None,'bytes=65536-'])
+        self.assertEqual(Path(packet['installer']).read_bytes(),self.payload)
+
+    def test_resume_survives_reopen_and_rejects_wrong_range(self):
+        stop=threading.Event()
+        def cancel(p):
+            if p['received_bytes']:stop.set()
+        with self.assertRaisesRegex(module.WorkbenchReleaseError,'cancelled'):
+            self.store().prepare(self.release,progress=cancel,cancel_event=stop)
+        def mismatch(request,timeout):
+            self.assertEqual(request.get_header('Range'),'bytes=65536-')
+            r=Response(self.payload[65536:],self.url,status=206)
+            r.headers['Content-Range']=f'bytes 1-{len(self.payload)-1}/{len(self.payload)}'
+            return r
+        store=self.store();store.runner=mismatch
+        with self.assertRaisesRegex(module.WorkbenchReleaseError,'range'):
+            store.prepare(self.release)
+        self.assertFalse((store.versions/VERSION).exists())
+        self.assertTrue(self.store().prepare(self.release)['prepared'])
+
+    def test_full_response_to_range_restarts_without_appending(self):
+        stop=threading.Event()
+        def cancel(p):
+            if p['received_bytes']:stop.set()
+        with self.assertRaisesRegex(module.WorkbenchReleaseError,'cancelled'):
+            self.store().prepare(self.release,progress=cancel,cancel_event=stop)
+        self.assertTrue(self.store().prepare(self.release)['prepared'])
+        self.assertEqual(self.network.calls[-1][1]['Range'],'bytes=65536-')
+
+    def test_different_digest_does_not_adopt_partial_file(self):
+        stop=threading.Event()
+        def cancel(p):
+            if p['received_bytes']:stop.set()
+        with self.assertRaisesRegex(module.WorkbenchReleaseError,'cancelled'):
+            self.store().prepare(self.release,progress=cancel,cancel_event=stop)
+        newer=self.payload[:-1]+b'Z'
+        self.network.responses[self.url]=newer
+        self.assertTrue(self.store().prepare(release(newer))['prepared'])
+        self.assertNotIn('Range',self.network.calls[-1][1])
+
     def test_default_progressing_transfer_can_exceed_old_three_minute_limit(self):
         self.network.responses[self.url]=lambda url:Response(self.payload,url,after_read=self.advance)
         store=self.store();events=[]

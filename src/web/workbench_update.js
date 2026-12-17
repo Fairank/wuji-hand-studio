@@ -12,8 +12,12 @@
  <div id="wbu-progress-wrap" hidden><div class="wbu-progress-heading"><span id="wbu-progress-label"></span><span id="wbu-progress-detail"></span></div><progress id="wbu-progress" max="100" aria-labelledby="wbu-progress-label"></progress></div>
  <p id="wbu-checked-at" class="wbu-meta"></p>`;
  const errorDetails=document.createElement('details');errorDetails.id='wbu-error-details';errorDetails.hidden=true;errorDetails.innerHTML='<summary id="wbu-error-details-label"></summary><pre id="wbu-error-details-text"></pre>';card.querySelector('#wbu-error').after(errorDetails);
- host.prepend(card);const updateEntry=window.parent===window&&!new URLSearchParams(location.search).has('task_view')?document.createElement('button'):null;if(updateEntry){updateEntry.id='desktop-software-update';updateEntry.type='button';updateEntry.className='desktop-menu-row';updateEntry.onclick=open;document.getElementById('desktop-settings')?.after(updateEntry);}const $=id=>card.querySelector('#'+id);
- let data=null,fresh=false,loading=null,pending='',pendingDispatched=false,transportError='',actionError='',actionErrorStage='',lastAttempt=0,revision=0,destroyed=false,wasVisible=false,sheet=null,applyUnconfirmed=false;
+ function mount(){
+  const bar=host.querySelector?.('.update-checks');
+  if(bar)bar.after(card);else host.prepend(card);
+ }
+ mount();const updateEntry=window.parent===window&&!new URLSearchParams(location.search).has('task_view')?document.createElement('button'):null;if(updateEntry){updateEntry.id='desktop-software-update';updateEntry.type='button';updateEntry.className='desktop-menu-row';updateEntry.onclick=open;document.getElementById('desktop-viewer')?.before(updateEntry);}const $=id=>card.querySelector('#'+id);
+ let data=null,fresh=false,loading=null,pending='',pendingDispatched=false,transportError='',actionError='',actionErrorStage='',lastAttempt=0,revision=0,destroyed=false,wasVisible=false,sheet=null,sheetObserver=null,applyUnconfirmed=false;
  const activePhases=new Set(['checking','downloading','applying']);
  const visible=()=>!document.hidden&&card.getClientRects().length>0;
  const text=(id,value)=>{if($(id).textContent!==value)$(id).textContent=value;};
@@ -32,6 +36,7 @@
   if((state.error_stage==='check'||/metadata/.test(value))&&/timed out|timeout|\bstall(?:ed|ing)?\b/.test(value))return t('检查版本时等待响应超时，请重新检查。','The version check timed out while waiting for a response. Check again.');
   if(/preparation timed out|download.*(?:timed out|timeout|deadline|time limit)|(?:deadline|time limit).*download/.test(value))return t('下载用时超过限制，已停止。可重新下载安装包。','The download exceeded its time limit and stopped. Download the installer again.');
   if(/\bstall(?:ed|ing)?\b|no (?:download )?progress|无进展/.test(value))return t('下载长时间没有收到新数据，已停止。请重试。','The download stopped because no new data arrived. Please retry.');
+  if(/restart was not verified/.test(value))return t('软件已安装，未能确认重启成功。请重新打开工作台并核对版本。','Installed, but the restart could not be verified. Reopen the workbench and check the version.');
   if(/installer stopped during preparation|installer exited with code 7\b/.test(value))return t('安装准备未完成。请查看详细记录后重试。','Installation stopped during preparation. Check the details and try again.');
   if(state.error_stage==='install'||/updat(?:e|er) helper|installer (?:failed|exit)|安装助手/.test(value))return t('安装未完成。请查看详细记录后重试。','Installation did not finish. Check the details and try again.');
   if(state.error_stage==='download'&&/timeout|timed out/.test(value))return t('下载等待数据超时，已停止。可重新下载安装包。','The download stopped while waiting for data. Download the installer again.');
@@ -55,7 +60,7 @@
   const labels={idle:['尚未检查','Not checked'],checking:['正在检查','Checking'],available:['有可用更新','Update available'],up_to_date:['已是最新版本','Up to date'],unpublished:['尚无正式版更新','No stable release'],downloading:['正在下载','Downloading'],ready:['安装包已就绪','Installer ready'],applying:['正在准备安装','Preparing installation'],completed:['更新已完成','Update complete'],error:['需要重试','Retry needed'],unknown:['状态待核对','Status unverified']};
   if(updateEntry)updateEntry.textContent=t('软件更新','Software update');if(sheet)sheet.setLabels({title:t('软件更新','Software update'),closeLabel:t('关闭','Close')});text('wbu-title',t('工作台软件','Workbench software'));text('wbu-description',t('更新工作台及其随包组件，保留用户资料。','Update the workbench and the components included in its installer while keeping your data.'));
   card.dataset.phase=phase;card.dataset.busy=String(!!busy);card.setAttribute('aria-busy',String(!!busy));
-  text('wbu-current-label',t('当前版本','Current version'));text('wbu-current',s.current_version||'—');text('wbu-latest-label',t('可用版本','Available version'));text('wbu-latest',s.latest_version||'—');$('wbu-latest-row').hidden=!s.latest_version||phase==='unpublished';
+  text('wbu-current-label',t('当前版本','Current version'));text('wbu-current',s.current_version||'—');text('wbu-latest-label',t('可用版本','Available version'));text('wbu-latest',s.latest_version||'—');$('wbu-latest-row').hidden=!fresh||!newer(s.latest_version,s.current_version)||phase==='unpublished';
   const completed=fresh&&phase==='up_to_date'&&!s.available&&!s.error&&!newer(s.latest_version,s.current_version)&&version(s.completed_version)&&s.completed_version===s.current_version;
   const rawError=phase==='applying'&&!fresh?'':transportError||actionError||(fresh&&s.error)||'';
   const message=applyUnconfirmed?t('请等待工作台重新打开，再核对安装结果。','Wait for the workbench to reopen, then check the installation result.')
@@ -69,11 +74,12 @@
   $('wbu-message').hidden=!message;text('wbu-message',message);
   $('wbu-error').hidden=!rawError;text('wbu-error',rawError?userError(rawError,transportError?{}:actionError?{error_stage:actionErrorStage}:s):'');
   errorDetails.hidden=!rawError;text('wbu-error-details-label',t('查看错误详情','View error details'));text('wbu-error-details-text',String(rawError).slice(0,1600));if(!rawError)errorDetails.open=false;progress(pending?{}:s,phase);
-  text('wbu-check',!fresh?t('重新读取状态','Reload status'):t('检查更新','Check updates'));
+  text('wbu-check',!fresh?t('重新读取工作台状态','Reload workbench status'):t('检查更新','Check updates'));
   text('wbu-prepare',s.error_stage==='download'||actionError&&actionErrorStage==='download'?t('重新下载安装包','Download installer again'):t('下载安装包','Download installer'));
   text('wbu-apply',t('重启并安装','Restart and install'));
   $('wbu-check').disabled=!!busy;$('wbu-prepare').hidden=phase==='ready'||phase==='applying'||!s.available&&phase!=='downloading';$('wbu-prepare').disabled=!fresh||!!busy||s.supported!==true||s.available!==true||phase==='ready'||phase==='applying';
   $('wbu-apply').hidden=!ready&&phase!=='applying';$('wbu-apply').disabled=!fresh||!!busy||s.supported!==true||!ready||s.can_apply!==true;
+  window.WujiSettings?.setCheck?.($('wbu-check'),fresh?()=>act('workbench_update_check'):null);
   const stamp=checkedAt(s.checked_at);$('wbu-checked-at').hidden=!stamp;text('wbu-checked-at',stamp?t('上次检查 ','Last checked ')+stamp:'');
  }
  async function refresh(){
@@ -92,7 +98,10 @@
    dispatched=true;pendingDispatched=true;const sent=await fetch('/api/action',{method:'POST',headers:{'Content-Type':'application/json','X-Console-Token':state.csrf},body:JSON.stringify({name}),signal:AbortSignal.timeout(15000)});rejected=!sent.ok;const body=await sent.json();if(own!==revision)return;
    if(!sent.ok||body.ok!==true){rejected=true;throw Error(body.error||'Software update action failed');}accept(body.workbench_update);
   }catch(error){if(own===revision){fresh=false;applyUnconfirmed=name==='workbench_update_apply'&&dispatched&&!rejected;actionError=applyUnconfirmed?'':error.message||'Software update action failed';}}
-  finally{if(own===revision){pending='';pendingDispatched=false;render();}}
+  finally{if(own===revision){
+   pending='';pendingDispatched=false;render();
+   if(rejected&&name==='workbench_update_apply')await refresh();
+  }}
  }
  $('wbu-check').onclick=()=>fresh?act('workbench_update_check'):refresh();$('wbu-prepare').onclick=()=>act('workbench_update_prepare');$('wbu-apply').onclick=()=>act('workbench_update_apply');
  function open(){
@@ -100,16 +109,24 @@
   if(!sheet){
    if(!window.HandWorkbenchSheet)return;
    sheet=window.HandWorkbenchSheet.create({id:'workbench-update-sheet',title:t('软件更新','Software update')});sheet.element.classList.add('wbu-sheet');
-   sheet.element.addEventListener('close',()=>{if(!sheet.element.open&&!destroyed){host.prepend(card);syncVisibility();}});
+   // The native close event can wait for a frame when the window is hidden.
+   const restore=()=>{
+    if(!destroyed&&!sheet.element.open&&sheet.body.contains(card)){
+     mount();render();syncVisibility();
+    }
+   };
+   sheet.element.addEventListener('close',restore);
+   sheetObserver=new MutationObserver(restore);
+   sheetObserver.observe(sheet.element,{attributes:true,attributeFilter:['open']});
   }
   document.getElementById('desktop-menu')?.close();sheet.body.append(card);sheet.open();render();refresh();
  }
- function syncVisibility(){if(destroyed)return;const now=visible();if(now&&!wasVisible&&Date.now()-lastAttempt>1000)refresh();wasVisible=now;}
+ function syncVisibility(){if(destroyed)return;const now=visible();if(updateEntry)updateEntry.hidden=now&&card.parentElement===host;if(now&&!wasVisible&&Date.now()-lastAttempt>1000)refresh();wasVisible=now;}
  const observer=new MutationObserver(syncVisibility);for(let node=host;node;node=node.parentElement)observer.observe(node,{attributes:true,attributeFilter:['hidden','class','style']});
  const onLanguage=()=>render();
  const onOffline=()=>{applyUnconfirmed=applyUnconfirmed||pending==='workbench_update_apply'&&pendingDispatched||data?.phase==='applying';revision++;loading=null;pending='';pendingDispatched=false;fresh=false;transportError=t('工作台服务已离线，请重新读取更新状态。','Workbench service is offline. Reload update status.');actionError='';render();};
  window.addEventListener('wuji-language',onLanguage);window.addEventListener('console-offline',onOffline);window.addEventListener('workspace-page',syncVisibility);document.addEventListener('visibilitychange',syncVisibility);
  const timer=setInterval(()=>{const busy=data?.busy||activePhases.has(data?.phase),due=Date.now()-lastAttempt>=(busy?900:5900);if(due&&(busy||visible()))refresh();},1000);
- window.WujiWorkbenchUpdate={refresh,snapshot:()=>({data,fresh}),open,showInSettings(){if(!destroyed)window.WujiSettings.reveal('updates',$('wbu-title'));},destroy(){destroyed=true;revision++;loading=null;clearInterval(timer);observer.disconnect();window.removeEventListener('wuji-language',onLanguage);window.removeEventListener('console-offline',onOffline);window.removeEventListener('workspace-page',syncVisibility);document.removeEventListener('visibilitychange',syncVisibility);sheet?.destroy();updateEntry?.remove();card.remove();}};
- render();refresh();
+ window.WujiWorkbenchUpdate={refresh,snapshot:()=>({data,fresh}),open,showInSettings(){if(!destroyed)window.WujiSettings.reveal('updates',$('wbu-title'));},destroy(){window.WujiSettings?.setCheck?.($('wbu-check'),null);destroyed=true;revision++;loading=null;clearInterval(timer);observer.disconnect();window.removeEventListener('wuji-language',onLanguage);window.removeEventListener('console-offline',onOffline);window.removeEventListener('workspace-page',syncVisibility);document.removeEventListener('visibilitychange',syncVisibility);sheetObserver?.disconnect();sheet?.destroy();updateEntry?.remove();card.remove();}};
+ render();refresh();syncVisibility();
 })();

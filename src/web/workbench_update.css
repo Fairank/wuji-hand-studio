@@ -7,6 +7,11 @@
 .update-versions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;padding:13px 0;border-block:1px solid var(--wb-line)}
 .update-versions>div{display:grid;gap:5px;min-width:0}.update-versions span{color:var(--wb-sub);font-size:11px}.update-versions strong{font-size:15px;font-weight:600;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
 .update-actions{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-top:14px}
+.update-checks{display:flex;justify-content:flex-end;grid-column:1/-1;margin-bottom:12px}
+.update-checks[hidden],.update-actions:not(:has(>button:not([hidden]))){display:none!important}
+html .update-checks button.primary{min-height:36px;padding:8px 15px;border:0;border-radius:10px;background:#007aff;color:white;font-size:13px;font-weight:500;box-shadow:none}
+html .update-checks button.primary:disabled{background:var(--ui-fill);color:var(--ui-sub);cursor:default}
+.update-versions:has(>div[hidden]){grid-template-columns:1fr}
 html .update-card .update-actions button{min-height:36px;padding:8px 13px;border:1px solid var(--ui-line);border-radius:10px;background:var(--ui-fill);color:var(--ui-ink);font-size:12px;font-weight:500;line-height:1.4;box-shadow:none}
 html .update-card .update-actions button.primary{background:#007aff;color:#fff;border-color:transparent}
 html .update-card .update-actions button:not(:disabled):hover{filter:brightness(.97);border-color:#85858b60}

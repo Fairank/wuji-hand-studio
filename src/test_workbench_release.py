@@ -202,8 +202,54 @@ class WorkbenchReleaseTests(unittest.TestCase):
         self.assertEqual(self.store.prepare(self.release)['installer'], first['installer'])
         self.assertEqual(len(self.network.calls), calls)
         Path(first['installer']).write_bytes(PAYLOAD[:-1] + b'X')
-        with self.assertRaisesRegex(WorkbenchReleaseError, 'SHA-256'):
-            self.store.prepare(self.release)
+        repaired=self.store.prepare(self.release)
+        self.assertEqual(len(self.network.calls),calls+1)
+        self.assertEqual(Path(repaired['installer']).read_bytes(),PAYLOAD)
+        saved=list((self.data/'updates/retired').glob('*/package/'+NAME))
+        self.assertEqual([p.read_bytes() for p in saved],[PAYLOAD[:-1]+b'X'])
+
+    def test_damaged_packet_is_kept_when_replacement_transfer_fails(self):
+        path=Path(self.store.prepare(self.release)['installer'])
+        path.write_bytes(b'truncated')
+        self.network.responses[self.url]=URLError('no network')
+        with self.assertRaises(URLError):self.store.prepare(self.release)
+        self.no_partial()
+        self.network.responses[self.url]=PAYLOAD
+        self.assertTrue(self.store.prepare(self.release)['prepared'])
+        self.assertEqual(path.read_bytes(),PAYLOAD)
+        self.assertEqual(next((self.data/'updates/retired').glob('*/package/'+NAME)).read_bytes(),b'truncated')
+
+    def test_replacement_stage_or_download_is_never_published_or_deleted(self):
+        for boundary in ('directory','file'):
+            with self.subTest(boundary=boundary):
+                touched=[]
+                def replace(progress):
+                    if progress['stage']!='verifying':return
+                    stage=next(self.store.versions.glob('.prepare-*'))
+                    if boundary=='directory':
+                        stage.rename(self.data/'original')
+                        stage.mkdir()
+                    else:
+                        (stage/NAME).rename(self.data/'original-installer')
+                    (stage/NAME).write_bytes(PAYLOAD)
+                    touched.append(stage)
+                with self.assertRaises(WorkbenchReleaseError):
+                    self.store.prepare(self.release,progress=replace)
+                self.assertFalse((self.store.versions/VERSION).exists())
+                self.assertEqual((touched[0]/NAME).read_bytes(),PAYLOAD)
+                touched[0].rename(self.data/('other-'+boundary))
+
+    def test_replaced_packet_cannot_be_retired_by_a_stale_check(self):
+        packet=Path(self.store.prepare(self.release)['installer']).parent
+        def swap(progress):
+            if progress['stage']!='verifying':return
+            packet.rename(self.data/'original')
+            packet.mkdir()
+            (packet/'manifest.json').write_bytes((self.data/'original/manifest.json').read_bytes())
+            (packet/NAME).write_bytes(b'other attempt')
+        with self.assertRaises(WorkbenchReleaseError):
+            self.store.prepare(self.release,progress=swap)
+        self.assertEqual((packet/NAME).read_bytes(),b'other attempt')
 
     def test_existing_invalid_manifest_is_not_overwritten(self):
         prepared = self.store.prepare(self.release)

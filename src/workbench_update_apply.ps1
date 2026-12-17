@@ -5,6 +5,7 @@ $plan=$null
 $resultValidated=$false
 $versionVerified=$false
 $launchStarted=$false
+$readyVerified=$false
 $applicationExited=$false
 $installerExitCode=$null
 $setupLog=$null
@@ -12,6 +13,20 @@ function PlainPath([string]$path) {
     $item=Get-Item -LiteralPath $path -Force
     if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw 'Update paths must not be redirects' }
     return $item
+}
+function InstallerPath {
+    [void](PlainPath $root);[void](PlainPath $updates)
+    $folder=$updates
+    if ($null -ne $plan.versioned -and $plan.versioned -isnot [bool]) { throw 'Invalid update layout' }
+    if ($plan.versioned) {
+        $versions=Join-Path $updates 'versions'
+        [void](PlainPath $versions)
+        $folder=Join-Path $versions $plan.version
+        [void](PlainPath $folder)
+    }
+    $file=Join-Path $folder ('HandWorkbench-'+$plan.version+'-windows-x64-setup.exe')
+    if ($plan.installer -ne $file) { throw 'Unexpected staged installer path' }
+    return $file
 }
 function AssertSetupLogVacant {
     if (Get-Item -LiteralPath $setupLog -Force -ErrorAction SilentlyContinue) {
@@ -27,12 +42,47 @@ function SetupLogName {
 function Result([string]$phase,[string]$errorText='') {
     if ($null -eq $plan -or -not $resultValidated) { return }
     $record=@{token=$plan.token;phase=$phase;version=$plan.version;sha256=$plan.sha256;error=$errorText;version_verified=$versionVerified;launch_started=$launchStarted;at=[DateTime]::UtcNow.ToString('o')}
+    $record.ready_verified=$readyVerified
+    if ($launchStarted) { $record.launched_pid=$restarted.Id }
     if ($null -ne $installerExitCode) {
         $record.installer_exit_code=$installerExitCode
         $logName=SetupLogName
         if ($logName) { $record.setup_log=$logName }
     }
     [IO.File]::WriteAllText($plan.result_file,($record|ConvertTo-Json -Compress),(New-Object Text.UTF8Encoding($false)))
+}
+function Wait-WorkbenchReady($process) {
+    # A successful process creation can be followed by a startup failure.
+    # Read only the listener announced by this exact new desktop process.
+    $watch=[Diagnostics.Stopwatch]::StartNew()
+    $windowFile=Join-Path $root 'native-window.json'
+    while ($watch.Elapsed.TotalSeconds -lt 60) {
+        if ($process.HasExited) { throw 'Updated application exited before becoming ready' }
+        $windowState=$null
+        try {
+            $entry=PlainPath $windowFile
+            if ($entry.Length -le 65536) {
+                $windowState=Get-Content -Raw -Encoding UTF8 -LiteralPath $windowFile | ConvertFrom-Json
+            }
+        } catch { $windowState=$null }
+        if ($windowState.pid -eq $process.Id -and ($windowState.port -is [int] -or $windowState.port -is [long]) -and $windowState.port -ge 1024 -and $windowState.port -le 65535) {
+            $probe=$null
+            try {
+                $probe=Invoke-RestMethod -Uri ('http://127.0.0.1:'+$windowState.port+'/api/desktop') -MaximumRedirection 0 -TimeoutSec 2
+            } catch { $probe=$null }
+            if ($null -ne $probe) {
+                if ($probe.native -ne $true -or $probe.edition -cne 'workbench' -or $probe.version -cne $plan.version -or [int]$probe.pid -ne $process.Id -or [IO.Path]::GetFullPath($probe.data_dir) -ne $root) {
+                    throw 'Updated application identity changed during restart'
+                }
+                if ($probe.ready -is [bool] -and $probe.ready) {
+                    if ($process.HasExited -or $process.Path -ne $exe) { throw 'Updated application process changed' }
+                    return
+                }
+            }
+        }
+        Start-Sleep -Milliseconds 250
+    }
+    throw 'Timed out waiting for the updated application window'
 }
 try {
     $file=PlainPath $PlanFile
@@ -49,8 +99,7 @@ try {
     $resultValidated=$true
     $setupLog=Join-Path $updates ('apply-'+$plan.token+'.setup.log')
     AssertSetupLogVacant
-    $installer=Join-Path $updates ('HandWorkbench-'+$plan.version+'-windows-x64-setup.exe')
-    if ($plan.installer -ne $installer) { throw 'Unexpected staged installer path' }
+    $installer=InstallerPath
     $payload=PlainPath $installer
     if ($payload.Length -le 2 -or $payload.Length -gt 1073741824 -or (Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash.ToLowerInvariant() -cne $plan.sha256) { throw 'Installer hash or size mismatch' }
     $exe=[IO.Path]::GetFullPath($plan.executable)
@@ -69,9 +118,13 @@ try {
     # Each server request has one 10 s budget, including discovery yielding,
     # hash/preflight and close cleanup. The client leaves response headroom.
     # A timeout is a failed attempt; never retry close/install automatically.
-    $request=@{operation='prepare_update';version=$plan.version;sha256=$plan.sha256}|ConvertTo-Json -Compress
+    $request=@{operation='prepare_update';version=$plan.version;sha256=$plan.sha256;versioned=[bool]$plan.versioned}|ConvertTo-Json -Compress
     $ready=Invoke-RestMethod -Uri ($base+'/api/desktop') -Method Post -Headers $headers -ContentType 'application/json' -Body $request -TimeoutSec 15
-    if (-not $ready.ok -or $ready.sha256 -cne $plan.sha256) { throw 'Application update preflight failed' }
+    if (-not $ready.ok -or $ready.sha256 -cne $plan.sha256 -or $ready.installer -ne $installer) { throw 'Application update preflight failed' }
+    $owner=Get-Process -Id $info.pid -ErrorAction Stop
+    if (-not $owner -or $owner.StartTime.ToUniversalTime().Ticks -ne $started -or $owner.Path -ne $exe) {
+        throw 'The original workbench was replaced before closing'
+    }
     if ($ValidateOnly) { Result 'validated';exit 0 }
     $request=@{operation='close_idle'}|ConvertTo-Json -Compress
     try {
@@ -88,6 +141,7 @@ try {
         Start-Sleep -Milliseconds 200
     }
     $applicationExited=$true
+    $installer=InstallerPath
     [void](PlainPath $installer)
     if ((Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash.ToLowerInvariant() -cne $plan.sha256) { throw 'Installer changed after preflight' }
     [void](PlainPath $root);[void](PlainPath $updates)
@@ -115,10 +169,13 @@ try {
     $restarted=Start-Process -FilePath $exe -WindowStyle Normal -PassThru
     if ($null -eq $restarted -or $restarted.Id -le 0) { throw 'Updated application did not start' }
     $launchStarted=$true
+    Wait-WorkbenchReady $restarted
+    $readyVerified=$true
     Result 'installed'
     exit 0
 } catch {
     $failureText=$_.Exception.Message
+    if ($versionVerified -and !$readyVerified) { $failureText='Installation succeeded, but restart was not verified. '+$failureText }
     try { Result 'error' $failureText } catch { }
     if ($applicationExited) {
         # The original window is gone. Use the system dialog so this failure

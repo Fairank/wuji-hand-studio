@@ -37,10 +37,22 @@ function Invoke-RestMethod {
     param($Uri,$TimeoutSec,$Method,$Headers,$ContentType,$Body)
     $operation=if ($Body) { ($Body|ConvertFrom-Json).operation } else { 'read' }
     RecordEvent @{kind='api';uri=$Uri;operation=$operation}
+    if ($global:fixtureClosed) {
+        if ($global:fixture.case -eq 'slow-ready' -and !$global:polled) {
+            $global:polled=$true
+            return @{native=$true;edition='workbench';version='0.2.45';pid=23456;data_dir=$global:fixture.data;ready=$false}
+        }
+        $reply=@{native=$true;edition='workbench';version='0.2.45';pid=23456;data_dir=$global:fixture.data;ready=$true}
+        if ($global:fixture.case -eq 'replaced') { $reply.pid=23457 }
+        if ($global:fixture.case -eq 'wrong-data') { $reply.data_dir=$global:fixture.exe }
+        return $reply
+    }
     if ($Uri.EndsWith('/api/state')) { return @{csrf='synthetic-token'} }
     if ($operation -eq 'prepare_update') {
+        $global:prepared=$true
         if ($global:fixture.case -eq 'preflight-failed') { throw 'Synthetic active device session' }
-        return @{ok=$true;sha256=$global:fixture.digest}
+        if ($global:fixture.case -eq 'versioned' -and !($Body|ConvertFrom-Json).versioned) { throw 'Missing layout' }
+        return @{ok=$true;sha256=$global:fixture.digest;installer=$global:fixture.installer}
     }
     if ($operation -eq 'close_idle') {
         if ($global:fixture.case -eq 'close-failed') { throw 'Synthetic app refuses idle close' }
@@ -52,6 +64,9 @@ function Invoke-RestMethod {
 function Get-Process {
     param($Id,$ErrorAction)
     if ($global:fixtureClosed) { return $null }
+    if ($global:prepared -and $global:fixture.case -eq 'old-replaced') {
+        return [pscustomobject]@{Path=$global:fixture.exe;StartTime=[datetime]'2026-01-01T00:01:00Z'}
+    }
     return [pscustomobject]@{Path=$global:fixture.exe;StartTime=[datetime]'2026-01-01T00:00:00Z'}
 }
 function Start-Process {
@@ -75,7 +90,8 @@ function Start-Process {
     }
     if ($global:fixture.case -eq 'restart-failed') { throw 'Synthetic application start failure' }
     if ($global:fixture.case -eq 'restart-no-pid') { return @{Id=0} }
-    return @{Id=23456}
+    [IO.File]::WriteAllText((Join-Path $global:fixture.data 'native-window.json'),'{"port":18781,"pid":23456}')
+    return @{Id=23456;Path=$global:fixture.exe;HasExited=($global:fixture.case -eq 'exited');ExitCode=1}
 }
 if ($global:fixture.case -eq 'validate-only') {
     & $global:fixture.helper -PlanFile $global:fixture.plan -ValidateOnly
@@ -94,6 +110,9 @@ class UpdateHelperTests(unittest.TestCase):
             exe=root/'installed'/'HandWorkbench.exe';exe.parent.mkdir();exe.write_bytes(b'MZ not an application')
             edition=exe.parent/'_internal'/'edition.json';edition.parent.mkdir()
             installer=updates/'HandWorkbench-0.2.45-windows-x64-setup.exe'
+            if case=='versioned':
+                installer=updates/'versions'/'0.2.45'/installer.name
+                installer.parent.mkdir(parents=True)
             payload=b'MZ SYNTHETIC INSTALLER, NEVER EXECUTED';installer.write_bytes(payload)
             digest=hashlib.sha256(payload).hexdigest();token='a'*32
             result=updates/('apply-'+token+'.result.json');plan=updates/('apply-'+token+'.json')
@@ -101,7 +120,7 @@ class UpdateHelperTests(unittest.TestCase):
             if case=='existing-setup-log':setup_log.write_text('preserve old failure',encoding='utf-8')
             plan.write_text(json.dumps(dict(schema=1,app_id='44DF38B2-39A0-491F-B154-E587231C83CE',
                 repository='Fairank/wuji-hand-studio',token=token,sha256='0'*64 if case=='bad-hash' else digest,
-                version='0.2.45',old_version='0.2.44',data_dir=str(data),result_file=str(result),
+                version='0.2.45',old_version='0.2.44',versioned=case=='versioned',data_dir=str(data),result_file=str(result),
                 installer=str(installer),executable=str(exe),origin='http://127.0.0.1:8781',expected_app_pid=12345)),encoding='utf-8')
             events=root/'events.jsonl';events.write_text('',encoding='utf-8')
             config=root/'fixture.json';config.write_text(json.dumps(dict(case=case,data=str(data),exe=str(exe),
@@ -126,8 +145,10 @@ class UpdateHelperTests(unittest.TestCase):
         code,report,trace=self.run_case('success')
         self.assertEqual(code,0);self.assertEqual(report['phase'],'installed')
         self.assertTrue(report['version_verified']);self.assertTrue(report['launch_started'])
-        self.assertEqual([r['kind'] for r in trace],['api','api','api','api','installer','application'])
-        installer=trace[-2]
+        self.assertTrue(report['ready_verified'])
+        self.assertEqual([r['kind'] for r in trace],['api','api','api','api','installer','application','api'])
+        self.assertEqual(trace[-1]['uri'],'http://127.0.0.1:18781/api/desktop')
+        installer=trace[-3]
         self.assertIn('/SILENT',installer['arguments']);self.assertNotIn('/VERYSILENT',installer['arguments'])
         self.assertIn('/NOCLOSEAPPLICATIONS',installer['arguments']);self.assertIn('/NORESTARTAPPLICATIONS',installer['arguments'])
         setup_log=Path(installer['path']).with_name('apply-'+report['token']+'.setup.log')
@@ -135,7 +156,31 @@ class UpdateHelperTests(unittest.TestCase):
         self.assertEqual(report['setup_log'],setup_log.name)
         self.assertEqual(report['installer_exit_code'],0)
         self.assertEqual(installer['style'],'Normal');self.assertTrue(installer['wait'])
-        self.assertEqual(trace[-1]['style'],'Normal');self.assertFalse(trace[-1]['wait'])
+        self.assertEqual(trace[-2]['style'],'Normal');self.assertFalse(trace[-2]['wait'])
+
+    def test_replaced_running_app_is_not_closed(self):
+        code,report,trace=self.run_case('old-replaced')
+        self.assertEqual((code,report['phase']),(1,'error'))
+        self.assertNotIn('close_idle',[event.get('operation') for event in trace])
+        self.assertFalse(report['launch_started'])
+
+    def test_versioned_packet_is_installed_in_place(self):
+        code,report,trace=self.run_case('versioned')
+        self.assertEqual((code,report['phase']),(0,'installed'))
+        self.assertEqual(Path(trace[-3]['path']).parent.name,'0.2.45')
+
+    def test_restart_requires_ready_matching_process_and_profile(self):
+        for case in ('exited','wrong-data','replaced'):
+            with self.subTest(case=case):
+                code,report,trace=self.run_case(case)
+                self.assertEqual((code,report['phase']),(1,'error'))
+                self.assertTrue(report['version_verified'])
+                self.assertFalse(report['ready_verified'])
+                self.assertEqual(trace[-1]['kind'],'error-dialog')
+        code,report,trace=self.run_case('slow-ready')
+        self.assertEqual(code,0)
+        self.assertTrue(report['ready_verified'])
+        self.assertEqual([r['kind'] for r in trace[-3:]],['application','api','api'])
 
     def test_validation_only_never_installs_or_restarts(self):
         code,report,trace=self.run_case('validate-only')

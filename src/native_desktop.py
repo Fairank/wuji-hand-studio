@@ -15,6 +15,10 @@ from runtime_paths import DATA, RESOURCE, EDITION
 from desktop_lifecycle import needs_confirmation, close_sessions, close_block_reason
 from teleoperation_terminal import Terminal
 
+class LocalServiceError(RuntimeError):
+    """The desktop could not reserve a loopback listener."""
+
+
 class Instance:
     def __init__(self,name,title):
         from ctypes import wintypes
@@ -54,27 +58,36 @@ class NativeDesktop:
     def start_service(self):
         from console_server import ConsoleHTTPServer,Handler,Controller
         from pose_view import PoseView
-        ports=list(range(8781,8801))
+        # Keep the socket selected by Windows. Probing then reopening would
+        # race other processes, especially when Hyper-V excludes a whole range.
+        ports=[*range(8781,8801),0]
         explicit=os.environ.get('WUJI_STUDIO_PORT')
+        try:
+            saved=json.loads((DATA/'native-window.json').read_text(encoding='utf-8'))
+            if not isinstance(saved,dict):raise ValueError('Window preferences must be an object')
+            self.bounds=saved
+            port=saved.get('port')
+            if type(port) is int and 1024<=port<=65535:
+                ports=[port]+[p for p in ports if p!=port]
+        except (OSError,ValueError,TypeError):pass
         if explicit:ports=[int(explicit)]
-        else:
-            try:
-                saved=json.loads((DATA/'native-window.json').read_text(encoding='utf-8'))
-                if not isinstance(saved,dict):raise ValueError('Window preferences must be an object')
-                self.bounds=saved
-                port=saved.get('port')
-                if type(port) is int and port in ports:ports.remove(port);ports.insert(0,port)
-            except (OSError,ValueError,TypeError):pass
         for port in ports:
-            try:self.server=ConsoleHTTPServer(('127.0.0.1',port),Handler);break
-            except OSError:
-                if explicit:raise
-        if self.server is None:raise RuntimeError('No free local service port')
+            try:
+                self.server=ConsoleHTTPServer(('127.0.0.1',port),Handler)
+                break
+            except OSError as error:
+                if explicit or port==0:raise LocalServiceError('Cannot bind loopback port '+str(port)) from error
+        port=self.server.server_port
         self.origin=f'http://127.0.0.1:{port}'
         # Handler origin validation uses the actual listening port.
         import console_server
         console_server.PORT=port
         console_server.ORIGIN=self.origin
+        # Publish the successful bind even when no resize event occurs.
+        from cli_coordination import atomic
+        dimensions={k:v for k,v in self.bounds.items() if k in ('width','height') and type(v) is int}
+        try:atomic(DATA/'native-window.json',dict(dimensions,port=port,pid=os.getpid()))
+        except OSError:logging.exception('Could not persist the active service port')
         self.server.controller=Controller();self.server.pose=PoseView(self.server.controller)
         self.server.configure_official_cli()
         self.server.desktop=self
@@ -375,7 +388,7 @@ class NativeDesktop:
             pending=None
             try:
                 width,height=self.window.gui.get_size(self.window.uid)
-                state=dict(width=max(960,min(2560,width)),height=max(680,min(1600,height)),port=self.server.server_port)
+                state=dict(width=max(960,min(2560,width)),height=max(680,min(1600,height)),port=self.server.server_port,pid=os.getpid())
                 path=DATA/'native-window.json'
                 with tempfile.NamedTemporaryFile(mode='w',encoding='utf-8',dir=path.parent,prefix=path.name+'.',suffix='.tmp',delete=False) as stream:
                     pending=Path(stream.name)
@@ -447,8 +460,10 @@ def main():
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID('Fairank.'+name)
         logging.basicConfig(filename=str(DATA/'desktop.log'),encoding='utf-8',level=logging.INFO)
         app.run();return 0
-    except Exception:
+    except Exception as error:
         logging.exception('Native desktop startup failed')
-        ctypes.windll.user32.MessageBoxW(None,'桌面窗口启动失败。请确认已安装 Microsoft WebView2 Runtime，并查看 desktop.log。\nDesktop startup failed. Check WebView2 Runtime and desktop.log.',app.title,0x10)
+        reason=('无法启动本机服务，请检查端口占用或保留范围。 / Cannot bind a local service port.'
+                if isinstance(error,LocalServiceError) else '桌面窗口启动失败。 / Desktop startup failed.')
+        ctypes.windll.user32.MessageBoxW(None,reason+'\n'+str(DATA/'desktop.log'),app.title,0x10)
         return 1
     finally:instance.close()

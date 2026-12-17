@@ -27,7 +27,8 @@
   card.querySelector('#sdk-maintenance-latest').textContent=state?.release?.version||'—';
   card.setAttribute('aria-busy',String(busy));card.querySelector('progress').hidden=!busy;
   note.hidden=phase!=='external'||!!issue;note.textContent=t('在所选控制端更新官方 SDK，或切换到内置控制组件。','Update the official SDK on the selected controller, or select the built-in components.');
-  check.textContent=!fresh||failure?t('重新读取状态','Reload status'):state?.recovery_required?t('核对上次更新','Verify previous update'):t('检查更新','Check updates');check.disabled=busy;
+  check.textContent=!fresh||failure?t('重新读取组件状态','Reload component status'):state?.recovery_required?t('核对上次更新','Verify previous update'):t('检查更新','Check updates');check.disabled=busy;
+  window.WujiSettings?.setCheck?.(check,fresh&&!failure&&!state?.recovery_required?()=>act('sdk_release_check'):null);
   const canUpdate=fresh&&!failure&&state?.can_update===true&&state?.recovery_required!==true;
   update.textContent=t('更新组件','Update components');update.hidden=!canUpdate&&phase!=='updating';update.disabled=busy||!canUpdate;
   error.hidden=!issue||busy;error.dataset.kind=state?.recovery_required?'danger':'notice';error.textContent=issue?explain(issue):'';

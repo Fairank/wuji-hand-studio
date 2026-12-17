@@ -99,7 +99,7 @@ class OfficialCLI:
     def require_workbench_for(self,version):
         if version_order(version)<=version_order(LATEST_COMPATIBLE_CLI):
             return False
-        self._set(phase='requires_workbench',latest_version=version,available=False,newer_cli_available=True,
+        self._set(phase='requires_workbench',latest_version=version,upstream_version=version,available=False,newer_cli_available=False,
             checked_at=time.time(),checking=False,preparing=False,auto_update_pending=False,progress=None,error=None)
         return True
 
@@ -184,7 +184,7 @@ class OfficialCLI:
                 or current.get('source')=='bundled' and version_order(version)==version_order(current['version']))
             if available and self.require_workbench_for(version):
                 return
-            self._set(latest_version=version,available=available,checked_at=time.time(),checking=False)
+            self._set(latest_version=version,upstream_version=version,available=available,newer_cli_available=available,checked_at=time.time(),checking=False)
             if check_only or not available or automatic and saved.get('hold_version')==version:self._set(phase='checked');return
             from bridge_config import load_config
             config=load_config()

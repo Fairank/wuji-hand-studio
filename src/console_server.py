@@ -2073,6 +2073,7 @@ class Handler(BaseHTTPRequestHandler):
         assets['/device_maintenance.js']=('device_maintenance.js','text/javascript; charset=utf-8')
         assets['/device_maintenance.css']=('device_maintenance.css','text/css; charset=utf-8')
         assets['/sdk_maintenance.js']=('sdk_maintenance.js','text/javascript; charset=utf-8')
+        assets['/update_checks.js']=('update_checks.js','text/javascript; charset=utf-8')
         assets['/sdk_maintenance.css']=('sdk_maintenance.css','text/css; charset=utf-8')
         assets['/update_notifications.js']=('update_notifications.js','text/javascript; charset=utf-8')
         assets['/update_notifications.css']=('update_notifications.css','text/css; charset=utf-8')

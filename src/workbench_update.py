@@ -5,10 +5,8 @@ import json
 import os
 import re
 from pathlib import Path
-import shutil
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 import uuid
@@ -54,6 +52,8 @@ class WorkbenchUpdate:
             report=json.loads(result.read_text('utf-8-sig'))
             if not isinstance(report,dict) or any(report.get(k)!=plan[k] for k in ('token','version','sha256')) or report.get('phase')!='installed':return
             if report.get('launch_started') is not True or report.get('version_verified') is not True:return
+            if plan.get('require_ready') is True and (report.get('ready_verified') is not True
+                    or report.get('launched_pid')!=os.getpid()):return
             self.state['completed_version']=version
             if self.state['phase']=='idle':self.state['phase']='completed'
         except (OSError,ValueError,TypeError):return
@@ -77,7 +77,7 @@ class WorkbenchUpdate:
         with self.lock:
             # The helper records success after launching the new process. Allow
             # its exact result to arrive after this process's constructor.
-            if not self._completion_retired and not self.state.get('completed_version') and self._completion_reads<15 and time.monotonic()-self._completion_checked_at>=2:
+            if not self._completion_retired and not self.state.get('completed_version') and self._completion_reads<40 and time.monotonic()-self._completion_checked_at>=2:
                 self._restore_completed()
             result=copy.deepcopy(self.state)
             if self.result_file:
@@ -190,7 +190,7 @@ class WorkbenchUpdate:
             and prepared.get('sha256')==digest[7:].lower())
 
     def _stage_installer(self,prepared):
-        """Reuse the existing finite desktop prepare_update interface's layout."""
+        """Use the verified versioned packet in place, without a second installer."""
         version=prepared['version'];digest=prepared['sha256'];name='HandWorkbench-'+version+'-windows-x64-setup.exe'
         from desktop_tools import version_tuple
         version_tuple(version)
@@ -202,19 +202,7 @@ class WorkbenchUpdate:
             if stream.read(2)!=b'MZ':raise ValueError('Expected a Windows installer')
             stream.seek(0)
             if hashlib.file_digest(stream,'sha256').hexdigest()!=digest:raise ValueError('Prepared installer changed after download')
-        destination=self.data/'updates'/name
-        _directory(destination.parent)
-        _plain(destination,directory=False)
-        fd,temp=tempfile.mkstemp(prefix=name+'.',suffix='.partial',dir=destination.parent)
-        stage=Path(temp)
-        try:
-            with os.fdopen(fd,'wb') as output,source.open('rb') as incoming:
-                shutil.copyfileobj(incoming,output);output.flush();os.fsync(output.fileno())
-            with stage.open('rb') as stream:
-                if hashlib.file_digest(stream,'sha256').hexdigest()!=digest:raise ValueError('Installer changed while staging')
-            _plain(destination,directory=False);os.replace(stage,destination)
-        finally:stage.unlink(missing_ok=True)
-        return destination
+        return source
 
     def apply(self):
         from runtime_paths import RESOURCE
@@ -229,7 +217,14 @@ class WorkbenchUpdate:
             self._idle()
             update_remaining(deadline,self.clock)
             self._retire_completion()
-            prepared=copy.deepcopy(self.state['prepared']);installer=self._stage_installer(prepared)
+            prepared=copy.deepcopy(self.state['prepared'])
+            try:installer=self._stage_installer(prepared)
+            except (OSError,ValueError) as error:
+                # A previously verified packet can disappear or change on disk.
+                # Make an explicit repair possible without restarting the app.
+                self.state.update(phase='error',prepared=None,error=str(error)[:700],error_stage='download',
+                                  progress=None,cancelled=False)
+                raise
             update_remaining(deadline,self.clock)
             host=self.desktop();info=host.info()
             if info.get('native') is not True or info.get('edition')!=self.edition['name'] or info.get('pid')!=os.getpid() or Path(info.get('data_dir',''))!=self.data:
@@ -238,12 +233,12 @@ class WorkbenchUpdate:
             token=uuid.uuid4().hex;updates=self.data/'updates'
             plan_file=updates/('apply-'+token+'.json');result_file=updates/('apply-'+token+'.result.json')
             plan=dict(schema=1,app_id=APP_ID,repository=REPOSITORY,token=token,data_dir=str(self.data),
-                version=prepared['version'],sha256=prepared['sha256'],installer=str(installer),
+                version=prepared['version'],sha256=prepared['sha256'],installer=str(installer),versioned=True,
                 executable=str(Path(sys.executable).absolute()),origin=host.origin,expected_app_pid=os.getpid(),
                 old_version=self.edition['version'],result_file=str(result_file))
             atomic(plan_file,plan)
             atomic(updates/'last-application-update.json',dict(app_id=APP_ID,repository=REPOSITORY,
-                token=token,version=prepared['version'],sha256=prepared['sha256']))
+                token=token,version=prepared['version'],sha256=prepared['sha256'],require_ready=True))
             shell=Path(os.environ.get('SystemRoot',r'C:\Windows'))/'System32/WindowsPowerShell/v1.0/powershell.exe'
             script=RESOURCE/'workbench_update_apply.ps1'
             if not script.is_file():raise ValueError('Application updater is missing from this installation')

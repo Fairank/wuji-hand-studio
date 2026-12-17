@@ -100,7 +100,7 @@ def set_preference(owner,enabled):
 
 def run(owner,check_only,automatic):
     from native_cli import current_info,prepare,PINNED_VERSION
-    from official_cli import version_order
+    from official_cli import version_order,LATEST_COMPATIBLE_CLI
     from bridge_config import load_config
     from official_device_discovery import use_native
     retry_release(owner,automatic=automatic)
@@ -109,12 +109,20 @@ def run(owner,check_only,automatic):
     store=owner.native_store;document=store.fetch_release();value=document['tag_name'].removeprefix('v')
     saved=selection(store.folder)
     current_version=(saved.get('current') or {}).get('version',PINNED_VERSION)
+    upstream=value
+    if version_order(current_version)<version_order(LATEST_COMPATIBLE_CLI)<version_order(upstream):
+        # fetch_release(version) validates the exact stable tag and Windows asset.
+        # prepare() still verifies the archive and executable before activation.
+        if owner.closed.is_set():return
+        compatible=store.fetch_release(LATEST_COMPATIBLE_CLI)
+        if compatible.get('tag_name')=='v'+LATEST_COMPATIBLE_CLI:
+            document=compatible;value=LATEST_COMPATIBLE_CLI
     available=version_order(value)>version_order(current_version)
     if available and owner.require_workbench_for(value):
         return
     enabled=preference(owner)
     if automatic or not check_only:owner._set(auto_update_pending=False)
-    owner._set(latest_version=value,available=available,newer_cli_available=available,checked_at=time.time(),checking=False,
+    owner._set(latest_version=value,upstream_version=upstream,available=available,newer_cli_available=available,checked_at=time.time(),checking=False,
         auto_update=enabled,update_method='managed_native',progress=None)
     if (not available or check_only and not (automatic and enabled) or automatic and (not enabled or saved.get('hold_version')==value)):
         owner._set(phase='checked');return

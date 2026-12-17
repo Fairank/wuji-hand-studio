@@ -99,6 +99,13 @@ class DesktopToolsTests(unittest.TestCase):
             p=root/'updates/HandWorkbench-0.1.5-windows-x64-setup.exe';p.write_bytes(data)
             edition=dict(name='basic',version='0.1.4')
             self.assertEqual(verify_update(root,edition,'0.1.5',digest)['installer'],str(p))
+            for missing in (True,'true',1,'../'):
+                with self.assertRaises(ValueError):verify_update(root,edition,'0.1.5',digest,missing)
+            packet=p.parent/'versions'/'0.1.5'/p.name
+            packet.parent.mkdir(parents=True);packet.write_bytes(data)
+            self.assertEqual(verify_update(root,edition,'0.1.5',digest,True)['installer'],str(packet))
+            packet.write_bytes(data+b'changed')
+            with self.assertRaises(ValueError):verify_update(root,edition,'0.1.5',digest,True)
             for version,sha,ed in [('0.1.5','0'*64,edition),('0.1.3',digest,edition),('../0.1.5',digest,edition),('0.1.5',digest,dict(name='workbench',version='0.1.6'))]:
                 with self.assertRaises(ValueError):verify_update(root,ed,version,sha)
             p.write_bytes(b'not an exe')

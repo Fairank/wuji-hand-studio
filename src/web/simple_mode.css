@@ -16,16 +16,13 @@ html body .experience-mode>button[aria-checked=true]{color:var(--wb-ink);font-we
 html[data-experience=simple] .directory :is([data-page=devices],.nav-advanced){display:none!important}
 html[data-experience=simple] .directory [data-page=devices][aria-current=page]{display:flex!important}
 html[data-experience=simple] .directory .nav-advanced:has([aria-current=page]){display:block!important}
+html[data-experience=simple] #page-connection .hub-tabs:has(>#hub-tab-official[aria-selected=true]){display:none!important}
 html[data-experience=simple] :is(#hub-tab-retarget:not([aria-selected=true]),.cr-device-checks:not([open]),.experience-advanced){display:none!important}
 
-.experience-settings{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:15px 0 19px;margin-bottom:20px;border-bottom:1px solid var(--wb-line);color:var(--wb-ink);font-size:13px}
-html .experience-settings button{min-height:36px;padding:8px 12px;font-size:12px;border:1px solid var(--wb-line);border-radius:10px;background:var(--wb-group);color:var(--wb-ink);box-shadow:none}
 .experience-home{color:var(--wb-ink)}
-html .experience-home>.page-heading{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px 20px;margin-bottom:26px;align-items:center}
+html .experience-home>.page-heading{display:grid;grid-template-columns:minmax(0,1fr);gap:6px;margin-bottom:26px;align-items:center}
 html .experience-home>.page-heading h2{font-size:23px;line-height:1.3;letter-spacing:-.4px;margin:0}
 html .experience-home>.page-heading p{grid-column:1;grid-row:2;font-size:12px;line-height:1.6;margin:0;max-width:65ch}
-html .experience-home .experience-browse{grid-column:2;grid-row:1/3;align-self:center;font:inherit;font-size:12px;min-height:34px;padding:7px 12px;border:1px solid var(--wb-line);border-radius:9px;background:var(--wb-group);color:var(--wb-ink);box-shadow:none;white-space:nowrap;transition:transform .18s cubic-bezier(.2,.85,.3,1.08),background-color .18s ease}
-html .experience-home .experience-browse:hover{background:var(--wb-card)}html .experience-home .experience-browse:active{transform:scale(.975)}
 .experience-device-center{display:grid;grid-template-columns:230px minmax(0,1fr);gap:24px;align-items:start;min-width:0}
 .experience-history-dock,.experience-discovery-dock{min-width:0}
 .experience-history-dock{border-right:1px solid var(--wb-line);min-height:300px}
@@ -34,9 +31,9 @@ html body[data-page=home] .page-area>footer{display:none}
 @media(min-width:901px){html .directory{display:flex;flex-direction:column}}
 @media(min-width:901px) and (max-width:1150px){.experience-device-center{grid-template-columns:205px minmax(0,1fr);gap:20px}}
 @media(max-width:900px){.experience-switcher{margin:0 0 0 auto;padding:0;align-self:center}.experience-switch-label{display:none}.experience-mode{min-width:140px}.experience-device-center{grid-template-columns:1fr;gap:22px}.experience-history-dock{min-height:0;border-right:0}}
-@media(max-width:560px){.experience-mode{min-width:124px}.experience-settings{align-items:flex-start;flex-direction:column;gap:10px}html .experience-home>.page-heading{gap:6px 12px;margin-bottom:22px}html .experience-home>.page-heading h2{font-size:22px}html .experience-home .experience-browse{padding:7px 10px;font-size:11px}.experience-device-center{gap:20px}}
-html[data-reduce-motion=true] .experience-mode-fill,html[data-reduce-motion=true] .experience-browse{transition:none}
-@media(prefers-reduced-motion:reduce){.experience-mode-fill,.experience-browse{transition:none!important}}
+@media(max-width:560px){.experience-mode{min-width:124px}html .experience-home>.page-heading{gap:6px 12px;margin-bottom:22px}html .experience-home>.page-heading h2{font-size:22px}.experience-device-center{gap:20px}}
+html[data-reduce-motion=true] .experience-mode-fill{transition:none}
+@media(prefers-reduced-motion:reduce){.experience-mode-fill{transition:none!important}}
 @media(forced-colors:active){.experience-mode-fill{border:2px solid Highlight;background:Highlight}html body .experience-mode>button[aria-checked=true]{color:HighlightText}}
 
 /* Recent connection facts stay visually separate from current discovery. */

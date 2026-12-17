@@ -57,7 +57,25 @@ class MaintenanceTests(unittest.TestCase):
         self.enable();self.owner._work(True,automatic=True)
         self.assertEqual(self.saved()['current']['version'],NEW)
 
-    def test_unverified_newer_release_offers_workbench_update_without_changing_cli(self):
+    def test_newer_upstream_offers_only_verified_compatible_native_release(self):
+        future='2026.12.7'
+        self.store.fetch_release.side_effect=lambda version=None:dict(tag_name='v'+(version or future))
+        with patch('official_cli.LATEST_COMPATIBLE_CLI',NEW):
+            self.owner._work(True,True)
+            update=self.owner.snapshot()['update']
+            self.assertEqual(update['latest_version'],NEW)
+            self.assertEqual(update['upstream_version'],future)
+            self.assertTrue(update['available'])
+            self.store.prepare.assert_not_called()
+            self.enable()
+            self.owner._work(True,True)
+            self.store.prepare.assert_called_once_with(NEW,release=dict(tag_name='v'+NEW),strict=True)
+            self.assertEqual(self.saved()['current']['version'],NEW)
+            self.owner._work(True,False)
+            self.assertFalse(self.owner.state['newer_cli_available'])
+            self.assertEqual(self.owner.state['phase'],'requires_workbench')
+
+    def test_unverified_newer_release_waits_without_changing_cli(self):
         future='2026.11.24'
         self.store.fetch_release.return_value={'tag_name':'v'+future}
         self.enable()
@@ -67,6 +85,7 @@ class MaintenanceTests(unittest.TestCase):
                 update=self.owner.snapshot()['update']
                 self.assertEqual(update['latest_version'],future)
                 self.assertEqual(update['phase'],'requires_workbench')
+                self.assertFalse(update['newer_cli_available'])
                 self.assertFalse(update['available'])
                 self.assertEqual(self.saved(),{})
                 self.assertEqual(reservation(self.folder),{})

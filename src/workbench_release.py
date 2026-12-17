@@ -7,6 +7,7 @@ opener ``runner(Request, timeout=seconds)`` returning a streaming response.
 from contextlib import contextmanager
 from datetime import datetime, timezone
 import hashlib
+from http.client import IncompleteRead
 import json
 import math
 import os
@@ -18,6 +19,7 @@ import time
 from urllib.parse import urlsplit,urljoin
 from urllib.error import HTTPError,URLError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
+from filesystem_commit import path_identity, same_identity
 
 
 REPOSITORY = 'Fairank/wuji-hand-studio'
@@ -35,6 +37,14 @@ _SHA256 = re.compile(r'[a-fA-F0-9]{64}')
 
 class WorkbenchReleaseError(ValueError):
     """Release metadata, transport or local staging failed verification."""
+
+
+class _Deadline(WorkbenchReleaseError):
+    """The overall download budget expired."""
+
+
+class _DamagedInstaller(WorkbenchReleaseError):
+    """The manifest identifies the expected release, but the bytes are missing or corrupt."""
 
 
 def _version(value, *, tag=False):
@@ -113,6 +123,19 @@ def _directory(path, *, create=False):
                 raise WorkbenchReleaseError('Update directory could not be created')
 
 
+def _require_owned(owned):
+    for path,identity in owned.items():
+        if not same_identity(path,identity):
+            raise WorkbenchReleaseError('Update staging identity changed; files were preserved')
+        _plain(path,directory=identity[2]==stat.S_IFDIR)
+
+
+def _packet_identity(folder,name):
+    _directory(folder)
+    entries=[folder,folder/'manifest.json',folder/name]
+    return tuple(path_identity(p) for p in entries)
+
+
 class WorkbenchRelease:
     """A bounded download-only store at data_dir/updates/versions/<version>.
 
@@ -141,7 +164,7 @@ class WorkbenchRelease:
         if cancel_event is not None and cancel_event.is_set():
             raise WorkbenchReleaseError('Application update preparation cancelled')
         if time.monotonic() >= deadline:
-            raise WorkbenchReleaseError('Application update preparation timed out')
+            raise _Deadline('Application update preparation timed out')
 
     def _read(self, url, *, limit, deadline, cancel_event, expected=None, output=None, asset=False, progress=None, html=False, with_url=False):
         self._cancel(cancel_event, deadline)
@@ -152,29 +175,45 @@ class WorkbenchRelease:
             if url.startswith(expanded):_version(url[len(expanded):],tag=True)
         _redirect(url, url, asset=asset)
         request = Request(url, headers={'User-Agent': 'HandWorkbench-ApplicationUpdate', 'Accept': 'text/html' if html else 'application/octet-stream' if asset else 'application/vnd.github+json', 'Accept-Encoding': 'identity'})
+        offset=output.tell() if output is not None else 0
+        if offset:request.add_header('Range',f'bytes={offset}-')
         opener = self.runner or build_opener(_HTMLRedirectHandler(url) if html else _RedirectHandler(url, asset)).open
         remaining = min(self.socket_timeout, max(.001, deadline - time.monotonic()))
-        chunks, total, digest = [], 0, hashlib.sha256()
+        chunks, total = [], 0
         with opener(request, timeout=remaining) as response:
-            if response.status != 200:
+            if response.status != 200 and not (offset and response.status==206):
                 raise HTTPError(url, response.status, 'GitHub release request failed', response.headers, None)
             final_url=response.geturl()
             if html:_html_redirect(final_url,url)
             else:_redirect(final_url, url, asset=asset)
+            if output is not None:
+                if response.headers.get('Content-Encoding') not in (None,'identity'):
+                    raise WorkbenchReleaseError('Unexpected installer content encoding')
+                if response.status==206:
+                    if response.headers.get('Content-Range')!=f'bytes {offset}-{expected-1}/{expected}':
+                        raise WorkbenchReleaseError('Invalid installer response range')
+                    total=offset
+                elif response.headers.get('Content-Range') is not None:
+                    raise WorkbenchReleaseError('Unexpected range on a complete installer response')
             length = response.headers.get('Content-Length')
             if length is not None:
                 if not isinstance(length, str) or not re.fullmatch(r'[0-9]{1,12}', length):
                     raise WorkbenchReleaseError('Invalid release Content-Length')
                 length = int(length)
-                if length > limit or expected is not None and length != expected:
+                if length > limit or expected is not None and length+total != expected:
                     raise WorkbenchReleaseError('Release response size differs from metadata')
+            if offset and not total:
+                # CDN ignored Range. Its response starts at byte zero.
+                output.seek(0);output.truncate()
+                if progress:progress(dict(stage='downloading',received_bytes=0,total_bytes=expected))
+            start=total
             while True:
                 self._cancel(cancel_event, deadline)
                 try:
                     block = response.read(min(64 * 1024, limit - total + 1))
                 except TimeoutError as error:
-                    operation='download' if output is not None else 'metadata request'
-                    raise WorkbenchReleaseError('Application update '+operation+' stalled: no data received within the socket timeout') from error
+                    if output is not None:raise
+                    raise WorkbenchReleaseError('Application update metadata request stalled: no data received within the socket timeout') from error
                 self._cancel(cancel_event, deadline)
                 if not block:
                     break
@@ -183,15 +222,17 @@ class WorkbenchRelease:
                 total += len(block)
                 if total > limit:
                     raise WorkbenchReleaseError('Release response exceeds its size limit')
-                digest.update(block)
                 if output is None:
                     chunks.append(block)
                 else:
+                    if total>expected:raise WorkbenchReleaseError('Release download has extra bytes')
                     output.write(block)
                     if progress:progress(dict(stage='downloading',received_bytes=total,total_bytes=expected))
-            if length is not None and total != length or expected is not None and total != expected:
+            if output is not None and total<expected:
+                raise IncompleteRead(b'',expected-total)
+            if length is not None and total-start != length or expected is not None and total != expected:
                 raise WorkbenchReleaseError('Release download is truncated or has extra bytes')
-        result=(digest.hexdigest(), total) if output is not None else b''.join(chunks)
+        result=total if output is not None else b''.join(chunks)
         return (result,final_url) if with_url else result
 
     def _asset(self, item, name, tag, limit):
@@ -311,22 +352,24 @@ class WorkbenchRelease:
         raise WorkbenchReleaseError('Checksum does not identify this exact installer')
 
     @contextmanager
-    def _stage(self, name):
+    def _stage(self):
         _directory(self.versions, create=True)
         stage = Path(tempfile.mkdtemp(prefix='.prepare-', dir=self.versions))
+        owned={stage:path_identity(stage)}
         try:
-            yield stage
+            _require_owned(owned)
+            yield stage,owned
         finally:
             # Only our two exact staging files are cleanup targets; never recurse
             # through a changed directory or touch current/previous pointers.
             _directory(self.versions)
-            if _plain(stage, directory=True):
-                for filename in (name, 'manifest.json'):
-                    (stage / filename).unlink(missing_ok=True)
-                try:
+            if same_identity(stage,owned[stage]):
+                for file,identity in owned.items():
+                    if file!=stage and same_identity(stage,owned[stage]) and same_identity(file,identity):
+                        _plain(file,directory=False)
+                        file.unlink()
+                if same_identity(stage,owned[stage]) and not any(stage.iterdir()):
                     stage.rmdir()
-                except FileNotFoundError:
-                    pass
 
     @staticmethod
     def _create(path):
@@ -337,13 +380,14 @@ class WorkbenchRelease:
         self._cancel(cancel_event, deadline)
         _directory(destination)
         file, manifest_file = destination / installer['name'], destination / 'manifest.json'
-        if not _plain(file, directory=False) or not _plain(manifest_file, directory=False) or manifest_file.stat().st_size > MAX_CHECKSUM:
+        present=_plain(file, directory=False)
+        if not _plain(manifest_file, directory=False) or manifest_file.stat().st_size > MAX_CHECKSUM:
             raise WorkbenchReleaseError('Prepared installer record is incomplete')
         try:
             manifest = json.loads(manifest_file.read_bytes())
         except (UnicodeDecodeError, json.JSONDecodeError) as error:
             raise WorkbenchReleaseError('Prepared installer manifest is invalid') from error
-        if not isinstance(manifest, dict) or manifest.get('schema_version') != 1 or manifest.get('repository') != REPOSITORY or manifest.get('version') != destination.name or manifest.get('tag') != 'v' + destination.name or manifest.get('release_url') != REPO_URL + '/releases/tag/v' + destination.name or manifest.get('asset_url') != installer['browser_download_url'] or manifest.get('installer') != installer['name'] or manifest.get('sha256') != digest or manifest.get('size') != installer['size'] or file.stat().st_size != installer['size']:
+        if not isinstance(manifest, dict) or manifest.get('schema_version') != 1 or manifest.get('repository') != REPOSITORY or manifest.get('version') != destination.name or manifest.get('tag') != 'v' + destination.name or manifest.get('release_url') != REPO_URL + '/releases/tag/v' + destination.name or manifest.get('asset_url') != installer['browser_download_url'] or manifest.get('installer') != installer['name'] or manifest.get('sha256') != digest or manifest.get('size') != installer['size']:
             raise WorkbenchReleaseError('Existing prepared installer has different provenance')
         stamp = manifest.get('prepared_at')
         try:
@@ -351,6 +395,8 @@ class WorkbenchRelease:
                 raise ValueError('Invalid timestamp')
         except ValueError as error:
             raise WorkbenchReleaseError('Prepared installer timestamp is invalid') from error
+        if not present or file.stat().st_size != installer['size']:
+            raise _DamagedInstaller('Prepared installer is missing or incomplete')
         digest_state = hashlib.sha256()
         with file.open('rb') as stream:
             while True:
@@ -361,8 +407,59 @@ class WorkbenchRelease:
                 digest_state.update(chunk)
         self._cancel(cancel_event, deadline)
         if digest_state.hexdigest() != digest:
-            raise WorkbenchReleaseError('Existing prepared installer failed SHA-256 verification')
+            raise _DamagedInstaller('Existing prepared installer failed SHA-256 verification')
         return dict(manifest, prepared=True, installer=str(file), installer_path=str(file), manifest_path=str(manifest_file))
+
+    def _download(self, stage, owned, installer, digest, deadline, cancel_event, progress):
+        """Retry transient failures within the original budget. Partial bytes are never executable."""
+        name=installer['name']
+        target=stage/name
+        partial=self.versions.parent/(name+'.'+digest+'.partial')
+        size=installer['size']
+        if _plain(partial,directory=False) and 0<partial.stat().st_size<size:
+            partial.rename(target)
+            stream=target.open('r+b')
+        else:
+            stream=self._create(target)
+        try:
+            with stream:
+                owned[target]=path_identity(target)
+                _require_owned(owned)
+                stream.seek(0,os.SEEK_END)
+                for attempt in range(4):
+                    self._cancel(cancel_event,deadline)
+                    try:
+                        count=self._read(installer['browser_download_url'],limit=self.max_size,
+                            expected=size,deadline=deadline,cancel_event=cancel_event,output=stream,asset=True,progress=progress)
+                        break
+                    except (TimeoutError,ConnectionError,IncompleteRead,URLError) as error:
+                        if isinstance(error,HTTPError) and error.code not in (408,500,502,503,504):raise
+                        if isinstance(error,URLError) and not isinstance(error,HTTPError) and not isinstance(error.reason,(TimeoutError,ConnectionError)):raise
+                        if attempt==3:
+                            raise WorkbenchReleaseError('Application update download stalled; retry to resume') from error
+                        delay=min(.25*(2**attempt),max(0.,deadline-time.monotonic()))
+                        if cancel_event is None:time.sleep(delay)
+                        else:cancel_event.wait(delay)
+                stream.flush();os.fsync(stream.fileno())
+        except Exception as error:
+            # Move only this attempt's regular partial. Never promote it as a verified packet.
+            if ((cancel_event is not None and cancel_event.is_set()) or isinstance(error,_Deadline)
+                    or isinstance(error,WorkbenchReleaseError) and isinstance(error.__cause__,(TimeoutError,ConnectionError,IncompleteRead,URLError))):
+                _directory(stage)
+                _require_owned(owned)
+                if _plain(target,directory=False) and 0<target.stat().st_size<size and not _plain(partial,directory=False):
+                    target.rename(partial)
+            raise
+        if progress:progress(dict(stage='verifying',received_bytes=count,total_bytes=size))
+        _require_owned(owned)
+        sha=hashlib.sha256()
+        with target.open('rb') as source:
+            while block:=source.read(256*1024):
+                self._cancel(cancel_event,deadline)
+                sha.update(block)
+        if sha.hexdigest()!=digest:
+            raise WorkbenchReleaseError('Installer failed SHA-256 verification')
+        return count
 
     def prepare(self, release=None, *, cancel_event=None, progress=None):
         deadline = time.monotonic() + self.timeout
@@ -380,29 +477,31 @@ class WorkbenchRelease:
         _directory(self.versions, create=True)
         destination = self.versions / number
         if _plain(destination, directory=True):
+            identity=_packet_identity(destination,installer['name'])
             if progress:progress(dict(stage='verifying',received_bytes=installer['size'],total_bytes=installer['size']))
+            if not identity[0] or _packet_identity(destination,installer['name'])!=identity:
+                raise WorkbenchReleaseError('Prepared packet identity changed')
             try:
                 return self._existing(destination, installer, digest, deadline, cancel_event)
+            except _DamagedInstaller:
+                self._retire(destination,installer,digest,digest,'corrupt_installer',deadline,cancel_event,identity)
             except WorkbenchReleaseError:
                 # A publisher may replace an asset without changing its tag.
                 # Retain an exactly verified old packet as history, rather than
                 # installing it or making every explicit retry fail forever.
-                if not self._retire_replaced(destination,installer,digest,deadline,cancel_event):raise
+                if not self._retire_replaced(destination,installer,digest,deadline,cancel_event,identity):raise
         if progress:progress(dict(stage='downloading',received_bytes=0,total_bytes=installer['size']))
-        with self._stage(installer['name']) as stage:
-            with self._create(stage / installer['name']) as stream:
-                actual, size = self._read(installer['browser_download_url'], limit=self.max_size, expected=installer['size'], deadline=deadline, cancel_event=cancel_event, output=stream, asset=True, progress=progress)
-                stream.flush()
-                os.fsync(stream.fileno())
-            if progress:progress(dict(stage='verifying',received_bytes=size,total_bytes=installer['size']))
-            if actual != digest:
-                raise WorkbenchReleaseError('Installer failed SHA-256 verification')
+        with self._stage() as (stage,owned):
+            size=self._download(stage,owned,installer,digest,deadline,cancel_event,progress)
             manifest = {'schema_version': 1, 'repository': REPOSITORY, 'version': number,
                         'tag': release['tag_name'], 'release_url': release['html_url'],
                         'installer': installer['name'], 'asset_url': installer['browser_download_url'],
                         'sha256': digest, 'size': size, 'verification': source,
                         'prepared_at': datetime.now(timezone.utc).isoformat()}
+            _require_owned(owned)
             with self._create(stage / 'manifest.json') as stream:
+                owned[stage/'manifest.json']=path_identity(stage/'manifest.json')
+                _require_owned(owned)
                 stream.write((json.dumps(manifest, ensure_ascii=False, indent=2) + '\n').encode('utf-8'))
                 stream.flush()
                 os.fsync(stream.fileno())
@@ -411,10 +510,13 @@ class WorkbenchRelease:
             _directory(stage)
             if _plain(destination, directory=True):
                 raise WorkbenchReleaseError('Installer version was prepared by another operation; retry')
+            _require_owned(owned)
+            if set(stage.iterdir()) != set(owned)-{stage}:
+                raise WorkbenchReleaseError('Unexpected files in update staging')
             stage.rename(destination)
             return self._existing(destination, installer, digest, deadline, cancel_event)
 
-    def _retire_replaced(self,destination,installer,digest,deadline,cancel_event):
+    def _retire_replaced(self,destination,installer,digest,deadline,cancel_event,identity):
         _directory(destination)
         record=destination/'manifest.json'
         if not _plain(record,directory=False) or record.stat().st_size>MAX_CHECKSUM:return False
@@ -427,8 +529,17 @@ class WorkbenchRelease:
         # Reuse all existing provenance, file-type, size, timestamp and whole
         # SHA checks before retiring anything. Unknown/corrupt cache stays put.
         previous=dict(installer,size=old_size)
-        self._existing(destination,previous,old_digest,deadline,cancel_event)
-        if {p.name for p in destination.iterdir()}!={installer['name'],'manifest.json'}:
+        try:self._existing(destination,previous,old_digest,deadline,cancel_event)
+        except _DamagedInstaller:
+            return self._retire(destination,installer,old_digest,digest,'corrupt_installer',deadline,cancel_event,identity)
+        return self._retire(destination,installer,old_digest,digest,'official_asset_replaced',deadline,cancel_event,identity)
+
+    def _retire(self,destination,installer,old_digest,digest,reason,deadline,cancel_event,identity):
+        _directory(destination)
+        if not _plain(destination/'manifest.json',directory=False):
+            raise WorkbenchReleaseError('Update manifest disappeared')
+        _plain(destination/installer['name'],directory=False)
+        if {p.name for p in destination.iterdir()}-{installer['name'],'manifest.json'}:
             raise WorkbenchReleaseError('Unexpected files in the old update packet; cache was preserved')
         retired_root=self.data_dir/'updates'/'retired';_directory(retired_root,create=True)
         container=Path(tempfile.mkdtemp(prefix=destination.name+'-',dir=retired_root))
@@ -437,9 +548,11 @@ class WorkbenchRelease:
         if not destination.resolve().is_relative_to(self.versions.resolve()) or not target.resolve().is_relative_to(retired_root.resolve()):
             raise WorkbenchReleaseError('Retired update path escaped its owned cache')
         self._cancel(cancel_event,deadline)
+        if not identity[1] or _packet_identity(destination,installer['name'])!=identity:
+            raise WorkbenchReleaseError('Prepared packet was replaced; cache was preserved')
         destination.rename(target)
         history=dict(version=destination.name,previous_sha256=old_digest,replacement_sha256=digest,
-                     reason='official_asset_replaced',at=datetime.now(timezone.utc).isoformat())
+                     reason=reason,at=datetime.now(timezone.utc).isoformat())
         with self._create(container/'retired.json') as stream:
             stream.write((json.dumps(history,ensure_ascii=False,indent=2)+'\n').encode());stream.flush();os.fsync(stream.fileno())
         return True

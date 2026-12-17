@@ -247,18 +247,25 @@ class ServiceTests(unittest.TestCase):
                 env.service._stage_installer(changed)
             env.popen.assert_not_called()
 
-    def test_copy_time_hash_change_fails_without_touching_old_staged_installer(self):
+    def test_tampered_packet_fails_without_touching_old_staged_installer(self):
         with self.environment() as env:
             self.ready(env)
             destination = env.data/'updates'/NAME
             destination.write_bytes(b'PREVIOUS VERIFIED INSTALLER')
-            def corrupt(_source, output):
-                output.write(PAYLOAD + b'CORRUPT')
-            with patch.object(module.shutil, 'copyfileobj', side_effect=corrupt):
-                with self.assertRaisesRegex(ValueError, 'staging'):
-                    env.service.apply()
+            env.source.write_bytes(PAYLOAD + b'CORRUPT')
+            with self.assertRaisesRegex(ValueError, 'changed'):
+                env.service.apply()
             self.assertEqual(destination.read_bytes(), b'PREVIOUS VERIFIED INSTALLER')
-            self.assertEqual(env.service.state['prepared'], env.prepared)
+            self.assertIsNone(env.service.snapshot()['prepared'])
+            self.assertEqual(env.service.state['error_stage'],'download')
+            self.assertFalse(env.service.snapshot()['can_apply'])
+            env.service.start('check')
+            env.service.thread.run_to_end()
+            self.assertEqual(env.service.snapshot()['phase'],'available')
+            env.service.start('prepare')
+            env.source.write_bytes(PAYLOAD)
+            env.service.thread.run_to_end()
+            self.assertEqual(env.service.snapshot()['phase'],'ready')
             self.assertEqual(list(destination.parent.glob('*.partial')), [])
             env.popen.assert_not_called()
 
@@ -293,12 +300,14 @@ class ServiceTests(unittest.TestCase):
             self.assertEqual(plan['expected_app_pid'], os.getpid())
             self.assertEqual(plan['executable'], str(env.executable))
             self.assertEqual(plan['data_dir'], str(env.data))
-            self.assertEqual(plan['installer'], str(env.data/'updates'/NAME))
+            self.assertEqual(plan['installer'], str(env.source))
+            self.assertIs(plan['versioned'], True)
             self.assertEqual(plan['sha256'], env.prepared['sha256'])
             self.assertEqual(plan['repository'], module.REPOSITORY)
             self.assertEqual(plan['origin'], env.host.origin)
             self.assertEqual(Path(plan['result_file']), env.service.result_file)
-            self.assertEqual((env.data/'updates'/NAME).read_bytes(), PAYLOAD)
+            self.assertFalse((env.data/'updates'/NAME).exists())
+            self.assertEqual(env.source.read_bytes(), PAYLOAD)
             self.assertEqual(env.service.state['prepared'], env.prepared)
             env.host.stop_and_close.assert_not_called()
 

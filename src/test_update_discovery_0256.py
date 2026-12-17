@@ -132,7 +132,7 @@ class UpdateDiscoveryTests(unittest.TestCase):
         handler.do_POST();return handler.reply.call_args.args
 
     def prepare_command(self):
-        return dict(operation='prepare_update',version=self.env.prepared['version'],sha256=self.env.prepared['sha256'])
+        return dict(operation='prepare_update',versioned=True,version=self.env.prepared['version'],sha256=self.env.prepared['sha256'])
 
     def test_getter_allows_only_owned_normal_scan_without_cancelling_it(self):
         self.begin_scan();marker=reservation(self.viewer.folder);token=self.viewer.scan_token

@@ -7,7 +7,7 @@
  const card=document.createElement('section');card.id='official-tools';card.className='wb-card official-tools update-card';
  card.setAttribute('aria-labelledby','ot-title');
  card.innerHTML=`<header class="update-heading"><div><h3 id="ot-title" tabindex="-1"></h3><p id="ot-subtitle"></p></div><span id="ot-cli-release-state" class="update-state" role="status"></span></header>
- <div class="update-versions"><div><span id="ot-cli-current-label"></span><strong id="ot-cli-current"></strong></div><div><span id="ot-cli-latest-label"></span><strong id="ot-cli-latest"></strong></div></div>
+ <div class="update-versions"><div><span id="ot-cli-current-label"></span><strong id="ot-cli-current"></strong></div><div id="ot-cli-latest-row"><span id="ot-cli-latest-label"></span><strong id="ot-cli-latest"></strong></div></div>
  <p id="ot-description"></p><div class="ot-table" role="table" aria-labelledby="ot-environment-title"><div class="ot-table-head" role="row"><span id="ot-component-label" role="columnheader"></span><span id="ot-checked-label" role="columnheader"></span><span id="ot-target-label" role="columnheader"></span></div>
  <div class="ot-component" role="row"><strong role="rowheader">CLI</strong><span id="ot-cli" role="cell"></span><span id="ot-cli-target" role="cell"></span></div>
  <div class="ot-component" role="row"><strong role="rowheader">SDK</strong><span id="ot-sdk" role="cell"></span><span id="ot-sdk-target" role="cell"></span></div></div>
@@ -86,20 +86,19 @@
   $('ot-system-status').textContent=systemMessage?explainFailure(systemMessage,t('Windows 组件操作未完成，请重试。','Windows component setup did not complete. Try again.')):'';
   $('ot-system-status').title=systemMessage;renderCli();
  }
- function opensWorkbenchUpdate(update){
-  return update?.phase==='requires_workbench'||update?.update_method==='workbench'&&update.newer_cli_available===true;
- }
  function renderCli(){
   const u=cliData?.update||{},current=cliData?.current||{},previous=cliData?.previous||{},busy=!!cliPending||!!pending||cliFresh&&(!!cliData?.busy||!!u.checking||!!u.preparing);
   const managed=u.update_method==='managed_native',unverified=managed&&current.validated===false,phase=cliPending==='official_cli_check'?'checking':cliPending==='official_cli_update'?'checking':cliPending==='official_cli_rollback'?'verifying':u.phase;
-  const bundledUpdate=cliFresh&&opensWorkbenchUpdate(u);
+  const waiting=cliFresh&&phase==='requires_workbench',compatible=u.upstream_version&&u.upstream_version!==u.latest_version;
   const phaseLabels={checking:['正在检查更新','Checking for updates'],downloading:['正在下载更新','Downloading update'],verifying:['正在校验更新','Verifying update'],preparing:['正在准备更新','Preparing update'],waiting_idle:['设备使用中，空闲后更新','Waiting for devices to be idle'],ready:['更新已完成','Update complete']};
   let label=!cliFresh?t('版本状态暂不可用','Version status unavailable'):phaseLabels[phase]?t(...phaseLabels[phase]):u.checking?t('正在检查更新','Checking for updates'):u.preparing?t('正在准备更新','Preparing update'):u.error?t('更新未完成','Update incomplete'):u.available?t('有可用更新','Update available'):u.checked_at!=null?t('检查已完成','Check completed'):t('尚未检查更新','Updates not checked');
   if(cliFresh&&phase!=='ready'&&u.checked_at!=null&&!busy&&!u.error&&!u.available&&u.latest_version&&u.latest_version===current.version)label=t('已是最新版本','Up to date');
-  if(bundledUpdate&&!busy&&!u.error)label=u.phase==='requires_workbench'?t('新版 CLI 需要更新工作台','This CLI release requires a workbench update'):t('随工作台更新','Updates with workbench');
+  if(waiting&&!busy&&!u.error)label=t('新版 CLI 暂不兼容，保留当前版本','Newer CLI not yet supported. Keeping the current version.');
+  else if(compatible&&u.available&&!busy&&!u.error)label=t('有兼容更新','Compatible update available');
   if(cliFresh&&unverified&&!busy)label=t('本地 CLI 待校验','Local CLI unverified');
-  $('ot-cli-check').textContent=!cliFresh?t('重新读取状态','Reload status'):t('检查更新','Check updates');$('ot-cli-update').textContent=bundledUpdate?t('查看软件更新','View software update'):phase==='error'?t('重试更新','Retry update'):t('更新 CLI','Update CLI');$('ot-cli-rollback').textContent=t('回滚至 ','Roll back to ')+version(previous.version);
-  $('ot-cli-check').disabled=busy;$('ot-cli-update').hidden=!bundledUpdate&&!u.available&&!u.preparing&&cliPending!=='official_cli_update';$('ot-cli-update').disabled=!cliFresh||busy||!bundledUpdate&&u.available!==true;$('ot-cli-rollback').hidden=!previous.version;$('ot-cli-rollback').disabled=!cliFresh||busy||!previous.version;
+  $('ot-cli-check').textContent=!cliFresh?t('重新读取 CLI 状态','Reload CLI status'):u.recovery_required?t('核对上次 CLI 更新','Verify previous CLI update'):t('检查更新','Check updates');$('ot-cli-update').textContent=phase==='error'?t('重试更新','Retry update'):t('更新 CLI','Update CLI');$('ot-cli-rollback').textContent=t('回滚至 ','Roll back to ')+version(previous.version);
+  $('ot-cli-check').disabled=busy;$('ot-cli-update').hidden=waiting||!u.available&&!u.preparing&&cliPending!=='official_cli_update';$('ot-cli-update').disabled=!cliFresh||busy||waiting||u.available!==true;$('ot-cli-rollback').hidden=!previous.version;$('ot-cli-rollback').disabled=!cliFresh||busy||!previous.version;
+  window.WujiSettings?.setCheck?.($('ot-cli-check'),cliFresh&&!u.recovery_required?()=>cliAction('official_cli_check'):null);
   $('ot-cli-auto-row').hidden=!managed;$('ot-cli-auto-label').textContent=t('自动更新 CLI','Update CLI automatically');$('ot-cli-auto-note').textContent=cliPending==='official_cli_auto_update'?t('正在保存…','Saving…'):t('设备空闲时安装工作台支持的官方稳定版。','Install supported official stable releases when devices are idle.');
   $('ot-cli-auto').setAttribute('aria-checked',String(u.auto_update===true));$('ot-cli-auto').disabled=!cliFresh||!!cliPending;
   $('ot-cli-auto').setAttribute('aria-busy',String(cliPending==='official_cli_auto_update'));
@@ -108,7 +107,8 @@
   $('ot-cli-release-error').textContent=failure?failureText:'';
   const progress=u.progress||{},showProgress=cliFresh&&['checking','downloading','verifying','preparing'].includes(phase),bar=$('ot-cli-progress'),received=progress.received_bytes,total=progress.total_bytes;
   $('ot-cli-current-label').textContent=!cliFresh||unverified?t('上次记录','Last recorded'):t('当前版本','Current version');$('ot-cli-current').textContent=version(current.version);
-  $('ot-cli-latest-label').textContent=t('最新版本','Latest version');$('ot-cli-latest').textContent=version(u.latest_version);
+  $('ot-cli-latest-row').hidden=!cliFresh||waiting||!u.latest_version||u.latest_version===current.version;
+  $('ot-cli-latest-label').textContent=compatible?t('最新兼容版本','Latest compatible version'):t('最新版本','Latest version');$('ot-cli-latest').textContent=version(u.latest_version);
   $('ot-cli-release-state').textContent=label;$('ot-cli-release-state').hidden=!!failure||showProgress;
   $('ot-cli-progress-wrap').hidden=!showProgress;$('ot-cli-progress-label').textContent=phaseLabels[phase]?t(...phaseLabels[phase]):'';
   const known=phase==='downloading'&&Number.isFinite(received)&&Number.isFinite(total)&&total>0&&received>=0&&received<=total,mb=value=>(value/1048576).toFixed(1);
@@ -117,7 +117,7 @@
   releases.dataset.phase=cliFresh?phase||'unchecked':'unknown';
   $('ot-cli-release-details-label').textContent=t('版本详情','Version details');
   const errors=[...new Set([cliTransportError,cliActionError,u.error,unverified&&current.validation_error].filter(Boolean))];
-  $('ot-cli-release-details').textContent=[t(!cliFresh||unverified?'上次记录：':'当前：',!cliFresh||unverified?'Last recorded: ':'Current: ')+version(current.version)+(current.commit?' · '+String(current.commit).slice(0,12):''),t('最新：','Latest: ')+version(u.latest_version),t('上次检查：','Last checked: ')+timestamp(u.checked_at),t('上一版：','Previous: ')+version(previous.version),u.update_method==='workbench'?t('原版 CLI 随工作台软件更新，设备与标定共用同一版本。','The original CLI updates with the workbench. Discovery and calibration use the same version.'):u.auto_update===true?t('自动更新已开启','Automatic updates enabled'):t('自动更新未开启','Automatic updates not enabled'),...errors].filter(Boolean).join('\n');
+  $('ot-cli-release-details').textContent=[t(!cliFresh||unverified?'上次记录：':'当前：',!cliFresh||unverified?'Last recorded: ':'Current: ')+version(current.version)+(current.commit?' · '+String(current.commit).slice(0,12):''),t('官方最新版本 ','Latest upstream version ')+version(u.upstream_version||u.latest_version),t('上次检查：','Last checked: ')+timestamp(u.checked_at),t('上一版：','Previous: ')+version(previous.version),u.update_method==='workbench'?t('原版 CLI 随工作台软件更新，设备与标定共用同一版本。','The original CLI updates with the workbench. Discovery and calibration use the same version.'):u.auto_update===true?t('自动更新已开启','Automatic updates enabled'):t('自动更新未开启','Automatic updates not enabled'),...errors].filter(Boolean).join('\n');
  }
  async function loadCli({afterAction=false}={}){
   if(cliPending&&!afterAction)return;if(cliPromise)return cliPromise;const own=cliEpoch;
@@ -162,7 +162,7 @@
  function openEnvironment(){environment.open=true;window.WujiSettings.reveal('devices',environmentSummary);load();}
  window.WujiOfficialTools={open,openEnvironment,refresh:()=>Promise.all([load(),loadCli()])};
  $('ot-check').onclick=()=>fresh?act('control_tools_check'):load();
- $('ot-cli-check').onclick=()=>cliFresh?cliAction('official_cli_check'):loadCli();$('ot-cli-update').onclick=()=>{if(cliFresh&&opensWorkbenchUpdate(cliData?.update)){window.WujiWorkbenchUpdate?.open();return;}cliAction('official_cli_update');};$('ot-cli-rollback').onclick=()=>cliAction('official_cli_rollback');
+ $('ot-cli-check').onclick=()=>cliFresh?cliAction('official_cli_check'):loadCli();$('ot-cli-update').onclick=()=>cliAction('official_cli_update');$('ot-cli-rollback').onclick=()=>cliAction('official_cli_rollback');
  $('ot-cli-auto').onclick=()=>cliAction('official_cli_auto_update',{enabled:cliData?.update?.auto_update!==true});
  $('ot-install').onclick=()=>act('runtime_install');$('ot-select').onclick=()=>act('runtime_select');
  $('ot-system-install').onclick=async()=>{

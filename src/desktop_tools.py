@@ -141,7 +141,7 @@ def version_tuple(version):
     return tuple(map(int, version.split('.')))
 
 
-def verify_update(data_dir, edition, version, digest):
+def verify_update(data_dir, edition, version, digest, versioned=False):
     """Only a named installer in the owned updates folder can be prepared."""
     if version_tuple(version) < version_tuple(edition['version']):
         raise ValueError('Older releases cannot be applied through this interface')
@@ -154,8 +154,13 @@ def verify_update(data_dir, edition, version, digest):
     # changes resolve() even for an ordinary directory. Reject redirects only.
     if updates.parent.resolve() != root or updates.is_symlink() or updates.is_junction():
         raise ValueError('Updates folder must be inside application data')
-    path = updates / f'{prefix}-{version}-windows-x64-setup.exe'
-    if path.parent != updates or path.is_symlink() or path.is_junction() or not path.is_file():
+    if type(versioned) is not bool:
+        raise ValueError('Invalid update layout')
+    from workbench_release import _directory, _plain
+    folder = updates / 'versions' / version if versioned else updates
+    _directory(folder)
+    path = folder / f'{prefix}-{version}-windows-x64-setup.exe'
+    if path.parent != folder or not _plain(path, directory=False):
         raise ValueError('The installer has not been staged in application data')
     checksum = hashlib.sha256()
     with path.open('rb') as stream:
@@ -184,7 +189,7 @@ def dispatch(host, payload, *, clock=time.monotonic):
                 raise ValueError('Disconnect devices and finish active work before closing or updating by code')
             if op == 'close_idle':
                 return host.stop_and_close(require_idle=True, deadline=deadline, clock=clock)
-            result = verify_update(host.data_dir, host.edition, payload.get('version'), payload.get('sha256'))
+            result = verify_update(host.data_dir, host.edition, payload.get('version'), payload.get('sha256'), payload.get('versioned',False))
             update_remaining(deadline, clock)
             return result
     if op == 'inspect':

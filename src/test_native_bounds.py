@@ -1,5 +1,6 @@
 """Window-size persistence with temporary data and a mocked pywebview backend."""
 import json
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import threading
@@ -56,7 +57,7 @@ class NativeBoundsTests(unittest.TestCase):
                 self.window.gui.get_size.reset_mock()
                 self.host.save_bounds()
                 self.window.gui.get_size.assert_called_once_with('mock-window')
-                self.assertEqual(self.saved(), dict(width=expected[0], height=expected[1], port=8783))
+                self.assertEqual(self.saved(), dict(width=expected[0], height=expected[1], port=8783, pid=os.getpid()))
                 self.assertEqual(list(self.data.glob('*.tmp')), [])
         self.assert_no_window_actions()
 
@@ -104,7 +105,7 @@ class NativeBoundsTests(unittest.TestCase):
                     thread.join(3)
                     self.assertFalse(thread.is_alive())
         self.assertEqual(self.window.gui.get_size.call_count, 2)
-        self.assertEqual(self.saved(), dict(width=960, height=680, port=8783))
+        self.assertEqual(self.saved(), dict(width=960, height=680, port=8783, pid=os.getpid()))
         self.assert_no_window_actions()
 
     def test_delayed_old_callback_reads_current_dimensions(self):
@@ -127,7 +128,7 @@ class NativeBoundsTests(unittest.TestCase):
             old.join(3)
         self.assertFalse(old.is_alive())
         self.assertEqual(self.window.gui.get_size.call_count, 2)
-        self.assertEqual(self.saved(), dict(width=1322, height=880, port=8783))
+        self.assertEqual(self.saved(), dict(width=1322, height=880, port=8783, pid=os.getpid()))
 
     def test_partial_write_failure_keeps_original_json(self):
         original = '{"width":1476,"height":880,"port":8783}'
@@ -143,7 +144,7 @@ class NativeBoundsTests(unittest.TestCase):
         self.assertEqual(self.path.read_text(encoding='utf-8'), original)
         self.assertEqual(list(self.data.glob('*.tmp')), [])
         self.host.save_bounds()
-        self.assertEqual(self.saved(), dict(width=960, height=680, port=8783))
+        self.assertEqual(self.saved(), dict(width=960, height=680, port=8783, pid=os.getpid()))
 
     def test_replace_failure_keeps_original_json_and_removes_temporary_file(self):
         original = '{"width":1476,"height":880,"port":8783}'

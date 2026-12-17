@@ -1,5 +1,6 @@
 """Update receipt ownership and failure/retry boundaries. No real updater runs."""
 import json
+import os
 import unittest
 
 from test_workbench_update_service import ServiceTests
@@ -24,6 +25,18 @@ class ReceiptFlowTests(unittest.TestCase):
         self.assertNotIn('completed_version',service.snapshot())
         service._restore_completed()
         self.assertNotIn('completed_version',service.snapshot())
+
+    def test_new_receipt_requires_verified_ready_for_this_process(self):
+        with ServiceTests().environment() as env:
+            receipt=self.completed(env)
+            pointer=receipt.parent/'last-application-update.json'
+            pointer.write_text(json.dumps(dict(json.loads(pointer.read_text()),require_ready=True)))
+            env.service.state.pop('completed_version')
+            record=json.loads(receipt.read_text())
+            for ready,pid in ((False,os.getpid()),(True,os.getpid()+1),(True,os.getpid())):
+                receipt.write_text(json.dumps(dict(record,ready_verified=ready,launched_pid=pid)))
+                env.service._restore_completed()
+                self.assertEqual('completed_version' in env.service.state,ready and pid==os.getpid())
 
     def test_new_available_release_retires_success_but_preserves_disk_history(self):
         with ServiceTests().environment() as env:
