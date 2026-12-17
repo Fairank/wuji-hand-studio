@@ -42,6 +42,122 @@ class ManagedNativeTests(unittest.TestCase):
 
     def prepared(self):return self.store.prepare(LATEST,release=self.doc,strict=True)
 
+    def managed(self):
+        from official_cli import OfficialCLI
+        store=OfficialCLI(self.folder).native_store
+        store.root=self.folder/'versions'
+        store.folder=self.folder
+        store.http_open=self.network
+        store.runner=self.runner
+        store.progress=self.progress.append
+        return store
+
+    def test_active_archive_transfer_gets_a_separate_bounded_budget(self):
+        store=self.managed()
+        clock=[0.]
+        class Slow(Response):
+            def read(response,size):
+                clock[0]+=4
+                return super().read(min(size,2))
+        def open_archive(request,timeout):
+            self.assertEqual(timeout,20)
+            return Slow(self.data,request.full_url)
+        store.http_open=open_archive
+        with patch('cli_release_store.time.monotonic',side_effect=lambda:clock[0]):
+            result=store.prepare(LATEST,release=self.doc,strict=True)
+        self.assertGreater(clock[0],300)
+        self.assertLess(clock[0],1800)
+        self.assertEqual(result['archive_sha256'],hashlib.sha256(self.data).hexdigest())
+        self.assertEqual(store.timeout,300)
+
+    def test_transfer_deadline_and_cancellation_prevent_publication(self):
+        for expired in (False,True):
+            with self.subTest(expired=expired):
+                store=self.managed()
+                clock=[0.]
+                class Delayed(Response):
+                    def read(response,size):
+                        if expired:clock[0]+=1801
+                        else:store.cancel_event.set()
+                        return super().read(size)
+                store.http_open=lambda req,timeout:Delayed(self.data,req.full_url)
+                with patch('cli_release_store.time.monotonic',side_effect=lambda:clock[0]):
+                    with self.assertRaises(TimeoutError if expired else ReleaseStoreError):
+                        store.prepare(LATEST,release=self.doc,strict=True)
+                self.assertFalse((store.root/LATEST).exists())
+                self.assertFalse((self.folder/'selection.json').exists())
+                self.assertFalse(self.runner.calls)
+
+    def test_archive_resume_checks_content_range_and_hash(self):
+        for valid in (False,True):
+            store=self.managed()
+            calls=[]
+            class Cut(Response):
+                def read(response,size):
+                    if response.tell():raise TimeoutError('Interrupted')
+                    return super().read(11)
+            def transport(request,timeout):
+                calls.append(request.get_header('Range'))
+                if len(calls)==1:return Cut(self.data,request.full_url)
+                r=Response(self.data[11:],request.full_url,status=206)
+                r.headers['Content-Range']=f'bytes {11 if valid else 1}-{len(self.data)-1}/{len(self.data)}'
+                return r
+            store.http_open=transport
+            with patch('cli_release_store.time.sleep'):
+                if not valid:
+                    with self.assertRaisesRegex(ReleaseStoreError,'range'):store.prepare(LATEST,release=self.doc)
+                    self.assertFalse((store.root/LATEST).exists())
+                else:
+                    result=store.prepare(LATEST,release=self.doc,strict=True)
+                    self.assertEqual(result['archive_sha256'],hashlib.sha256(self.data).hexdigest())
+            self.assertEqual(calls,[None,'bytes=11-'])
+
+    def test_ignored_range_resets_digest_and_length_before_retry(self):
+        store=self.managed()
+        calls=[]
+        class Cut(Response):
+            def read(response,size):
+                if response.tell():raise ConnectionResetError()
+                return super().read(7)
+        def transport(request,timeout):
+            calls.append(request.get_header('Range'))
+            if len(calls)==1:return Cut(self.data,request.full_url)
+            return Response(self.data,request.full_url)
+        store.http_open=transport
+        result=store.prepare(LATEST,release=self.doc,strict=True)
+        self.assertEqual(result['archive_size'],len(self.data))
+        self.assertEqual(calls,[None,'bytes=7-'])
+
+    def test_cancel_between_retries_preserves_old_version(self):
+        store=self.managed()
+        calls=[]
+        def transport(request,timeout):
+            calls.append(request.full_url)
+            store.cancel_event.set()
+            raise ConnectionResetError()
+        store.http_open=transport
+        with self.assertRaisesRegex(ReleaseStoreError,'cancelled'):
+            store.prepare(LATEST,release=self.doc)
+        self.assertEqual(len(calls),1)
+        self.assertFalse((store.root/LATEST).exists())
+        self.assertFalse(self.runner.calls)
+
+    def test_replacement_at_verification_never_runs_or_removes_a_different_archive(self):
+        store=self.managed()
+        seen=[]
+        def swap(progress):
+            if progress['stage']!='verifying':return
+            candidate=next(store.root.glob('.prepare-*/*.zip'))
+            candidate.rename(self.folder/'first.zip')
+            candidate.write_bytes(self.data)
+            seen.append(candidate)
+        store.progress=swap
+        with self.assertRaisesRegex(ReleaseStoreError,'identity'):
+            store.prepare(LATEST,release=self.doc)
+        self.assertEqual(seen[0].read_bytes(),self.data)
+        self.assertFalse((store.root/LATEST).exists())
+        self.assertFalse(self.runner.calls)
+
     def test_real_byte_progress_and_four_isolated_software_probes(self):
         current=self.prepared()
         self.assertEqual([p['received_bytes'] for p in self.progress],[0,len(self.data),len(self.data)])

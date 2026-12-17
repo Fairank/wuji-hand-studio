@@ -60,7 +60,8 @@ class OfficialCLI:
         self.folder=Path(folder or root_folder());self.closed=threading.Event()
         self.store=store or CLIReleaseStore(self.folder/'versions',timeout=300,socket_timeout=20,cancel_event=self.closed)
         from native_cli_update import ManagedNativeCLIStore
-        self.native_store=native_store or ManagedNativeCLIStore(timeout=300,socket_timeout=20,cancel_event=self.closed,progress=self._native_progress)
+        self.native_store=native_store or ManagedNativeCLIStore(timeout=300,socket_timeout=20,archive_timeout=1800,
+            cancel_event=self.closed,progress=self._native_progress)
         self.idle_check=idle_check or (lambda:None);self.lock=threading.RLock();self.thread=None
         self.state=dict(phase='unchecked',checking=False,preparing=False,available=False,latest_version=None,checked_at=None,error=None,auto_update=True,recovery_required=False)
         self._maintenance_marker=None

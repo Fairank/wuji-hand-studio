@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 import errno
 import hashlib
 from html.parser import HTMLParser
+from http.client import HTTPResponse, IncompleteRead
 import json
 import math
 import os
@@ -261,46 +262,102 @@ class CLIReleaseStore:
             finally:
                 release()
 
-    def _read_http(self, url, *, limit, destination=None, expected_size=None, with_url=False):
+    def _read_http(self, url, *, limit, destination=None, expected_size=None, with_url=False, archive_timeout=None):
         self._check_cancel()
-        request = Request(url, headers={'User-Agent': 'HandWorkbench-CLIReleaseStore', 'Accept': 'application/vnd.github+json' if url.startswith(API_URL + '/') else 'application/octet-stream'})
+        managed = archive_timeout is not None
+        if managed and (destination is None or destination.tell() or type(archive_timeout) is not int or not 1 <= archive_timeout <= 3600):
+            raise ValueError('A bounded archive transfer requires a fresh destination')
         opener = self.http_open or build_opener(_AssetRedirect()).open
-        deadline = time.monotonic() + self.timeout
+        deadline = time.monotonic() + (archive_timeout if managed else self.timeout)
         chunks = []
         total = 0
         digest = hashlib.sha256()
-        with opener(request, timeout=self.socket_timeout) as response:
-            if response.status != 200:
-                raise HTTPError(url, response.status, 'Official release HTTP request failed', response.headers, None)
-            final_url = response.geturl()
-            _redirect_url(final_url, url)
-            length = response.headers.get('Content-Length')
-            if length is not None:
-                try:
-                    length = int(length)
-                except (ValueError, TypeError) as error:
-                    raise ReleaseStoreError('Invalid release Content-Length') from error
-                if length < 0 or length > limit or (expected_size is not None and length != expected_size):
-                    raise ReleaseStoreError('Release response size does not match its metadata')
-            if destination is not None and self.progress:self.progress(dict(stage='downloading',received_bytes=0,total_bytes=expected_size if expected_size is not None else length))
-            while True:
+        retries = 3 if managed else 0
+        for attempt in range(retries + 1):
+            self._check_cancel()
+            request = Request(url, headers={'User-Agent': 'HandWorkbench-CLIReleaseStore', 'Accept': 'application/vnd.github+json' if url.startswith(API_URL + '/') else 'application/octet-stream'})
+            if total:
+                request.add_header('Range', f'bytes={total}-')
+            try:
+                wait = self.socket_timeout
+                if managed:
+                    wait = min(wait, deadline - time.monotonic())
+                    if wait <= 0:raise TimeoutError('Official release download timed out')
+                with opener(request, timeout=wait) as response:
+                    if response.status != 200 and not (total and response.status == 206):
+                        raise HTTPError(url, response.status, 'Official release HTTP request failed', response.headers, None)
+                    final_url = response.geturl()
+                    _redirect_url(final_url, url)
+                    if managed:
+                        if response.headers.get('Content-Encoding') not in (None, 'identity'):
+                            raise ReleaseStoreError('Unexpected archive content encoding')
+                        if response.status == 206:
+                            if expected_size is None or response.headers.get('Content-Range') != f'bytes {total}-{expected_size-1}/{expected_size}':
+                                raise ReleaseStoreError('Invalid official archive response range')
+                        elif response.headers.get('Content-Range') is not None:
+                            raise ReleaseStoreError('Unexpected range on complete archive')
+                        elif total:
+                            # The server ignored Range. Start the whole digest over.
+                            destination.seek(0)
+                            destination.truncate()
+                            total = 0
+                            digest = hashlib.sha256()
+                    length = response.headers.get('Content-Length')
+                    if length is not None:
+                        try:
+                            length = int(length)
+                        except (ValueError, TypeError) as error:
+                            raise ReleaseStoreError('Invalid release Content-Length') from error
+                        if length < 0 or total + length > limit or (expected_size is not None and total + length != expected_size):
+                            raise ReleaseStoreError('Release response size does not match its metadata')
+                    size = expected_size if expected_size is not None else length
+                    if destination is not None and self.progress:
+                        self.progress(dict(stage='downloading',received_bytes=total,total_bytes=size))
+                    # read1 yields after one underlying read so a trickling body
+                    # cannot indefinitely postpone the next cancellation check.
+                    read = response.read1 if managed and isinstance(response,HTTPResponse) else response.read
+                    while True:
+                        self._check_cancel()
+                        if time.monotonic() >= deadline:
+                            raise TimeoutError('Official release download timed out')
+                        block = read(min(64 * 1024, limit - total + 1))
+                        if managed:
+                            self._check_cancel()
+                            if time.monotonic() >= deadline:
+                                raise TimeoutError('Official release download timed out')
+                        if not block:
+                            break
+                        total += len(block)
+                        if total > limit or size is not None and total > size:
+                            raise ReleaseStoreError('Official release response exceeds the size limit')
+                        digest.update(block)
+                        if destination is not None:
+                            destination.write(block)
+                            if self.progress:self.progress(dict(stage='downloading',received_bytes=total,total_bytes=size))
+                        else:
+                            chunks.append(block)
+                    if size is not None and total != size:
+                        if managed:raise IncompleteRead(b'',size-total)
+                        raise ReleaseStoreError('Official release download was truncated')
+                break
+            except (TimeoutError,ConnectionError,IncompleteRead,URLError) as error:
+                if attempt == retries:raise
+                if isinstance(error,HTTPError):
+                    if error.code not in (408,500,502,503,504):raise
+                    error.close()
+                elif isinstance(error,URLError) and not isinstance(error.reason,(TimeoutError,ConnectionError)):
+                    raise
                 self._check_cancel()
-                if time.monotonic() >= deadline:
-                    raise TimeoutError('Official release download timed out')
-                block = response.read(min(64 * 1024, limit - total + 1))
-                if not block:
-                    break
-                total += len(block)
-                if total > limit:
-                    raise ReleaseStoreError('Official release response exceeds the size limit')
-                digest.update(block)
-                if destination is not None:
-                    destination.write(block)
-                    if self.progress:self.progress(dict(stage='downloading',received_bytes=total,total_bytes=expected_size if expected_size is not None else length))
-                else:
-                    chunks.append(block)
-            if (length is not None and total != length) or (expected_size is not None and total != expected_size):
-                raise ReleaseStoreError('Official release download was truncated')
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:raise TimeoutError('Official release download timed out') from error
+                if expected_size is None or total >= expected_size:
+                    destination.seek(0)
+                    destination.truncate()
+                    total = 0
+                    digest = hashlib.sha256()
+                delay = min(.25*2**attempt,remaining)
+                if self.cancel_event is None:time.sleep(delay)
+                else:self.cancel_event.wait(delay)
         result = digest.hexdigest() if destination is not None else b''.join(chunks)
         return (result, final_url) if with_url else result
 

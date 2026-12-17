@@ -12,7 +12,7 @@ from pathlib import Path,PurePosixPath
 import re
 import shutil
 import tempfile
-from filesystem_commit import CommitConflict, move_with_retry, path_identity
+from filesystem_commit import CommitConflict, move_with_retry, path_identity, same_identity
 import zipfile
 
 from cli_release_store import CLIReleaseStore,MAX_ARCHIVE,MAX_METADATA,REPOSITORY,REPO_URL,ReleaseStoreError
@@ -61,8 +61,9 @@ def pointer(info):
 
 
 class ManagedNativeCLIStore(NativeCLIStore):
-    def __init__(self,folder=None,*,progress=None,**options):
+    def __init__(self,folder=None,*,progress=None,archive_timeout=None,**options):
         super().__init__(folder,**options);self.progress=progress
+        self.archive_timeout=archive_timeout
 
     def _asset(self,value,release):
         value=version(value);tag='v'+value
@@ -126,21 +127,43 @@ class ManagedNativeCLIStore(NativeCLIStore):
             asset=self._asset(value,release);digest,source=self._expected_sha(release,asset,'v'+value)
             stage=Path(tempfile.mkdtemp(prefix='.prepare-'+value+'-',dir=self.root))
             stage_identity=path_identity(stage);preserve_stage=False
+            candidate=stage/asset['name']
+            archive_identity=None
+            def require_owner():
+                if not same_identity(stage,stage_identity) or not same_identity(candidate,archive_identity):
+                    raise ReleaseStoreError('Native CLI archive identity changed; preserve files for recovery')
             try:
-                candidate=stage/asset['name']
                 if archive is None:
                     with candidate.open('xb') as output:
-                        actual=self._read_http(asset['browser_download_url'],limit=MAX_ARCHIVE,destination=output,expected_size=asset.get('size'))
+                        archive_identity=path_identity(candidate)
+                        require_owner()
+                        actual=self._read_http(asset['browser_download_url'],limit=MAX_ARCHIVE,destination=output,
+                            expected_size=asset.get('size'),archive_timeout=self.archive_timeout)
                         output.flush();os.fsync(output.fileno())
                 else:
                     local=Path(archive).absolute()
                     if _redirect(local) or not local.is_file() or not 0<local.stat().st_size<=MAX_ARCHIVE:raise ReleaseStoreError('Invalid local official archive')
-                    with local.open('rb') as stream,candidate.open('xb') as output:shutil.copyfileobj(stream,output)
+                    with local.open('rb') as stream,candidate.open('xb') as output:
+                        archive_identity=path_identity(candidate)
+                        require_owner()
+                        shutil.copyfileobj(stream,output)
                     actual=_hash(candidate)
+                require_owner()
                 if actual!=digest or asset.get('size') not in (None,candidate.stat().st_size):raise ReleaseStoreError('Native CLI archive failed SHA-256 verification')
                 if self.progress:self.progress(dict(stage='verifying',received_bytes=candidate.stat().st_size,total_bytes=candidate.stat().st_size))
-                files,binary=self._extract(candidate,stage/'payload')
+                self._check_cancel()
+                require_owner()
+                # Use the same open archive for the on-disk digest and extraction.
+                with candidate.open('rb') as verified:
+                    if hashlib.file_digest(verified,'sha256').hexdigest()!=digest:
+                        raise ReleaseStoreError('Native CLI archive failed SHA-256 verification')
+                    verified.seek(0)
+                    require_owner()
+                    files,binary=self._extract(verified,stage/'payload')
+                self._check_cancel()
+                require_owner()
                 evidence=self._validate_software(stage/'payload'/binary,stage,value,calibration=True)
+                require_owner()
                 for entry in release['assets']:
                     if isinstance(entry,dict) and entry.get('name')==asset['name']:entry['digest']='sha256:'+digest
                 self._write_json(stage/'release.json',release)
@@ -150,6 +173,7 @@ class ManagedNativeCLIStore(NativeCLIStore):
                     paths=dict(archive=asset['name'],payload='payload',binary='payload/'+binary),status='prepared',validated=True,
                     compatibility_checked=True,software_checks=evidence,device_commands_executed=False,prepared_at=datetime.now(timezone.utc).isoformat())
                 self._write_json(stage/'manifest.json',manifest);self._check_cancel()
+                require_owner()
                 move_with_retry(stage, final, os.replace, check_cancel=self._check_cancel)
                 return self._cached(final,value,strict=True)
             except CommitConflict:
@@ -157,6 +181,7 @@ class ManagedNativeCLIStore(NativeCLIStore):
                 raise
             finally:
                 if not preserve_stage and stage.exists():
+                    if archive_identity is not None:require_owner()
                     if stage_identity is None or path_identity(stage)!=stage_identity:
                         raise ReleaseStoreError('Staging identity changed; preserve files for recovery')
                     if stage.parent!=self.root or not stage.name.startswith('.prepare-') or _redirect(stage) or stage.resolve().parent!=self.root.resolve():raise ReleaseStoreError('Unsafe native CLI staging cleanup path')
