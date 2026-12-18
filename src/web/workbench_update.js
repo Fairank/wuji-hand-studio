@@ -24,7 +24,17 @@
  const version=value=>typeof value==='string'&&/^\d+\.\d+\.\d+$/.test(value);
  function newer(left,right){if(!version(left)||!version(right))return false;const a=left.split('.').map(Number),b=right.split('.').map(Number);for(let i=0;i<3;i++){if(a[i]!==b[i])return a[i]>b[i];}return false;}
  function valid(value){return value&&typeof value==='object'&&!Array.isArray(value)&&value.source===source&&typeof value.current_version==='string'&&value.current_version.length>0&&value.current_version.length<81&&phases.has(value.phase)&&typeof value.busy==='boolean'&&typeof value.available==='boolean'&&typeof value.supported==='boolean'&&typeof value.can_apply==='boolean'&&(value.latest_version==null||typeof value.latest_version==='string'&&value.latest_version.length<81)&&(value.prepared==null||typeof value.prepared==='object'&&!Array.isArray(value.prepared)&&version(value.prepared.version))&&(value.error==null||typeof value.error==='string');}
- function accept(value){if(!valid(value))throw Error('Incomplete software update state');data=value;fresh=true;transportError='';actionError='';applyUnconfirmed=false;}
+ let service=window.WujiConnection?.state?.()?.csrf||null,rejectedPackage=null;
+ function packageKey(value){
+  if(value?.phase!=='ready'||!value.prepared||value.error)return null;
+  return JSON.stringify([value.current_version,value.latest_version,value.prepared.version,value.prepared.sha256]);
+ }
+ function accept(value){
+  if(!valid(value))throw Error('Incomplete software update state');
+  // A rejected restart can leave the same downloaded installer ready on every poll.
+  if(!rejectedPackage||rejectedPackage!==packageKey(value)){actionError='';rejectedPackage=null;}
+  data=value;fresh=true;transportError='';applyUnconfirmed=false;
+ }
  function userError(error,state={}){
   const value=String(error||'').split(/\r?\n/,1)[0].toLowerCase();
   if(/workbench service is offline|工作台服务已离线/.test(value))return t('工作台服务已离线，请重新读取更新状态。','Workbench service is offline. Reload update status.');
@@ -37,6 +47,7 @@
   if(/preparation timed out|download.*(?:timed out|timeout|deadline|time limit)|(?:deadline|time limit).*download/.test(value))return t('下载用时超过限制，已停止。可重新下载安装包。','The download exceeded its time limit and stopped. Download the installer again.');
   if(/\bstall(?:ed|ing)?\b|no (?:download )?progress|无进展/.test(value))return t('下载长时间没有收到新数据，已停止。请重试。','The download stopped because no new data arrived. Please retry.');
   if(/restart was not verified/.test(value))return t('软件已安装，未能确认重启成功。请重新打开工作台并核对版本。','Installed, but the restart could not be verified. Reopen the workbench and check the version.');
+  if(/updater is missing/.test(value))return t('缺少更新程序，请重新安装工作台。','The updater is missing. Reinstall the workbench.');
   if(/installer stopped during preparation|installer exited with code 7\b/.test(value))return t('安装准备未完成。请查看详细记录后重试。','Installation stopped during preparation. Check the details and try again.');
   if(state.error_stage==='install'||/updat(?:e|er) helper|installer (?:failed|exit)|安装助手/.test(value))return t('安装未完成。请查看详细记录后重试。','Installation did not finish. Check the details and try again.');
   if(state.error_stage==='download'&&/timeout|timed out/.test(value))return t('下载等待数据超时，已停止。可重新下载安装包。','The download stopped while waiting for data. Download the installer again.');
@@ -93,14 +104,15 @@
   if(name==='workbench_update_prepare'&&($('wbu-prepare').hidden||$('wbu-prepare').disabled))return;
   if(name==='workbench_update_apply'&&($('wbu-apply').hidden||$('wbu-apply').disabled))return;
   if(name==='workbench_update_check'&&$('wbu-check').disabled)return;
-  const own=++revision;loading=null;pending=name;pendingDispatched=false;actionError='';actionErrorStage=name==='workbench_update_apply'?'install':name==='workbench_update_prepare'?'download':'check';render();lastAttempt=Date.now();let dispatched=false,rejected=false;
+  const own=++revision;loading=null;pending=name;pendingDispatched=false;actionError='';rejectedPackage=null;actionErrorStage=name==='workbench_update_apply'?'install':name==='workbench_update_prepare'?'download':'check';render();lastAttempt=Date.now();let dispatched=false,rejected=false;
   try{const response=await fetch('/api/state',{cache:'no-store',signal:AbortSignal.timeout(5000)});if(!response.ok)throw Error('Workbench connection unavailable');const state=await response.json();if(own!==revision)return;if(typeof state.csrf!=='string'||!state.csrf)throw Error('Workbench connection unavailable');
+   if(serviceChanged(state.csrf))return;
    dispatched=true;pendingDispatched=true;const sent=await fetch('/api/action',{method:'POST',headers:{'Content-Type':'application/json','X-Console-Token':state.csrf},body:JSON.stringify({name}),signal:AbortSignal.timeout(15000)});rejected=!sent.ok;const body=await sent.json();if(own!==revision)return;
    if(!sent.ok||body.ok!==true){rejected=true;throw Error(body.error||'Software update action failed');}accept(body.workbench_update);
   }catch(error){if(own===revision){fresh=false;applyUnconfirmed=name==='workbench_update_apply'&&dispatched&&!rejected;actionError=applyUnconfirmed?'':error.message||'Software update action failed';}}
   finally{if(own===revision){
    pending='';pendingDispatched=false;render();
-   if(rejected&&name==='workbench_update_apply')await refresh();
+   if(rejected&&name==='workbench_update_apply'){rejectedPackage=packageKey(data);await refresh();}
   }}
  }
  $('wbu-check').onclick=()=>fresh?act('workbench_update_check'):refresh();$('wbu-prepare').onclick=()=>act('workbench_update_prepare');$('wbu-apply').onclick=()=>act('workbench_update_apply');
@@ -124,9 +136,20 @@
  function syncVisibility(){if(destroyed)return;const now=visible();if(updateEntry)updateEntry.hidden=now&&card.parentElement===host;if(now&&!wasVisible&&Date.now()-lastAttempt>1000)refresh();wasVisible=now;}
  const observer=new MutationObserver(syncVisibility);for(let node=host;node;node=node.parentElement)observer.observe(node,{attributes:true,attributeFilter:['hidden','class','style']});
  const onLanguage=()=>render();
- const onOffline=()=>{applyUnconfirmed=applyUnconfirmed||pending==='workbench_update_apply'&&pendingDispatched||data?.phase==='applying';revision++;loading=null;pending='';pendingDispatched=false;fresh=false;transportError=t('工作台服务已离线，请重新读取更新状态。','Workbench service is offline. Reload update status.');actionError='';render();};
+ function resetRequests(){
+  revision++;loading=null;pending='';pendingDispatched=false;fresh=false;actionError='';rejectedPackage=null;
+ }
+ function serviceChanged(token){
+  if(!token||service===token)return false;
+  const replaced=service!==null;service=token;
+  if(replaced){resetRequests();data=null;applyUnconfirmed=false;transportError='';render();refresh();}
+  return replaced;
+ }
+ const onState=event=>serviceChanged(event.detail?.csrf);
+ const onOffline=()=>{applyUnconfirmed=applyUnconfirmed||pending==='workbench_update_apply'&&pendingDispatched||data?.phase==='applying';resetRequests();transportError=t('工作台服务已离线，请重新读取更新状态。','Workbench service is offline. Reload update status.');render();};
+ window.addEventListener('console-state',onState);
  window.addEventListener('wuji-language',onLanguage);window.addEventListener('console-offline',onOffline);window.addEventListener('workspace-page',syncVisibility);document.addEventListener('visibilitychange',syncVisibility);
  const timer=setInterval(()=>{const busy=data?.busy||activePhases.has(data?.phase),due=Date.now()-lastAttempt>=(busy?900:5900);if(due&&(busy||visible()))refresh();},1000);
- window.WujiWorkbenchUpdate={refresh,snapshot:()=>({data,fresh}),open,showInSettings(){if(!destroyed)window.WujiSettings.reveal('updates',$('wbu-title'));},destroy(){window.WujiSettings?.setCheck?.($('wbu-check'),null);destroyed=true;revision++;loading=null;clearInterval(timer);observer.disconnect();window.removeEventListener('wuji-language',onLanguage);window.removeEventListener('console-offline',onOffline);window.removeEventListener('workspace-page',syncVisibility);document.removeEventListener('visibilitychange',syncVisibility);sheetObserver?.disconnect();sheet?.destroy();updateEntry?.remove();card.remove();}};
+ window.WujiWorkbenchUpdate={refresh,snapshot:()=>({data,fresh}),open,showInSettings(){if(!destroyed)window.WujiSettings.reveal('updates',$('wbu-title'));},destroy(){window.WujiSettings?.setCheck?.($('wbu-check'),null);destroyed=true;revision++;loading=null;clearInterval(timer);observer.disconnect();window.removeEventListener('console-state',onState);window.removeEventListener('wuji-language',onLanguage);window.removeEventListener('console-offline',onOffline);window.removeEventListener('workspace-page',syncVisibility);document.removeEventListener('visibilitychange',syncVisibility);sheetObserver?.disconnect();sheet?.destroy();updateEntry?.remove();card.remove();}};
  render();refresh();syncVisibility();
 })();

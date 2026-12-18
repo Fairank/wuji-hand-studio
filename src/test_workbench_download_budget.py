@@ -1,5 +1,7 @@
 """Slow but progressing updates, stalls and retries; no network or installation."""
 import hashlib
+from http.client import HTTPResponse
+import io
 import json
 import os
 from pathlib import Path
@@ -7,6 +9,7 @@ import tempfile
 import threading
 import unittest
 from unittest.mock import patch
+from urllib.error import HTTPError, URLError
 
 import workbench_release as module
 from test_workbench_release import Network,Response,release,LATEST_URL,VERSION
@@ -26,6 +29,139 @@ class DownloadBudgetTests(unittest.TestCase):
     def advance(self):self.clock+=60.
     def store(self,**kwargs):return module.WorkbenchRelease(self.data,'0.2.29',runner=self.network,**kwargs)
     def no_stage(self):self.assertEqual(list((self.data/'updates/versions').glob('.prepare-*')),[])
+
+    def save_partial(self):
+        stop=threading.Event()
+        def cancel(progress):
+            if progress['received_bytes']:stop.set()
+        with self.assertRaisesRegex(module.WorkbenchReleaseError,'cancelled'):
+            self.store().prepare(self.release,progress=cancel,cancel_event=stop)
+        path,=(self.data/'updates').glob('*.partial')
+        self.assertEqual(path.read_bytes(),self.payload[:65536])
+        return path
+
+    def test_offline_and_throttled_retries_retain_the_last_offset(self):
+        partial=self.save_partial()
+        errors=[URLError('offline'),HTTPError(self.url,403,'Forbidden',{},io.BytesIO(b'forbidden')),
+                HTTPError(self.url,429,'Rate limited',{},io.BytesIO(b'limited'))]
+        for error in errors:
+            self.network.responses[self.url]=error
+            with self.subTest(error=str(error)),self.assertRaises(URLError):
+                self.store().prepare(self.release)
+            self.assertEqual(self.network.calls[-1][1]['Range'],'bytes=65536-')
+            self.assertTrue(partial.exists())
+            self.assertEqual(partial.read_bytes(),self.payload[:65536])
+            if isinstance(error,HTTPError):self.assertTrue(error.closed)
+            self.no_stage()
+        def resumed(url):
+            response=Response(self.payload[65536:],url,status=206)
+            response.headers['Content-Range']=f'bytes 65536-{len(self.payload)-1}/{len(self.payload)}'
+            return response
+        self.network.responses[self.url]=resumed
+        packet=self.store().prepare(self.release)
+        self.assertEqual(self.network.calls[-1][1]['Range'],'bytes=65536-')
+        self.assertEqual(Path(packet['installer']).read_bytes(),self.payload)
+        self.assertFalse(partial.exists())
+
+    def test_retry_closes_error_responses_and_preserves_partial_on_exhaustion(self):
+        partial=self.save_partial()
+        errors=[]
+        def unavailable(url):
+            error=HTTPError(url,503,'Unavailable',{},io.BytesIO(b'server error'))
+            errors.append(error)
+            raise error
+        self.network.responses[self.url]=unavailable
+        with patch.object(module.time,'sleep'),self.assertRaisesRegex(module.WorkbenchReleaseError,'stalled'):
+            self.store().prepare(self.release)
+        self.assertEqual(len(errors),4)
+        self.assertTrue(all(error.closed for error in errors))
+        self.assertEqual(partial.read_bytes(),self.payload[:65536])
+        self.no_stage()
+
+    def test_ignored_range_then_immediate_disconnect_cannot_erase_partial(self):
+        partial=self.save_partial()
+        def disconnect():raise URLError('connection lost')
+        self.network.responses[self.url]=lambda url:Response(self.payload,url,after_read=disconnect)
+        with self.assertRaises(URLError):self.store().prepare(self.release)
+        self.assertEqual(partial.read_bytes(),self.payload[:65536])
+
+    def test_rejected_range_allows_clean_retry(self):
+        partial=self.save_partial()
+        self.network.responses[self.url]=lambda url:Response(b'',url,status=416)
+        with self.assertRaises(HTTPError):self.store().prepare(self.release)
+        self.assertFalse(partial.exists())
+        self.network.responses[self.url]=self.payload
+        self.assertTrue(self.store().prepare(self.release)['prepared'])
+        self.assertNotIn('Range',self.network.calls[-1][1])
+
+    def test_newer_partial_is_not_overwritten_on_failed_retry(self):
+        partial=self.save_partial()
+        def newer(url):
+            partial.write_bytes(b'newer transfer')
+            raise URLError('offline')
+        self.network.responses[self.url]=newer
+        with self.assertRaises(URLError):self.store().prepare(self.release)
+        self.assertEqual(partial.read_bytes(),b'newer transfer')
+        self.no_stage()
+
+    def test_trickling_http_response_observes_cancel_after_one_read(self):
+        # Use real HTTPResponse buffering over a synthetic 1 KiB per tick body.
+        stop=threading.Event()
+        class SlowBody(io.RawIOBase):
+            header=True
+            def readable(inner):return True
+            def readinto(inner,buffer):
+                if inner.header:
+                    inner.header=False
+                    data=f'HTTP/1.1 200 OK\r\nContent-Length: {len(self.payload)}\r\n\r\n'.encode()
+                else:
+                    self.clock+=1
+                    stop.set()
+                    data=b'x'*min(1024,len(buffer))
+                buffer[:len(data)]=data
+                return len(data)
+        class Socket:
+            def makefile(inner,mode):return io.BufferedReader(SlowBody())
+        def stream(url):
+            response=HTTPResponse(Socket())
+            response.url=url
+            response.begin()
+            return response
+        for operation,url in [('check',LATEST_URL),('prepare',self.url)]:
+            with self.subTest(operation=operation):
+                self.clock=0;stop.clear()
+                self.network.responses[url]=stream
+                with self.assertRaisesRegex(module.WorkbenchReleaseError,'cancelled'):
+                    if operation=='check':self.store().check(cancel_event=stop)
+                    else:self.store().prepare(self.release,cancel_event=stop)
+                self.assertEqual(self.clock,1)
+                self.no_stage()
+
+    def test_resumed_http_body_must_verify_against_the_whole_installer(self):
+        for corrupt in (True,False):
+            with self.subTest(corrupt=corrupt):
+                self.network.responses[self.url]=self.payload
+                partial=self.save_partial()
+                if corrupt:
+                    partial.write_bytes(b'?' + partial.read_bytes()[1:])
+                rest=self.payload[65536:]
+                headers=(f'HTTP/1.1 206 Partial Content\r\nContent-Length: {len(rest)}\r\n'
+                         f'Content-Range: bytes 65536-{len(self.payload)-1}/{len(self.payload)}\r\n\r\n')
+                class Socket:
+                    def makefile(inner,mode):return io.BytesIO(headers.encode()+rest)
+                response=HTTPResponse(Socket())
+                response.url=self.url
+                response.begin()
+                self.network.responses[self.url]=lambda url:response
+                if corrupt:
+                    with self.assertRaisesRegex(module.WorkbenchReleaseError,'SHA-256'):
+                        self.store().prepare(self.release)
+                    self.assertFalse((self.store().versions/VERSION).exists())
+                else:
+                    packet=self.store().prepare(self.release)
+                    self.assertEqual(Path(packet['installer']).read_bytes(),self.payload)
+                self.assertTrue(response.closed)
+                self.assertFalse(partial.exists())
 
     def test_timeout_recovers_with_verified_range(self):
         calls=[]
@@ -47,11 +183,7 @@ class DownloadBudgetTests(unittest.TestCase):
         self.assertEqual(Path(packet['installer']).read_bytes(),self.payload)
 
     def test_resume_survives_reopen_and_rejects_wrong_range(self):
-        stop=threading.Event()
-        def cancel(p):
-            if p['received_bytes']:stop.set()
-        with self.assertRaisesRegex(module.WorkbenchReleaseError,'cancelled'):
-            self.store().prepare(self.release,progress=cancel,cancel_event=stop)
+        partial=self.save_partial()
         def mismatch(request,timeout):
             self.assertEqual(request.get_header('Range'),'bytes=65536-')
             r=Response(self.payload[65536:],self.url,status=206)
@@ -60,24 +192,17 @@ class DownloadBudgetTests(unittest.TestCase):
         store=self.store();store.runner=mismatch
         with self.assertRaisesRegex(module.WorkbenchReleaseError,'range'):
             store.prepare(self.release)
+        self.assertFalse(partial.exists())
         self.assertFalse((store.versions/VERSION).exists())
         self.assertTrue(self.store().prepare(self.release)['prepared'])
 
     def test_full_response_to_range_restarts_without_appending(self):
-        stop=threading.Event()
-        def cancel(p):
-            if p['received_bytes']:stop.set()
-        with self.assertRaisesRegex(module.WorkbenchReleaseError,'cancelled'):
-            self.store().prepare(self.release,progress=cancel,cancel_event=stop)
+        self.save_partial()
         self.assertTrue(self.store().prepare(self.release)['prepared'])
         self.assertEqual(self.network.calls[-1][1]['Range'],'bytes=65536-')
 
     def test_different_digest_does_not_adopt_partial_file(self):
-        stop=threading.Event()
-        def cancel(p):
-            if p['received_bytes']:stop.set()
-        with self.assertRaisesRegex(module.WorkbenchReleaseError,'cancelled'):
-            self.store().prepare(self.release,progress=cancel,cancel_event=stop)
+        self.save_partial()
         newer=self.payload[:-1]+b'Z'
         self.network.responses[self.url]=newer
         self.assertTrue(self.store().prepare(release(newer))['prepared'])

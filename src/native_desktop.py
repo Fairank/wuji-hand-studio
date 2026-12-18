@@ -43,11 +43,30 @@ def same_origin(url,origin):
     p=urlsplit(url);expected=urlsplit(origin)
     return (p.scheme,p.hostname,p.port)==(expected.scheme,expected.hostname,expected.port)
 
+_MAIN_WINDOW_READY = """(() => {
+    const styles = [...document.querySelectorAll('link[rel~="stylesheet"]')];
+    return document.readyState === 'complete' && !!document.body.dataset.page &&
+        typeof window.WujiWorkspace?.showPage === 'function' &&
+        typeof window.WujiConnection?.state === 'function' &&
+        typeof window.WujiDesktop?.setMenu === 'function' &&
+        typeof window.WujiSettings?.setCheck === 'function' &&
+        typeof window.WujiWorkbenchUpdate?.refresh === 'function' &&
+        typeof window.WujiOfficialTools?.refresh === 'function' &&
+        typeof window.WujiSDKMaintenance?.refresh === 'function' &&
+        !!document.getElementById('global-motion-stop') &&
+        !!document.getElementById('check-all-updates') &&
+        styles.length > 0 && styles.every(link => link.sheet && link.sheet.cssRules.length > 0);
+})()"""
+
+
 class NativeDesktop:
     def __init__(self):
         self.server=None;self.window=None;self.viewer=None;self.allow_close=False;self.closing=False
         self.language='zh';self.session_lock=threading.Lock();self.origin='';self.bounds={}
         self.bounds_lock=threading.Lock()
+        self._ui_lock=threading.Lock()
+        self._navigation=0
+        self._ui_verified=None
         self.title='灵巧手工作台 · Hand Workbench'
         self.data_dir=DATA;self.edition=EDITION;self.inspect_lock=threading.Lock()
         self.material=dict(mode='opaque',external_backdrop=False,refraction=False,desktop_capture=False)
@@ -95,11 +114,39 @@ class NativeDesktop:
         self.service_thread=threading.Thread(target=self.server.serve_forever,name='Wuji local service',daemon=True)
         self.service_thread.start()
 
+    def watch_main_window(self):
+        """Validate the actual main document once per load, off the HTTP request path."""
+        window=self.window
+        def reset():
+            with self._ui_lock:
+                if window is self.window:
+                    self._navigation+=1
+                    self._ui_verified=None
+
+        def loaded():
+            with self._ui_lock:
+                generation=self._navigation
+            try:
+                self.secure_window(window)
+                verified=window.evaluate_js(_MAIN_WINDOW_READY) is True
+                if not verified:logging.error('Main window loaded without required controls or styles')
+            except Exception:
+                logging.exception('Cannot verify the main window')
+                verified=False
+            with self._ui_lock:
+                if window is self.window and generation==self._navigation:
+                    self._ui_verified=verified
+        window.events.before_load+=reset
+        window.events.loaded+=loaded
+
     def info(self):
         from desktop_tools import OPERATIONS
+        with self._ui_lock:
+            loaded=bool(self.window and self.window.events.loaded.is_set())
+            verified=self._ui_verified
         return dict(native=True,platform='windows',engine='WebView2',edition=EDITION['name'],version=EDITION['version'],
                     api_version=1,operations=OPERATIONS,data_dir=str(DATA),pid=os.getpid(),
-                    material=self.material,ready=bool(self.window and self.window.events.loaded.is_set()))
+                    material=self.material,ready=loaded and verified is True,ui_failed=loaded and verified is False)
 
     def install_runtime_components(self):
         from desktop_tools import idle
@@ -159,7 +206,7 @@ class NativeDesktop:
         return dict(ok=True,**self.material)
 
     def inspect(self):
-        if not self.info()['ready']:raise ValueError('Desktop window is still starting')
+        if not self.window or not self.window.events.loaded.is_set():raise ValueError('Desktop window is still starting')
         return dict(ok=True,desktop=self.info(),ui=self.window.evaluate_js((RESOURCE/'web/desktop_inspect.js').read_text(encoding='utf-8')))
 
     def navigate(self,page):
@@ -413,7 +460,7 @@ class NativeDesktop:
         self.window=webview.create_window(self.title,self.origin+'/?desktop=1',js_api=DesktopAPI(self),
             width=width,height=height,min_size=(960,680),background_color='#f5f5f7',text_select=True,zoomable=False)
         self.window.events.closing+=self.on_closing
-        self.window.events.loaded+=lambda:self.secure_window(self.window)
+        self.watch_main_window()
         self.window.events.resized+=self.save_bounds
         def closed():
             self.teleoperation_terminal.close()

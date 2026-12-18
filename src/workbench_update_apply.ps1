@@ -74,6 +74,7 @@ function Wait-WorkbenchReady($process) {
                 if ($probe.native -ne $true -or $probe.edition -cne 'workbench' -or $probe.version -cne $plan.version -or [int]$probe.pid -ne $process.Id -or [IO.Path]::GetFullPath($probe.data_dir) -ne $root) {
                     throw 'Updated application identity changed during restart'
                 }
+                if ($probe.ui_failed -eq $true) { throw 'Updated workbench failed its main window controls and styles check' }
                 if ($probe.ready -is [bool] -and $probe.ready) {
                     if ($process.HasExited -or $process.Path -ne $exe) { throw 'Updated application process changed' }
                     return

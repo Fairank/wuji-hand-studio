@@ -7,7 +7,7 @@ opener ``runner(Request, timeout=seconds)`` returning a streaming response.
 from contextlib import contextmanager
 from datetime import datetime, timezone
 import hashlib
-from http.client import IncompleteRead
+from http.client import HTTPResponse, IncompleteRead
 import json
 import math
 import os
@@ -45,6 +45,15 @@ class _Deadline(WorkbenchReleaseError):
 
 class _DamagedInstaller(WorkbenchReleaseError):
     """The manifest identifies the expected release, but the bytes are missing or corrupt."""
+
+
+def _open_response(opener, request, timeout):
+    # urllib can raise an HTTPError owning a response before entering "with".
+    try:
+        return opener(request, timeout=timeout)
+    except HTTPError as error:
+        error.close()
+        raise
 
 
 def _version(value, *, tag=False):
@@ -180,7 +189,7 @@ class WorkbenchRelease:
         opener = self.runner or build_opener(_HTMLRedirectHandler(url) if html else _RedirectHandler(url, asset)).open
         remaining = min(self.socket_timeout, max(.001, deadline - time.monotonic()))
         chunks, total = [], 0
-        with opener(request, timeout=remaining) as response:
+        with _open_response(opener, request, remaining) as response:
             if response.status != 200 and not (offset and response.status==206):
                 raise HTTPError(url, response.status, 'GitHub release request failed', response.headers, None)
             final_url=response.geturl()
@@ -202,15 +211,15 @@ class WorkbenchRelease:
                 length = int(length)
                 if length > limit or expected is not None and length+total != expected:
                     raise WorkbenchReleaseError('Release response size differs from metadata')
-            if offset and not total:
-                # CDN ignored Range. Its response starts at byte zero.
-                output.seek(0);output.truncate()
-                if progress:progress(dict(stage='downloading',received_bytes=0,total_bytes=expected))
+            restart=bool(offset and not total)
             start=total
+            # Keep cancellation responsive when data trickles in more slowly
+            # than the time allowed to close the desktop application.
+            read=response.read1 if isinstance(response,HTTPResponse) else response.read
             while True:
                 self._cancel(cancel_event, deadline)
                 try:
-                    block = response.read(min(64 * 1024, limit - total + 1))
+                    block = read(min(64 * 1024, limit - total + 1))
                 except TimeoutError as error:
                     if output is not None:raise
                     raise WorkbenchReleaseError('Application update metadata request stalled: no data received within the socket timeout') from error
@@ -226,6 +235,11 @@ class WorkbenchRelease:
                     chunks.append(block)
                 else:
                     if total>expected:raise WorkbenchReleaseError('Release download has extra bytes')
+                    if restart:
+                        # A full response starts at byte zero. Keep the previous
+                        # prefix until this response actually supplies data.
+                        output.seek(0);output.truncate()
+                        restart=False
                     output.write(block)
                     if progress:progress(dict(stage='downloading',received_bytes=total,total_bytes=expected))
             if output is not None and total<expected:
@@ -316,7 +330,7 @@ class WorkbenchRelease:
             request=Request(url,method='HEAD',headers={'User-Agent':'HandWorkbench-ApplicationUpdate','Accept-Encoding':'identity'})
             self._cancel(cancel_event,deadline)
             opener=self.runner or build_opener(_RedirectHandler(url,True)).open
-            with opener(request,timeout=min(self.socket_timeout,max(.001,deadline-time.monotonic()))) as response:
+            with _open_response(opener,request,min(self.socket_timeout,max(.001,deadline-time.monotonic()))) as response:
                 if response.status!=200:raise WorkbenchReleaseError('Release asset size request failed')
                 _redirect(response.geturl(),url,asset=True)
                 length=response.headers.get('Content-Length')
@@ -442,8 +456,11 @@ class WorkbenchRelease:
                         else:cancel_event.wait(delay)
                 stream.flush();os.fsync(stream.fileno())
         except Exception as error:
+            # A failed connection or throttling response does not invalidate
+            # previously received bytes. A rejected range needs a fresh start.
+            offline=isinstance(error,URLError) and not (isinstance(error,HTTPError) and error.code==416)
             # Move only this attempt's regular partial. Never promote it as a verified packet.
-            if ((cancel_event is not None and cancel_event.is_set()) or isinstance(error,_Deadline)
+            if (offline or (cancel_event is not None and cancel_event.is_set()) or isinstance(error,_Deadline)
                     or isinstance(error,WorkbenchReleaseError) and isinstance(error.__cause__,(TimeoutError,ConnectionError,IncompleteRead,URLError))):
                 _directory(stage)
                 _require_owned(owned)

@@ -45,6 +45,7 @@ function Invoke-RestMethod {
         $reply=@{native=$true;edition='workbench';version='0.2.45';pid=23456;data_dir=$global:fixture.data;ready=$true}
         if ($global:fixture.case -eq 'replaced') { $reply.pid=23457 }
         if ($global:fixture.case -eq 'wrong-data') { $reply.data_dir=$global:fixture.exe }
+        if ($global:fixture.case -eq 'incomplete-ui') { $reply.ui_failed=$true }
         return $reply
     }
     if ($Uri.EndsWith('/api/state')) { return @{csrf='synthetic-token'} }
@@ -170,7 +171,7 @@ class UpdateHelperTests(unittest.TestCase):
         self.assertEqual(Path(trace[-3]['path']).parent.name,'0.2.45')
 
     def test_restart_requires_ready_matching_process_and_profile(self):
-        for case in ('exited','wrong-data','replaced'):
+        for case in ('exited','wrong-data','replaced','incomplete-ui'):
             with self.subTest(case=case):
                 code,report,trace=self.run_case(case)
                 self.assertEqual((code,report['phase']),(1,'error'))

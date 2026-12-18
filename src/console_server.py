@@ -900,7 +900,12 @@ class Controller:
                 return dict(official_cli=self.official_cli.set_auto_update(command['enabled']))
             if name=='official_cli_check':return dict(official_cli=self.official_cli.start(check_only=True))
             if name=='official_cli_update':return dict(official_cli=self.official_cli.start())
-            if name=='official_cli_rollback':return dict(official_cli=self.official_cli.rollback())
+            if name=='official_cli_rollback':
+                versions=('expected_current','expected_previous')
+                if set(command)!={'name',*versions} or any(
+                        not isinstance(command[k],str) or not command[k].strip() or len(command[k])>80 for k in versions):
+                    raise ValueError('请重新读取 CLI 版本后再切换 / Reload the CLI versions before switching')
+                return dict(official_cli=self.official_cli.rollback(**{k:command[k] for k in versions}))
             if name in {'official_viz_scan','device_inventory_scan'}:
                 retry_network=command.get('retry_network',False)
                 if type(retry_network) is not bool:raise ValueError('Invalid device network retry')

@@ -2,7 +2,7 @@
 (()=>{
  'use strict';
  const $=id=>document.getElementById(id),ws=window.WujiWorkspace;
- const host=$('settings-updates'),deviceHost=$('settings-devices');if(!host||!deviceHost||!ws)return;
+ const host=$('settings-updates'),deviceHost=$('settings-devices');if(!host||!deviceHost||!ws||window.WujiOfficialTools)return;
  const t=(zh,en)=>window.WujiLocale?.lang==='en'?en:zh;
  const card=document.createElement('section');card.id='official-tools';card.className='wb-card official-tools update-card';
  card.setAttribute('aria-labelledby','ot-title');
@@ -31,6 +31,21 @@
  deviceHost.append(environment);
  let data=null,fresh=false,pending='',pollPromise=null,transportError='',actionError='',systemMessage='',lastRefresh=0,lastEnvironmentIssue='',environmentEpoch=0;
  let cliData=null,cliFresh=false,cliPending='',cliPromise=null,cliTransportError='',cliActionError='',cliLastRefresh=0,cliUnconfirmedPreference=null,cliEpoch=0;
+ let service=window.WujiConnection?.state?.()?.csrf||null,offline=false;
+ function resetRequests(){
+  environmentEpoch++;cliEpoch++;pollPromise=null;cliPromise=null;
+  pending=cliPending='';fresh=cliFresh=false;cliUnconfirmedPreference=null;
+  transportError=cliTransportError=actionError=cliActionError=systemMessage=lastEnvironmentIssue='';
+ }
+ function serviceChanged(token){
+  if(!token||service===token)return false;
+  const replaced=service!==null;service=token;
+  if(replaced){
+   resetRequests();data=cliData=null;lastRefresh=cliLastRefresh=0;offline=false;
+   render();load();loadCli();
+  }
+  return replaced;
+ }
  function version(value){return typeof value==='string'&&value.trim()?value:t('未检查','Not checked');}
  function timestamp(value){
   if(value===null||value===undefined)return t('尚未检查','Not checked yet');
@@ -90,14 +105,21 @@
   const u=cliData?.update||{},current=cliData?.current||{},previous=cliData?.previous||{},busy=!!cliPending||!!pending||cliFresh&&(!!cliData?.busy||!!u.checking||!!u.preparing);
   const managed=u.update_method==='managed_native',unverified=managed&&current.validated===false,phase=cliPending==='official_cli_check'?'checking':cliPending==='official_cli_update'?'checking':cliPending==='official_cli_rollback'?'verifying':u.phase;
   const waiting=cliFresh&&phase==='requires_workbench',compatible=u.upstream_version&&u.upstream_version!==u.latest_version;
+  const canSwitch=typeof current.version==='string'&&!!current.version&&typeof previous.version==='string'&&!!previous.version&&previous.version!==current.version;
+  const restore=canSwitch&&previous.version.localeCompare(current.version,'en',{numeric:true})>0;
+  const sameTarget=canSwitch&&previous.version===u.latest_version;
   const phaseLabels={checking:['正在检查更新','Checking for updates'],downloading:['正在下载更新','Downloading update'],verifying:['正在校验更新','Verifying update'],preparing:['正在准备更新','Preparing update'],waiting_idle:['设备使用中，空闲后更新','Waiting for devices to be idle'],ready:['更新已完成','Update complete']};
   let label=!cliFresh?t('版本状态暂不可用','Version status unavailable'):phaseLabels[phase]?t(...phaseLabels[phase]):u.checking?t('正在检查更新','Checking for updates'):u.preparing?t('正在准备更新','Preparing update'):u.error?t('更新未完成','Update incomplete'):u.available?t('有可用更新','Update available'):u.checked_at!=null?t('检查已完成','Check completed'):t('尚未检查更新','Updates not checked');
   if(cliFresh&&phase!=='ready'&&u.checked_at!=null&&!busy&&!u.error&&!u.available&&u.latest_version&&u.latest_version===current.version)label=t('已是最新版本','Up to date');
   if(waiting&&!busy&&!u.error)label=t('新版 CLI 暂不兼容，保留当前版本','Newer CLI not yet supported. Keeping the current version.');
   else if(compatible&&u.available&&!busy&&!u.error)label=t('有兼容更新','Compatible update available');
   if(cliFresh&&unverified&&!busy)label=t('本地 CLI 待校验','Local CLI unverified');
-  $('ot-cli-check').textContent=!cliFresh?t('重新读取 CLI 状态','Reload CLI status'):u.recovery_required?t('核对上次 CLI 更新','Verify previous CLI update'):t('检查更新','Check updates');$('ot-cli-update').textContent=phase==='error'?t('重试更新','Retry update'):t('更新 CLI','Update CLI');$('ot-cli-rollback').textContent=t('回滚至 ','Roll back to ')+version(previous.version);
-  $('ot-cli-check').disabled=busy;$('ot-cli-update').hidden=waiting||!u.available&&!u.preparing&&cliPending!=='official_cli_update';$('ot-cli-update').disabled=!cliFresh||busy||waiting||u.available!==true;$('ot-cli-rollback').hidden=!previous.version;$('ot-cli-rollback').disabled=!cliFresh||busy||!previous.version;
+  $('ot-cli-check').textContent=!cliFresh?t('重新读取 CLI 状态','Reload CLI status'):u.recovery_required?t('核对上次 CLI 更新','Verify previous CLI update'):t('检查更新','Check updates');$('ot-cli-update').textContent=phase==='error'?t('重试更新','Retry update'):t('更新 CLI','Update CLI');
+  $('ot-cli-rollback').textContent=(restore?t('恢复至 ','Restore to '):t('回滚至 ','Roll back to '))+version(previous.version);
+  $('ot-cli-check').disabled=busy;
+  $('ot-cli-update').hidden=sameTarget||waiting||!u.available&&!u.preparing&&cliPending!=='official_cli_update';
+  $('ot-cli-update').disabled=!cliFresh||busy||waiting||sameTarget||u.available!==true;
+  $('ot-cli-rollback').hidden=!canSwitch;$('ot-cli-rollback').disabled=!cliFresh||busy||!canSwitch;
   window.WujiSettings?.setCheck?.($('ot-cli-check'),cliFresh&&!u.recovery_required?()=>cliAction('official_cli_check'):null);
   $('ot-cli-auto-row').hidden=!managed;$('ot-cli-auto-label').textContent=t('自动更新 CLI','Update CLI automatically');$('ot-cli-auto-note').textContent=cliPending==='official_cli_auto_update'?t('正在保存…','Saving…'):t('设备空闲时安装工作台支持的官方稳定版。','Install supported official stable releases when devices are idle.');
   $('ot-cli-auto').setAttribute('aria-checked',String(u.auto_update===true));$('ot-cli-auto').disabled=!cliFresh||!!cliPending;
@@ -107,7 +129,7 @@
   $('ot-cli-release-error').textContent=failure?failureText:'';
   const progress=u.progress||{},showProgress=cliFresh&&['checking','downloading','verifying','preparing'].includes(phase),bar=$('ot-cli-progress'),received=progress.received_bytes,total=progress.total_bytes;
   $('ot-cli-current-label').textContent=!cliFresh||unverified?t('上次记录','Last recorded'):t('当前版本','Current version');$('ot-cli-current').textContent=version(current.version);
-  $('ot-cli-latest-row').hidden=!cliFresh||waiting||!u.latest_version||u.latest_version===current.version;
+  $('ot-cli-latest-row').hidden=!cliFresh||waiting||managed&&!u.available||!u.latest_version||u.latest_version===current.version;
   $('ot-cli-latest-label').textContent=compatible?t('最新兼容版本','Latest compatible version'):t('最新版本','Latest version');$('ot-cli-latest').textContent=version(u.latest_version);
   $('ot-cli-release-state').textContent=label;$('ot-cli-release-state').hidden=!!failure||showProgress;
   $('ot-cli-progress-wrap').hidden=!showProgress;$('ot-cli-progress-label').textContent=phaseLabels[phase]?t(...phaseLabels[phase]):'';
@@ -126,9 +148,21 @@
  async function cliAction(name,extra={}){
   if(cliPending||!cliFresh)return;const update=cliData?.update||{},busy=cliData?.busy===true||update.checking===true||update.preparing===true;
   if(name==='official_cli_auto_update'){if(update.update_method!=='managed_native'||typeof extra.enabled!=='boolean')return;}
-  else if(pending||busy||name==='official_cli_update'&&update.available!==true||name==='official_cli_rollback'&&!cliData?.previous?.version)return;
+  else if(pending||busy||name==='official_cli_update'&&$('ot-cli-update').disabled||name==='official_cli_rollback'&&$('ot-cli-rollback').disabled)return;
+  if(name==='official_cli_rollback')extra={expected_current:cliData.current.version,expected_previous:cliData.previous.version};
   const own=++cliEpoch;cliPromise=null;if(name!=='official_cli_auto_update'){environmentEpoch++;pollPromise=null;}cliPending=name;cliActionError='';cliUnconfirmedPreference=null;let rejected=false;renderCli();
-  try{const sr=await fetch('/api/state',{cache:'no-store',signal:AbortSignal.timeout(5000)});if(!sr.ok)throw Error(t('工作台服务未就绪','Workbench service is not ready'));const s=await sr.json();if(own!==cliEpoch)return;if(!s.csrf)throw Error(t('请重新读取工作台状态','Reload the workbench state'));const response=await fetch('/api/action',{method:'POST',headers:{'Content-Type':'application/json','X-Console-Token':s.csrf},body:JSON.stringify({name,...extra}),signal:AbortSignal.timeout(15000)}),body=await response.json();if(own!==cliEpoch)return;if(!response.ok||body.ok===false){rejected=true;throw Error(body.error||t('CLI 版本操作未完成','CLI version action did not complete'));}await loadCli({afterAction:true});if(own!==cliEpoch)return;if(name==='official_cli_auto_update'&&(!cliFresh||cliData.update.auto_update!==extra.enabled)){cliUnconfirmedPreference=extra.enabled;cliActionError=t('暂无法确认设置是否保存，请重新读取。','Unable to confirm whether the setting was saved. Reload status.');}if(name!=='official_cli_auto_update')await load();}
+  try{
+   const sr=await fetch('/api/state',{cache:'no-store',signal:AbortSignal.timeout(5000)});
+   if(!sr.ok)throw Error(t('工作台服务未就绪','Workbench service is not ready'));
+   const s=await sr.json();if(own!==cliEpoch)return;
+   if(typeof s.csrf!=='string'||!s.csrf)throw Error(t('请重新读取工作台状态','Reload the workbench state'));
+   if(serviceChanged(s.csrf))return;
+   const response=await fetch('/api/action',{method:'POST',headers:{'Content-Type':'application/json','X-Console-Token':s.csrf},body:JSON.stringify({name,...extra}),signal:AbortSignal.timeout(15000)}),body=await response.json();if(own!==cliEpoch)return;
+   if(!response.ok||body.ok===false){rejected=true;throw Error(body.error||t('CLI 版本操作未完成','CLI version action did not complete'));}
+   await loadCli({afterAction:true});if(own!==cliEpoch)return;
+   if(name==='official_cli_auto_update'&&(!cliFresh||cliData.update.auto_update!==extra.enabled)){cliUnconfirmedPreference=extra.enabled;cliActionError=t('暂无法确认设置是否保存，请重新读取。','Unable to confirm whether the setting was saved. Reload status.');}
+   if(name!=='official_cli_auto_update')await load();
+  }
   catch(error){if(own!==cliEpoch)return;await loadCli({afterAction:true});if(own!==cliEpoch)return;const confirmed=name==='official_cli_auto_update'&&cliFresh&&cliData.update.auto_update===extra.enabled;if(name==='official_cli_auto_update'&&!confirmed&&!rejected)cliUnconfirmedPreference=extra.enabled;cliActionError=name==='official_cli_auto_update'?(confirmed?'':rejected?t('自动更新设置未保存，请重试。','Automatic update setting was not saved. Try again.'):t('暂无法确认设置是否保存，请重新读取。','Unable to confirm whether the setting was saved. Reload status.')):error.message;}finally{if(own===cliEpoch){cliPending='';renderCli();}}
  }
  async function load({afterAction=false}={}){
@@ -150,7 +184,8 @@
   try{
    const response=await fetch('/api/state',{cache:'no-store',signal:AbortSignal.timeout(5000)});
    if(!response.ok)throw Error(t('工作台服务尚未就绪','Workbench service is not ready'));
-   const state=await response.json();if(own!==environmentEpoch)return;if(!state.csrf)throw Error(t('请重新读取工作台状态','Reload the workbench status'));
+   const state=await response.json();if(own!==environmentEpoch)return;if(typeof state.csrf!=='string'||!state.csrf)throw Error(t('请重新读取工作台状态','Reload the workbench status'));
+   if(serviceChanged(state.csrf))return;
    const result=await fetch('/api/action',{method:'POST',headers:{'Content-Type':'application/json','X-Console-Token':state.csrf},body:JSON.stringify({name}),signal:AbortSignal.timeout(15000)});
    const body=await result.json();if(own!==environmentEpoch)return;if(!result.ok||body.ok===false)throw Error(body.error||t('操作未完成，请重试','Operation failed; try again'));
    await load({afterAction:true});if(own!==environmentEpoch)return;
@@ -172,7 +207,12 @@
   }catch(error){if(own===environmentEpoch)systemMessage=error.message;}finally{if(own===environmentEpoch){pending='';render();}}
  };
  window.addEventListener('installation-state',render);window.addEventListener('wuji-language',render);
- window.addEventListener('console-offline',()=>{environmentEpoch++;cliEpoch++;pollPromise=null;cliPromise=null;pending='';cliPending='';fresh=false;cliFresh=false;transportError=cliTransportError=t('工作台服务已离线，请重新读取。','Workbench service is offline. Reload the status.');render();});
+ window.addEventListener('console-offline',()=>{resetRequests();offline=true;transportError=cliTransportError=t('工作台服务已离线，请重新读取。','Workbench service is offline. Reload the status.');render();});
+ window.addEventListener('console-state',event=>{
+  const token=event.detail?.csrf;
+  if(!token||serviceChanged(token)||!offline)return;
+  offline=false;if(!fresh)load();if(!cliFresh)loadCli();
+ });
  window.addEventListener('workspace-page',event=>{if(event.detail==='settings'&&Date.now()-lastRefresh>1000)load();});
  const visible=node=>node.getClientRects().length>0&&!document.hidden;
  setInterval(()=>{if(data?.runtime?.busy||data?.check?.busy||(visible(environment)&&Date.now()-lastRefresh>6000))load();if(cliData?.busy||cliData?.update?.checking||cliData?.update?.preparing||(visible(card)&&Date.now()-cliLastRefresh>6000))loadCli();},2000);

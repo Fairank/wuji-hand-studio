@@ -2,7 +2,7 @@
 
 [English](#english) · [Linux 安装 / Installation](docs/LINUX.md) · [Ubuntu CLI 操作指南](docs/UBUNTU_CLI_QUICKSTART_ZH.md) · [更新记录 / Changelog](docs/CHANGELOG.md)
 
-**当前工作版本为 0.2.102，基于 [Windows 0.2.100](https://github.com/Fairank/wuji-hand-studio/releases/tag/v0.2.100) 修复。** 见[项目状态与后续验收](docs/PROJECT_STATUS.md)。0.2.102 尚未公开发布。
+**当前工作版本为 0.2.103，基于 [Windows 0.2.100](https://github.com/Fairank/wuji-hand-studio/releases/tag/v0.2.100) 修复。** 见[项目状态与后续验收](docs/PROJECT_STATUS.md)。0.2.103 尚未公开发布。
 
 **非官方个人展示工具，不是舞肌科技发布、维护或背书的产品。** 官方名称、示例和标识仅说明兼容对象和来源。
 

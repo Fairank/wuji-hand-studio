@@ -33,6 +33,15 @@ def version_order(value):
     return tuple(map(int,value.split('.')))
 
 
+def compatible_previous(saved):
+    """A downgrade can leave a verified, newer selection from a later workbench."""
+    previous=saved.get('previous')
+    if not isinstance(previous,dict):return None
+    try:version=version_order(previous.get('version'))
+    except ValueError:return None
+    return previous if version<=version_order(LATEST_COMPATIBLE_CLI) else None
+
+
 def cli_path(config,folder=None):
     """Never replace an explicitly configured remote/custom CLI."""
     original=config.get('cli') or 'wuji'
@@ -66,6 +75,7 @@ class OfficialCLI:
         self.state=dict(phase='unchecked',checking=False,preparing=False,available=False,latest_version=None,checked_at=None,error=None,auto_update=True,recovery_required=False)
         self._maintenance_marker=None
         self._maintenance_outcome=None
+        self._automatic_transfer=None
         self.started=False
         self.initial_check_started=False
         self.monitor=None;self.monitor_stop=threading.Event()
@@ -91,8 +101,9 @@ class OfficialCLI:
             current,previous=snapshot(self)
             update.update(auto_update=preference(self),update_method='managed_native')
             return dict(update=update,current=current,previous=previous,versions=[v for v in (current,previous) if v],busy=bool(self.thread and self.thread.is_alive()) or update['checking'] or update['preparing'])
-        versions=[v for v in (current,saved.get('previous')) if v]
-        return dict(update=update,current=current,previous=saved.get('previous'),versions=versions,busy=bool(self.thread and self.thread.is_alive()) or update['checking'] or update['preparing'])
+        previous=compatible_previous(saved)
+        versions=[v for v in (current,previous) if v]
+        return dict(update=update,current=current,previous=previous,versions=versions,busy=bool(self.thread and self.thread.is_alive()) or update['checking'] or update['preparing'])
 
     def _set(self,**values):
         with self.lock:self.state.update(**values)
@@ -218,8 +229,9 @@ class OfficialCLI:
             if resume:self._resume_monitor()
 
     def cancel_and_wait(self,timeout=22):
-        self.closed.set()
-        with self.lock:worker=self.thread
+        with self.lock:
+            self.closed.set()
+            worker=self.thread
         if worker and worker is not threading.current_thread():worker.join(timeout=timeout)
         if worker and worker.is_alive():return False
         from native_cli_maintenance import retry_release
@@ -282,35 +294,45 @@ class OfficialCLI:
             finally:release_switch(self,token)
         self._set(error=None)
 
-    def rollback(self):
+    def rollback(self,*,expected_current=None,expected_previous=None):
         from bridge_config import load_config
         from official_device_discovery import use_native
         if use_native(load_config()):
             from native_cli_maintenance import rollback
-            result=rollback(self)
+            result=rollback(self,expected_current=expected_current,expected_previous=expected_previous)
             self.closed.clear()
             self._resume_monitor()
             return result
         with self.lock:
             if self.thread and self.thread.is_alive():raise ValueError('Wait for the CLI update to finish')
-        from native_cli_maintenance import retry_release,reserve_switch,release_switch,switch_applied
+        from native_cli_maintenance import retry_release,reserve_switch,release_switch,switch_applied,require_pair
+        outcome=self._maintenance_outcome or {}
+        recovering=outcome.get('operation')=='rollback' and outcome.get('applied') is not None
+        if recovering:require_pair(selected(self.folder),expected_current,expected_previous,recovered=True)
         recovered=retry_release(self)
         if recovered and recovered.get('operation')=='rollback' and recovered.get('applied') is not None:
             if selected(self.folder).get('current')!=recovered['applied']:
                 raise ValueError('CLI rollback target changed; check the current version before retrying')
-            self._set(phase='ready',error=None)
+            self._set(phase='ready',error=None,latest_version=None,available=False,newer_cli_available=False,progress=None)
             self.closed.clear()
             self._resume_monitor()
             return self.snapshot()
         with gate(self.folder):
-            saved=selected(self.folder);previous=saved.get('previous')
-            if not previous:raise ValueError('尚无可回退的独立 CLI 版本 / No prior managed CLI version')
+            saved=selected(self.folder)
+            require_pair(saved,expected_current,expected_previous)
+            previous=compatible_previous(saved)
+            if not previous:raise ValueError('尚无兼容的可回退 CLI 版本 / No prior managed CLI version compatible with this workbench')
             token=reserve_switch(self,'rollback')
             try:
                 self.idle_check()
-                atomic(self.folder/'selection.json',dict(current=previous,previous=saved.get('current'),hold_version=(saved.get('current') or {}).get('version'),updated_at=time.time()))
-                switch_applied(self,previous)
+                if selected(self.folder)!=saved:raise ValueError('CLI selection changed; retry rollback')
+                with self.lock:
+                    require_pair(saved,expected_current,expected_previous)
+                    if self.thread and self.thread.is_alive():raise ValueError('Wait for the CLI update to finish')
+                    atomic(self.folder/'selection.json',dict(current=previous,previous=saved.get('current'),hold_version=(saved.get('current') or {}).get('version'),updated_at=time.time()))
+                    switch_applied(self,previous)
             finally:release_switch(self,token)
+        self._set(phase='ready',error=None,latest_version=None,available=False,newer_cli_available=False,progress=None)
         self.closed.clear()
         self._resume_monitor()
         return self.snapshot()

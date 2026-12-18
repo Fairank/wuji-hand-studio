@@ -3,11 +3,45 @@ import copy
 import threading
 import time
 from cli_coordination import atomic,gate,reserve,release,reservation
+from cli_release_store import ReleaseStoreError
 from native_cli_update import selection,pointer,version_info,read_json
 
 
 class CLIReleaseUnconfirmed(RuntimeError):
     """This completed software operation still owns its exact switch lease."""
+
+
+class _AutomaticTransfer(threading.Event):
+    """Stop one opt-in transfer without stopping the maintenance monitor."""
+    def __init__(self,closed):
+        super().__init__()
+        self.closed=closed
+
+    def is_set(self):
+        return super().is_set() or self.closed.is_set()
+
+
+def require_pair(saved,current,previous,*,recovered=False):
+    if current is None and previous is None:return
+    if recovered and current==(saved.get('previous') or {}).get('version'):
+        # A retry may carry the original pair or one refreshed after the swap.
+        current,previous=previous,current
+    if (not isinstance(current,str) or not current or not isinstance(previous,str) or not previous
+            or current!=(saved.get('current') or {}).get('version')
+            or previous!=(saved.get('previous') or {}).get('version')):
+        raise ValueError('CLI 版本已改变，请刷新后重试 / CLI version selection changed; refresh before retrying')
+
+
+def _require_owner(owner,token,saved,config):
+    from bridge_config import load_config
+    from official_device_discovery import use_native
+    marker=reservation(owner.folder)
+    if marker.get('token')!=token or marker!=owner._maintenance_marker:
+        raise ValueError('Native CLI maintenance ownership changed')
+    if load_config()!=config or not use_native(config):
+        raise ValueError('Native CLI controller selection changed; retry')
+    if selection(owner.native_store.folder)!=saved:
+        raise ValueError('Native CLI selection changed; retry')
 
 
 def switch_marker(owner):
@@ -79,19 +113,23 @@ def preference(owner):
 
 def snapshot(owner):
     from native_cli import current_info,PINNED_VERSION
+    from official_cli import compatible_previous
     saved=selection(owner.native_store.folder)
     try:current=dict(current_info(folder=owner.native_store.folder),validated=True)
     except (OSError,ValueError) as error:
         current=dict(version=(saved.get('current') or {}).get('version',PINNED_VERSION),validated=False,binary=None,
             validation_error=str(error)[:900])
     current.update(mode='windows_native',source='managed_native' if saved.get('current') else 'workbench_native',update_method='managed_native')
-    return current,saved.get('previous')
+    return current,compatible_previous(saved)
 
 
 def set_preference(owner,enabled):
     if type(enabled) is not bool:raise ValueError('Automatic CLI update requires a boolean option')
-    atomic(owner.folder/'update-preferences.json',dict(native_auto_update=enabled))
-    owner._set(auto_update=enabled,auto_update_pending=enabled)
+    with owner.lock:
+        atomic(owner.folder/'update-preferences.json',dict(native_auto_update=enabled))
+        owner._set(auto_update=enabled,auto_update_pending=enabled)
+        if not enabled and owner._automatic_transfer is not None:
+            owner._automatic_transfer.set()
     if enabled:
         with owner.lock:busy=bool(owner.thread and owner.thread.is_alive()) or owner.state.get('recovery_required') is True
         if not busy:owner.start(check_only=False,automatic=True)
@@ -106,8 +144,9 @@ def run(owner,check_only,automatic):
     retry_release(owner,automatic=automatic)
     original_config=load_config()
     if not use_native(original_config):raise ValueError('Native CLI controller selection changed; retry')
-    store=owner.native_store;document=store.fetch_release();value=document['tag_name'].removeprefix('v')
+    store=owner.native_store
     saved=selection(store.folder)
+    document=store.fetch_release();value=document['tag_name'].removeprefix('v')
     current_version=(saved.get('current') or {}).get('version',PINNED_VERSION)
     upstream=value
     if version_order(current_version)<version_order(LATEST_COMPATIBLE_CLI)<version_order(upstream):
@@ -117,6 +156,9 @@ def run(owner,check_only,automatic):
         compatible=store.fetch_release(LATEST_COMPATIBLE_CLI)
         if compatible.get('tag_name')=='v'+LATEST_COMPATIBLE_CLI:
             document=compatible;value=LATEST_COMPATIBLE_CLI
+    if owner.closed.is_set():return
+    if selection(store.folder)!=saved or load_config()!=original_config:
+        raise ValueError('Native CLI selection changed; retry')
     available=version_order(value)>version_order(current_version)
     if available and owner.require_workbench_for(value):
         return
@@ -140,47 +182,84 @@ def run(owner,check_only,automatic):
             owner._set(phase='waiting_idle',preparing=False,error=str(error))
             if owner.closed.wait(2):return
     if token is None:return
+    transfer=_AutomaticTransfer(owner.closed) if automatic else None
+    prior_cancel=getattr(store,'cancel_event',None)
     try:
+        _require_owner(owner,token,saved,original_config)
+        if owner.closed.is_set():return
+        if automatic:
+            with owner.lock:
+                if not preference(owner):
+                    owner._set(phase='checked',error=None,progress=None);return
+                owner._automatic_transfer=store.cancel_event=transfer
         owner._set(phase='downloading',preparing=True,error=None,progress=dict(stage='downloading',received_bytes=0,total_bytes=None))
         # Keep an independently verified usable prior version for rollback.
         baseline=prepare(folder=store.folder,strict=True)
-        candidate=store.prepare(value,release=document,strict=True)
+        try:
+            candidate=store.prepare(value,release=document,strict=True)
+        except ReleaseStoreError as error:
+            if transfer and transfer.is_set() and not owner.closed.is_set() and 'cancelled' in str(error):
+                owner._set(phase='checked',error=None,progress=None);return
+            raise
         if owner.closed.is_set():return
         with gate(owner.folder):
-            if reservation(owner.folder).get('token')!=token:raise ValueError('Native CLI maintenance ownership changed')
-            if load_config()!=original_config:raise ValueError('Controller selection changed; retry CLI update')
-            if automatic and not preference(owner):
+            _require_owner(owner,token,saved,original_config)
+            if automatic and (transfer.is_set() or not preference(owner)):
                 owner._set(phase='checked',error=None,progress=None);return
             owner.idle_check()
             checked=version_info(value,folder=store.folder,strict=True)
             if pointer(candidate)!=pointer(checked):raise ValueError('Prepared CLI changed before activation')
             if pointer(current_info(folder=store.folder,strict=True))!=pointer(baseline):raise ValueError('Active native CLI changed during update')
-            atomic(store.folder/'selection.json',dict(current=pointer(checked),previous=pointer(baseline),updated_at=time.time()))
-            switch_applied(owner,pointer(checked))
+            _require_owner(owner,token,saved,original_config)
+            with owner.lock:
+                if owner.closed.is_set():return
+                if automatic and (transfer.is_set() or not preference(owner)):
+                    owner._set(phase='checked',error=None,progress=None);return
+                atomic(store.folder/'selection.json',dict(current=pointer(checked),previous=pointer(baseline),updated_at=time.time()))
+                switch_applied(owner,pointer(checked))
         owner._set(phase='ready',available=False,newer_cli_available=False,error=None,progress=dict(stage='ready',received_bytes=candidate['archive_size'],total_bytes=candidate['archive_size']))
-    finally:release_switch(owner,token)
+    finally:
+        with owner.lock:
+            if transfer and owner._automatic_transfer is transfer:
+                owner._automatic_transfer=None
+                if store.cancel_event is transfer:store.cancel_event=prior_cancel
+        release_switch(owner,token)
 
 
-def rollback(owner):
+def rollback(owner,*,expected_current=None,expected_previous=None):
     from native_cli import current_info
+    from official_cli import compatible_previous
+    from bridge_config import load_config
+    config=load_config()
+    closed=owner.closed.is_set()
     with owner.lock:
         if owner.thread and owner.thread.is_alive():raise ValueError('Wait for the CLI update to finish')
+    outcome=owner._maintenance_outcome or {}
+    recovering=outcome.get('operation')=='rollback' and outcome.get('applied') is not None
+    if recovering:require_pair(selection(owner.native_store.folder),expected_current,expected_previous,recovered=True)
     recovered=retry_release(owner)
     if recovered and recovered.get('operation')=='rollback' and recovered.get('applied') is not None:
         if pointer(current_info(folder=owner.native_store.folder,strict=True))!=recovered['applied']:
             raise ValueError('CLI rollback target changed; check the current version before retrying')
-        owner._set(phase='ready',error=None,progress=None,available=False,newer_cli_available=False)
+        owner._set(phase='ready',error=None,progress=None,latest_version=None,available=False,newer_cli_available=False)
         return owner.snapshot()
     with gate(owner.folder):
-        saved=selection(owner.native_store.folder);previous=saved.get('previous')
-        if not previous:raise ValueError('No prior managed native CLI version')
+        saved=selection(owner.native_store.folder)
+        require_pair(saved,expected_current,expected_previous)
+        previous=compatible_previous(saved)
+        if not previous:raise ValueError('尚无兼容的可回退 CLI 版本 / No prior managed native CLI version compatible with this workbench')
         token=reserve_switch(owner,'rollback')
         try:
             owner.idle_check();current=current_info(folder=owner.native_store.folder,strict=True)
             checked=version_info(previous['version'],folder=owner.native_store.folder,strict=True)
             if pointer(checked)!=previous:raise ValueError('Previous native CLI changed; rollback refused')
-            atomic(owner.native_store.folder/'selection.json',dict(current=pointer(checked),previous=pointer(current),hold_version=current['version'],updated_at=time.time()))
-            switch_applied(owner,pointer(checked))
+            _require_owner(owner,token,saved,config)
+            require_pair(saved,expected_current,expected_previous)
+            with owner.lock:
+                if owner.closed.is_set()!=closed or owner.thread and owner.thread.is_alive():
+                    raise ValueError('CLI operation changed; retry rollback')
+                atomic(owner.native_store.folder/'selection.json',dict(current=pointer(checked),previous=pointer(current),hold_version=current['version'],updated_at=time.time()))
+                switch_applied(owner,pointer(checked))
         finally:release_switch(owner,token)
-    owner._set(phase='ready',error=None,progress=None,available=False,newer_cli_available=False)
+    owner._set(phase='ready',error=None,progress=None,latest_version=None,available=False,newer_cli_available=False)
     return owner.snapshot()
