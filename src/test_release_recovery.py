@@ -191,9 +191,17 @@ class BuildIdentityTests(unittest.TestCase):
         binary.parent.mkdir(parents=True)
         binary.write_bytes(b'SYNTHETIC CACHED EXECUTABLE; NEVER EXECUTED')
 
-    def run_build(self, identity=None, error=None, missing=False):
+    def run_build(self, identity=None, error=None, missing=False, *, distributions=None, inspect_notices=None):
         previous = Path.cwd()
         def run(command, **kwargs):
+            if command[:3] == [sys.executable, '-m', 'PyInstaller']:
+                self.assertIsNotNone(inspect_notices)
+                self.assertIs(kwargs.get('check'), True)
+                paths = [Path(arg.rsplit(os.pathsep, 1)[0]) for arg in command
+                         if arg.endswith(os.pathsep + 'third-party-licenses')]
+                self.assertEqual(len(paths), 1)
+                inspect_notices(paths[0])
+                return SimpleNamespace(stdout=None, returncode=0)
             if error is not None:
                 raise error
             self.assertEqual(command[:3], [str(self.root/'dist/HandWorkbench/HandWorkbench.exe'), '--self-check', '--self-check-output'])
@@ -202,10 +210,12 @@ class BuildIdentityTests(unittest.TestCase):
                 Path(command[3]).write_text(identity, encoding='utf-8')
             return SimpleNamespace(stdout=None, returncode=0)
         try:
-            # These tests isolate cached-binary identity. Payload integrity has
-            # its own tests and requires files absent from this disposable tree.
+            # Exercise packaging inputs without loading PyInstaller or any payload.
+            argv = [str(self.script), '--binary-only']
+            if inspect_notices is None:
+                argv.append('--package-only')
             with patch('prepare_official_viewer.verify'), patch('prepare_official_terminal.verify'), patch('prepare_native_cli.verify'), \
-                    patch.object(sys, 'argv', [str(self.script), '--package-only', '--binary-only']), patch.object(sys, 'platform', 'win32'), patch('importlib.metadata.distributions', return_value=[]), patch.object(subprocess, 'run', side_effect=run) as child, redirect_stdout(io.StringIO()):
+                    patch.object(sys, 'argv', argv), patch.object(sys, 'platform', 'win32'), patch('importlib.metadata.distributions', return_value=distributions or []), patch.object(subprocess, 'run', side_effect=run) as child, redirect_stdout(io.StringIO()):
                 self.child = child
                 return runpy.run_path(str(self.script), run_name='__main__')
         finally:
@@ -220,6 +230,46 @@ class BuildIdentityTests(unittest.TestCase):
         row = dict(ok=True, edition=self.edition['name'], version=self.edition['version'])
         row.update(changes)
         return json.dumps(row)
+
+    def test_release_notices_preserve_nested_license_text_without_package_code_or_local_cache(self):
+        package = self.root/'synthetic-wheel'
+        keep = ['example-1.dist-info/licenses/AUTHORS.md', 'example-1.dist-info/licenses/vendor/BSD-3-Clause',
+                'example-1.dist-info/LICENSE', 'example/NOTICE', 'example/gle_COPYING.src',
+                'example/dragon4_LICENSE.txt', 'example/licenses/LICENSE.APACHE']
+        skip = ['example/licenses/__pycache__/_spdx.cpython-312.pyc', 'example/licenses/_spdx.py',
+                'example/licenses/__init__.py', 'example/__pycache__/LICENSE.txt', 'example/NOTICE.pyc',
+                'example/LICENSE.log', 'example-1.dist-info/licenses/__pycache__/cache.pyo']
+        for name in keep + skip:
+            path = package/name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(name.encode())
+        distribution = SimpleNamespace(metadata={'Name':'example'}, files=keep+skip,
+                                       locate_file=lambda name: package/name)
+        observed = []
+        def inspect(folder):
+            observed.append({path.relative_to(folder).as_posix(): path.read_bytes()
+                             for path in folder.rglob('*') if path.is_file()})
+        with self.assertRaises(SystemExit):
+            self.run_build(self.identity(), distributions=[distribution], inspect_notices=inspect)
+        self.assertEqual(observed, [{'example/'+name:name.encode() for name in keep}])
+
+    def test_release_notices_never_reuse_an_old_directory_and_cleanup_even_after_failure(self):
+        stale = self.root/'build-notices/removed-package/LICENSE'
+        stale.parent.mkdir(parents=True)
+        stale.write_bytes(b'unchanged stale input')
+        folders = []
+        def fail(folder):
+            folders.append(folder)
+            self.assertEqual(list(folder.iterdir()), [])
+            (folder/'leftover').write_bytes(b'unfinished build')
+            raise subprocess.CalledProcessError(1, ['synthetic-build'])
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.run_build(self.identity(), inspect_notices=fail)
+        self.assertEqual(len(folders), 1)
+        self.assertFalse(folders[0].exists())
+        with self.assertRaises(SystemExit):
+            self.run_build(self.identity(), inspect_notices=lambda folder:self.assertEqual(list(folder.iterdir()), []))
+        self.assertEqual(stale.read_bytes(), b'unchanged stale input')
 
     def test_matching_cache_without_build_directory_accepts_file_identity_and_no_stdout(self):
         self.assertFalse((self.root/'build').exists())

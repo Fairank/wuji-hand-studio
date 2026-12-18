@@ -8,6 +8,14 @@ from native_desktop import DesktopAPI, NativeDesktop
 
 
 class NetworkOwnershipTests(unittest.TestCase):
+    def test_windows_adapter_setup_refuses_maintenance_and_unknown_owners(self):
+        for kind in ('firmware','firmware_check','sdk_update','unknown'):
+            host=self.host(NativeDesktop,maintenance=dict(busy=True,kind=kind))
+            with self.subTest(kind=kind),patch('device_network.configure') as start:
+                with self.assertRaises(ValueError):
+                    DesktopAPI(host).configure_device_network('adapter-1','','hand',7,'route','192.168.1.110:7447')
+                start.assert_not_called()
+
     def host(self, cls, **state):
         host=object.__new__(cls)
         value=dict(connection='disconnected',hardware=dict(active=False),
@@ -47,7 +55,10 @@ class NetworkOwnershipTests(unittest.TestCase):
                 host=self.host(cls)
                 with patch(module+'.configure',return_value={'synthetic':True}) as configure:
                     self.assertEqual(host.configure_device_network('adapter-1','192.0.2.1'),{'synthetic':True})
-                configure.assert_called_once_with('adapter-1','192.0.2.1','left')
+                configure.assert_called_once()
+                self.assertEqual(configure.call_args.args,('adapter-1','192.0.2.1','left'))
+                if cls is NativeDesktop:self.assertTrue(callable(configure.call_args.kwargs['check_idle']))
+                else:self.assertEqual(configure.call_args.kwargs,{})
 
     def test_official_view_calibration_and_switch_owners_block_configuration(self):
         states=[dict(official_viz={key:True}) for key in ('active','busy','reserved','session_id')]

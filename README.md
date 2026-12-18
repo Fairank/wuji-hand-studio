@@ -2,7 +2,7 @@
 
 [English](#english) · [Linux 安装 / Installation](docs/LINUX.md) · [Ubuntu CLI 操作指南](docs/UBUNTU_CLI_QUICKSTART_ZH.md) · [更新记录 / Changelog](docs/CHANGELOG.md)
 
-**当前工作版本为 0.2.104，基于 [Windows 0.2.100](https://github.com/Fairank/wuji-hand-studio/releases/tag/v0.2.100) 修复。** 见[项目状态与后续验收](docs/PROJECT_STATUS.md)。0.2.104 尚未公开发布。
+**Windows 0.2.104** · [下载与校验文件](https://github.com/Fairank/wuji-hand-studio/releases/tag/v0.2.104) · [项目状态与验收范围](docs/PROJECT_STATUS.md)
 
 **非官方个人展示工具，不是舞肌科技发布、维护或背书的产品。** 官方名称、示例和标识仅说明兼容对象和来源。
 
@@ -10,11 +10,15 @@
 
 ## Windows 下载和启动
 
-在 [Releases](../../releases) 选择实际已上传的安装包，各版本沿用同一 Windows 软件、安装身份和用户数据目录。已发布的安装包和本地构建可能使用不同版本。Windows 当前用户安装无需另装 Python；安装器检查微软 WebView2 运行时，缺少时联网安装。包暂未进行发布者代码签名，下载需核对实际发布的 SHA-256。
+从 [GitHub Releases](https://github.com/Fairank/wuji-hand-studio/releases) 下载 `HandWorkbench-0.2.104-windows-x64-setup.exe` 和同名 `.sha256` 文件。该文件是 Windows x64 完整安装包，沿用原安装位置和用户数据目录。安装到当前用户无需另装 Python。安装器会检查微软 WebView2 运行时，缺少时联网安装。安装包未作发布者代码签名，请核对 SHA-256 后再运行。
+
+旧版默认启动后检查更新。收到提示或进入「设置 → 更新」后，确认下载，再选择「重启并安装」。请先结束设备任务。旧版无法启动、无法联网检查或下载超时时，可在关闭工作台后使用完整安装包覆盖安装。版本号相同的本地试用版不会收到同版更新提示。
+
+首次接入时，在「设备」页按机身序列号选择目标。多网口未识别时，点击「重新查找」或「检查连接」。手动配置前核对网卡编号和 IP 地址。工作台软件更新与设备固件更新分开执行，升级工作台不会刷写固件。
 
 ## 代码审查与软件回归
 
-每次改动使用 `python scripts/run_review.py` 执行统一软件检查，并按 [代码审查流程](docs/CODE_REVIEW.md) 复查受影响的真实操作链和异步顺序。自动工作流模板使用同一入口；当前受 GitHub 授权限制，远端尚未放入生效目录，不代表推送后已经自动检查。Codex 账号审查、分支保护和非作者流程验收另行核对，不能以提供模板代替已开启。
+每次改动使用 `python scripts/run_review.py` 执行统一软件检查，并按[代码审查流程](docs/CODE_REVIEW.md)复查受影响的操作链和异步顺序。GitHub Actions 使用同一入口，具体提交结果见[运行记录](https://github.com/Fairank/wuji-hand-studio/actions/workflows/code-review.yml)。
 
 ## 0.2.78 设备发现与参数同步
 
@@ -529,6 +533,8 @@ Ubuntu 已有历史 0.1.3 包。macOS 的原生构建在 GitHub Mac runner 上�
 0.2.0 的本地 Claude 按用户当时偏好使用 `claude-opus-5-5 --effort max`，仅辅助边界明确的播放列表基础设计；实际返回模型为 `claude-opus-5-5`。输出经主维护者审核，控制逻辑、设备边界和真实结果由主维护者核验。代码接口用于检视软件，不操作桌面。来源和许可证见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 
 ## English
+
+**Windows 0.2.104** · [Full x64 installer and SHA-256 checksum](https://github.com/Fairank/wuji-hand-studio/releases/tag/v0.2.104). The installer is unsigned. Verify the checksum before running it. Earlier releases check for updates at startup by default. Confirm the download, end device tasks and choose **Restart and install**. If your previous version cannot start or download the update, close it and run the full installer. Upgrading the workbench does not flash device firmware.
 
 Version 0.2.40 fixes a packaged Python TLS policy file omission that caused release checks to fail before any network request. Builds preserve the selected interpreter's exact policy and require offline TLS initialization; certificate and hostname validation remain enabled. Teleoperation exposes explicit physical-hand discovery, selection and connection while retaining the receiving glove session. Current discovery, retained tasks and local connection history remain separate. Task-specific failure/recovery evidence, package/install evidence and physical acceptance are recorded separately in [0.2.40 validation](docs/VALIDATION_0.2.40.md) and the [task evidence index](docs/TASK_ACCEPTANCE_0.2.40.md).
 

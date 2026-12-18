@@ -9,6 +9,8 @@ param([Parameter(Mandatory=$true)][Guid]$AdapterGuid,
       [ValidatePattern('^(?:[0-9a-fA-F]{12}|[0-9a-fA-F]{2}(?:[-:][0-9a-fA-F]{2}){5})$')][string]$NeighborMac,
       [string]$ScanMarker,
       [ValidatePattern('^[0-9a-f]{32}$')][string]$ScanToken,
+      [string]$SetupMarker,
+      [ValidatePattern('^[0-9a-f]{32}$')][string]$SetupToken,
       [string]$PreviousReceiptPath,
       [string]$PreviousRouteState,
       [string]$RestoreAddressReceipt,
@@ -50,6 +52,7 @@ function Confirm-Adapter([switch]$RequireLink) {
     if($RequireLink -and $adapter[0].Status -ne 'Up'){
         throw 'The selected Ethernet cable is not connected'
     }
+    Confirm-SetupOwner
 }
 
 function Read-SmallJson([string]$Path) {
@@ -73,6 +76,23 @@ function Read-RouteReceipt([string]$Path,[Guid]$RouteAdapter,[int]$RouteIndex) {
         throw 'Previous route receipt does not match this request'
     }
     $saved
+}
+
+function Confirm-SetupOwner {
+    if(!$SetupMarker -and !$SetupToken){return}
+    if($automatic -or !$SetupToken -or [IO.Path]::GetFileName($SetupMarker) -cne 'session.json'){
+        throw 'Invalid manual network setup ownership'
+    }
+    $lease=Read-SmallJson $SetupMarker
+    if($lease.kind -cne 'network' -or $lease.token -cne $SetupToken -or
+       $lease.pid -isnot [int] -or $lease.pid -le 0 -or
+       $lease.start -isnot [string] -or $lease.start -notmatch '^[0-9]{16,20}$'){
+        throw 'Manual network setup ownership changed'
+    }
+    $parent=Get-Process -Id $lease.pid -ErrorAction Stop
+    if($parent.StartTime.ToUniversalTime().ToFileTimeUtc().ToString() -cne $lease.start){
+        throw 'Manual network setup ownership changed'
+    }
 }
 
 function Confirm-Scan([switch]$AllowCancelled) {
@@ -461,6 +481,7 @@ try {
                         if($restore){$null=Confirm-RestorableRoute}
                         Remove-NetRoute -InputObject $created[0] -Confirm:$false -ErrorAction Stop
                     } else {
+                        Confirm-SetupOwner
                         Remove-NetRoute -DestinationPrefix $prefix -InterfaceIndex $index -NextHop '0.0.0.0' -RouteMetric $metric -PolicyStore $store -Confirm:$false -ErrorAction Stop
                     }
                     if(@(Get-DeviceRoutes $store | Where-Object $matchesAttempt).Count){throw 'The route is still present'}
@@ -472,9 +493,13 @@ try {
         }
     }
     if($sameAdapter -and $added){
+        Confirm-SetupOwner
         Remove-NetIPAddress -InterfaceIndex $index -IPAddress $HostAddress -Confirm:$false -ErrorAction SilentlyContinue
     }
-    if($sameAdapter -and $started -and $dhcp -eq 'Enabled'){Set-NetIPInterface -InterfaceIndex $index -AddressFamily IPv4 -Dhcp Enabled -ErrorAction SilentlyContinue}
+    if($sameAdapter -and $started -and $dhcp -eq 'Enabled'){
+        Confirm-SetupOwner
+        Set-NetIPInterface -InterfaceIndex $index -AddressFamily IPv4 -Dhcp Enabled -ErrorAction SilentlyContinue
+    }
     if($null -ne $temporaryContext){
         try { Confirm-Scan -AllowCancelled; Remove-WujiAutomaticAddress $temporaryContext }
         catch {$message += '; Temporary address removal unconfirmed: '+$_.Exception.Message}

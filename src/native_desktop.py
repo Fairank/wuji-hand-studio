@@ -176,6 +176,7 @@ class NativeDesktop:
         from connection_switch import unsettled
         state=self.server.controller.snapshot()
         if (state['connection'] not in ('disconnected','error') or state['hardware'].get('active') is not False
+                or (state.get('maintenance') or {}).get('busy')
                 or state.get('hardware_control_id') or unconfirmed(state) or unsettled(state) or self.server.controller.glove.busy
                 or any(state.get('official_viz',{}).get(k) for k in ('active','busy','reserved','session_id'))
                 or any(state.get('official_studio',{}).get(k) for k in ('active','busy','reserved'))
@@ -189,7 +190,14 @@ class NativeDesktop:
                     or expected_target!=target_address(address,side,target=target)):
                 raise ValueError('设备网络目标已变化，请重新检查 / Network target changed. Check the adapter again.')
             options.update(expected_index=expected_index,expected_setup_kind=expected_setup_kind)
-        return configure(adapter_id,address,side,**options)
+        def check_idle():
+            controller=self.server.controller
+            controller.official_cli.idle_check()
+            latest=controller.snapshot()
+            if ((latest.get('maintenance') or {}).get('busy') or latest['device_profile']!=state['device_profile']
+                    or any(latest.get('official_studio',{}).get(k) for k in ('active','busy','reserved'))):
+                raise ValueError('Device ownership changed; check the network again')
+        return configure(adapter_id,address,side,check_idle=check_idle,**options)
 
     def set_window_material(self,enabled):
         if type(enabled) is not bool:raise ValueError('Expected boolean material preference')

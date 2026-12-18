@@ -1,7 +1,8 @@
+import threading
 import unittest
 from unittest.mock import Mock
 from desktop_lifecycle import needs_confirmation,close_sessions
-from native_desktop import same_origin
+from native_desktop import NativeDesktop,same_origin
 
 def state(active=False,connected=False,confirmed=True,glove=False):
     hw=dict(active=active,stop_confirmed=confirmed)
@@ -15,6 +16,38 @@ class ExitTests(unittest.TestCase):
         c=self.controller(state());self.assertFalse(needs_confirmation(state()))
         self.assertTrue(close_sessions(c,sleep=lambda _:None)['ok'])
         self.assertEqual(c.action.call_args.args[0],{'name':'disconnect'})
+
+    def test_network_setup_prevents_exit_until_the_helper_releases_its_lease(self):
+        s=state()
+        s['maintenance']=dict(kind='network',busy=False)
+        c=self.controller(s)
+        self.assertTrue(needs_confirmation(s))
+        self.assertFalse(close_sessions(c)['ok'])
+        c.action.assert_not_called()
+        s['maintenance']['kind']=None
+        self.assertFalse(needs_confirmation(s))
+        self.assertTrue(close_sessions(c,sleep=lambda _:None)['ok'])
+
+    def test_network_owner_blocks_normal_and_update_exit_before_teardown(self):
+        for updating in (False,True):
+            with self.subTest(updating=updating):
+                s=state()
+                s['maintenance']=dict(kind='network',busy=False)
+                c=self.controller(s)
+                c.desktop_closing=False
+                c.lock=threading.RLock()
+                host=object.__new__(NativeDesktop)
+                host.session_lock=threading.Lock()
+                host.allow_close=False
+                host.server=Mock(controller=c)
+                host.server.updates.cancel_and_wait.return_value=False
+                result=host._stop_and_close(require_idle=updating)
+                self.assertFalse(result['ok'])
+                self.assertIn('network',result['error'])
+                self.assertFalse(c.desktop_closing)
+                host.server.updates.cancel_and_wait.assert_not_called()
+                host.server.fleet.close.assert_not_called()
+                c.action.assert_not_called()
     def test_active_waits_for_confirmed_disable_before_disconnect(self):
         c=self.controller(state(True,True,False));c.snapshot.side_effect=[state(True,True,False),state(False,True,True)]
         self.assertTrue(close_sessions(c,sleep=lambda _:None)['ok'])

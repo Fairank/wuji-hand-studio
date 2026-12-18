@@ -18,6 +18,7 @@ def needs_confirmation(state):
     from connection_switch import unsettled
     if unsettled(state):return True
     return (state.get('maintenance',{}).get('busy') is True
+            or state.get('maintenance',{}).get('kind')=='network'
             or state.get('maintenance',{}).get('catalog_busy') is True
             or state.get('connection')!='disconnected' or state.get('glove',{}).get('busy',False)
             or state.get('official_studio',{}).get('reserved',False) or state.get('official_studio',{}).get('busy',False)
@@ -37,6 +38,8 @@ def close_block_reason(state, doctor=None):
     """Reject unfinished work before any workspace/session is torn down."""
     from connection_switch import unsettled
     if unsettled(state):return '设备切换或退出尚未确认 / Device switch or cleanup is unconfirmed'
+    if state.get('maintenance',{}).get('kind')=='network':
+        return '设备网口配置尚未结束，请等待完成后再关闭工作台 / Wait for device network setup to finish before closing'
     if state.get('maintenance',{}).get('busy') is True:
         return '设备维护仍在进行，请等待官方流程结束后关闭软件 / Device maintenance is still in progress; wait for the official workflow to finish before closing'
     if state.get('maintenance',{}).get('catalog_busy') is True:

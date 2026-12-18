@@ -427,7 +427,11 @@ def _run_elevated_route_script(script, arguments):
     if not execute(C.byref(request)) or not request.process:
         raise OSError(C.get_last_error(),'Windows did not approve device route recovery')
     helper = _ElevatedRouteProcess(request.process)
-    if not helper.close(60):
+    try:
+        exited=helper.close(60)
+    except OSError:
+        exited=False
+    if not exited:
         from official_device_discovery import DiscoveryCleanupUnconfirmed
         raise DiscoveryCleanupUnconfirmed('Windows route helper exit is unconfirmed',owned=helper)
 
@@ -645,25 +649,83 @@ def snapshot(address='', side='left', refresh=False, *, target='hand'):
 
 
 def setup_status():
-    if _setup is None:
+    setup=_setup
+    if setup is None:
         return dict(state='idle')
-    result_file = _setup['result_file']
+    # A completed setup can remove the last configurable adapter. A status
+    # read must still be able to retry only its failed reservation cleanup.
+    if setup.get('cleanup_error') and _setup_lock.acquire(blocking=False):
+        try:
+            if _setup is setup and setup.get('owner'):
+                try:_release_manual_setup(setup)
+                except (OSError,ValueError):pass
+        finally:
+            _setup_lock.release()
+    if setup.get('cleanup_error'):
+        return dict(state='failed',error=setup['cleanup_error'])
+    if setup.get('owner'):
+        return dict(state='pending')
+    if setup.get('failed'):
+        return dict(state='failed',error=setup['failed'])
+    result_file = setup['result_file']
     if result_file.is_file():
         try:
             result = json.loads(result_file.read_text(encoding='utf-8-sig'))
             return dict(state='completed' if result.get('ok') else 'failed', **result)
         except (OSError, ValueError):
             pass  # The elevated helper may still be writing its result.
-    return dict(state='pending' if time.monotonic() - _setup['started'] < 90 else 'unconfirmed')
+    return dict(state='pending' if time.monotonic() - setup['started'] < 90 else 'unconfirmed')
 
 
-def configure(adapter_id, address='', side='left', *, target='hand', expected_index=None, expected_setup_kind=None):
+def _release_manual_setup(setup):
+    """The exact helper must exit before its cross-workspace reservation."""
+    from cli_coordination import gate,release
+    owner=setup['owner']
+    folder=setup['folder']
+    try:
+        if 'helper' in setup:
+            if setup['helper'] is None or not setup['helper'].close(0):
+                raise ValueError('The original Windows network helper is still running')
+            del setup['helper']
+        with gate(folder):
+            marker=folder/'session.json'
+            if marker.exists():
+                if _route_record(marker)!=owner:
+                    raise ValueError('Windows network setup ownership changed')
+                release(owner['token'],folder)
+                if marker.exists():raise ValueError('Windows network reservation release is unconfirmed')
+            setup.update(owner=None,cleanup_error=None)
+    except Exception as error:
+        setup['cleanup_error']=str(error)[:350]
+        raise
+
+
+def _reap_manual_setup(setup):
+    """The UAC helper may finish after the request's bounded wait."""
+    try:
+        while not setup['helper'].close(1):
+            time.sleep(.1)
+        with _setup_lock:
+            del setup['helper']
+            _release_manual_setup(setup)
+    except Exception as error:
+        setup['cleanup_error']=str(error)[:350] or 'Network setup cleanup is unconfirmed'
+
+
+def configure(adapter_id, address='', side='left', *, target='hand', expected_index=None, expected_setup_kind=None, check_idle=None):
     """Only called by the native UI, after the host verifies it is disconnected."""
-    with _setup_lock:
-        return _configure(adapter_id, address, side, target, expected_index, expected_setup_kind)
+    if not _setup_lock.acquire(blocking=False):
+        raise ValueError('Windows is still completing the previous setup')
+    try:
+        if _setup and _setup.get('cleanup_error'):
+            _release_manual_setup(_setup)
+            return setup_status()
+        return _configure(adapter_id, address, side, target, expected_index, expected_setup_kind, check_idle)
+    finally:
+        _setup_lock.release()
 
 
-def _configure(adapter_id, address, side, target, expected_index=None, expected_setup_kind=None):
+def _configure(adapter_id, address, side, target, expected_index=None, expected_setup_kind=None, check_idle=None):
     global _setup, _cache
     if sys.platform != 'win32':
         raise ValueError('Automatic adapter configuration is not yet verified on this platform')
@@ -695,21 +757,38 @@ def _configure(adapter_id, address, side, target, expected_index=None, expected_
     script = RESOURCE / 'network_setup_windows.ps1'
     if not script.is_file():
         raise ValueError('Network setup component missing from this build')
-    import ctypes
-    shell = ctypes.WinDLL('shell32', use_last_error=True)
-    shell.ShellExecuteW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_wchar_p,
-                                   ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.c_int]
-    shell.ShellExecuteW.restype = ctypes.c_void_p
+    from cli_coordination import gate,reserve,reservation,root_folder
+    from official_device_discovery import DiscoveryCleanupUnconfirmed
     destination = status['target'].split(':')[0]
     option = (['-DeviceAddress', destination] if adapter['setup_kind'] == 'route'
               else ['-HostAddress', status['proposed_address'].split('/')[0], '-TargetAddress', destination])
-    command = subprocess.list2cmdline(['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', str(script),
-                                      '-AdapterGuid', guid, '-ExpectedInterfaceIndex', str(index),
-                                      *option, '-ResultFile', str(result_file)])
-    powershell = str(Path(os.environ['SystemRoot']) / 'System32/WindowsPowerShell/v1.0/powershell.exe')
-    code = shell.ShellExecuteW(None, 'runas', powershell, command, None, 0)
-    if not code or int(code) <= 32:
-        raise RuntimeError('Windows network setup was cancelled or unavailable')
-    _setup = dict(result_file=result_file, started=time.monotonic(), target=status['target'])
-    _cache = None
+    root=root_folder()
+    with gate(root):
+        token=reserve('network',root)
+        owner=reservation(root)
+        if owner.get('kind')!='network' or owner.get('token')!=token:
+            raise ValueError('Windows network reservation was not confirmed')
+        _setup=setup=dict(result_file=result_file,started=time.monotonic(),target=status['target'],folder=root,owner=owner)
+    # Never hold the filesystem gate across a user prompt. The marker keeps
+    # firmware and device sessions out until the elevated process has exited.
+    try:
+        if check_idle:check_idle()
+        if reservation(root)!=owner:raise ValueError('Windows network setup ownership changed')
+        _run_elevated_route_script(script,['-AdapterGuid',guid,'-ExpectedInterfaceIndex',str(index),
+            *option,'-ResultFile',str(result_file),'-SetupMarker',str(root/'session.json'),'-SetupToken',token])
+    except DiscoveryCleanupUnconfirmed as error:
+        setup['helper']=error.owned
+        try:
+            setup['watcher']=threading.Thread(target=_reap_manual_setup,args=(setup,),daemon=True,
+                                               name='Wuji network setup cleanup')
+            setup['watcher'].start()
+        except Exception:
+            setup['cleanup_error']='Network setup cleanup is unconfirmed'
+        raise
+    except BaseException as error:
+        setup['failed']=str(error)[:350]
+        raise
+    finally:
+        _cache=None
+        if 'helper' not in setup:_release_manual_setup(setup)
     return dict(state='pending', target=status['target'])

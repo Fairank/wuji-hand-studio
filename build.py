@@ -65,17 +65,39 @@ else:
            '--hidden-import','OpenGL.platform.osmesa','--hidden-import','OpenGL.EGL',
            '--hidden-import','OpenGL.GL','--hidden-import','OpenGL.osmesa']
 import importlib.metadata as metadata
-licenses=ROOT/'build-notices';licenses.mkdir(exist_ok=True)
-for distribution in metadata.distributions():
-    for item in distribution.files or []:
-        if any(word in str(item).lower() for word in ('license','copying','notice')):
-            f=Path(distribution.locate_file(item))
-            if f.is_file() and f.stat().st_size<2000000:
-                dest=licenses/distribution.metadata['Name']/str(item).replace('../','').replace('..\\','')
-                dest.parent.mkdir(parents=True,exist_ok=True);shutil.copy2(f,dest)
+
+def collect_notices(folder):
+    for distribution in metadata.distributions():
+        package=distribution.metadata['Name']
+        if not package or Path(package).name!=package or package=='..':
+            raise ValueError('Invalid distribution name')
+        for item in distribution.files or []:
+            relative=Path(item)
+            parts=[part.lower() for part in relative.parts]
+            if relative.anchor or '..' in parts or '__pycache__' in parts:
+                continue
+            if relative.suffix.lower() in {'.py','.pyc','.pyo','.log','.bak','.tmp'}:
+                continue
+            # Wheel license metadata can contain arbitrarily named attribution
+            # files. A package module called "licenses" is not such a directory.
+            declared=any(part.endswith('.dist-info') and parts[i+1]=='licenses'
+                         for i,part in enumerate(parts[:-2]))
+            if not declared and not any(word in relative.name.lower() for word in ('license','licence','copying','notice')):
+                continue
+            source=Path(distribution.locate_file(item))
+            if source.is_file() and source.stat().st_size<2000000:
+                dest=folder/package/relative
+                dest.parent.mkdir(parents=True,exist_ok=True)
+                shutil.copy2(source,dest)
+
 if sys.platform=='win32':args+=['--collect-all','winpty','--hidden-import','native_terminal_worker','--hidden-import','native_calibration','--add-data','runtime_payload/official-cli-native'+os.pathsep+'official-cli-native']
-args+=['--add-data','src/workbench_update_apply.ps1'+os.pathsep+'.','--add-data','src/official_terminal_manifest.json'+os.pathsep+'.','--add-data',str(licenses)+os.pathsep+'third-party-licenses','src/desktop.py']
-if '--package-only' not in sys.argv:subprocess.run(args,check=True)
+args+=['--add-data','src/workbench_update_apply.ps1'+os.pathsep+'.','--add-data','src/official_terminal_manifest.json'+os.pathsep+'.']
+if '--package-only' not in sys.argv:
+    (ROOT/'build').mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix='notices-',dir=ROOT/'build') as folder:
+        collect_notices(Path(folder))
+        args+=['--add-data',folder+os.pathsep+'third-party-licenses','src/desktop.py']
+        subprocess.run(args,check=True)
 binary=ROOT/'dist'/name/(name+('.exe' if sys.platform=='win32' else ''))
 if sys.platform=='darwin':binary=ROOT/'dist'/(name+'.app')/'Contents/MacOS'/name
 if sys.platform=='darwin':

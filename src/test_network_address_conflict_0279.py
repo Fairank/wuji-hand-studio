@@ -88,31 +88,26 @@ class AddressChoiceTests(unittest.TestCase):
     def test_explicit_configure_rechecks_occupancy_and_launches_only_available_address(self):
         calls = []
 
-        class ShellExecute:
-            def __call__(self, *args):
-                calls.append(args)
-                return 33
-
         with tempfile.TemporaryDirectory(prefix='network-configure-') as directory:
             runtime = SimpleNamespace(DATA=Path(directory),
                                       RESOURCE=Path(network.__file__).parent)
-            shell = SimpleNamespace(ShellExecuteW=ShellExecute())
             rows = [nic(GUID, index=93), nic('old-dock', ['192.168.1.50/24'], up=False),
                     nic('other-device-dock', ['192.168.1.51/24'], index=14)]
             with patch.dict(sys.modules, runtime_paths=runtime), \
                     patch.dict(sys.modules, windows_ethernet=SimpleNamespace(TOPOLOGY=SimpleNamespace(read=lambda: 11))), \
-                    patch.dict(os.environ, SystemRoot='C:/Windows'), \
+                    patch.dict(os.environ, WUJI_OFFICIAL_CLI_DATA=str(runtime.DATA/'cli')), \
+                    patch('cli_coordination.identity',return_value='123456789012345678'), \
                     patch.object(network.sys, 'platform', 'win32'), \
                     patch.object(network, '_setup', None), \
                     patch.object(network, '_cache', None), \
                     patch.object(network, 'read_windows', return_value=rows), \
-                    patch('ctypes.WinDLL', return_value=shell, create=True):
+                    patch.object(network,'_run_elevated_route_script',side_effect=lambda script,args:calls.append(' '.join(args))):
                 result = network.configure(GUID)
                 self.assertEqual(result['state'], 'pending')
                 self.assertEqual(len(calls), 1)
-                self.assertIn('-HostAddress 192.168.1.52', calls[0][3])
-                self.assertIn('-ExpectedInterfaceIndex 93', calls[0][3])
-                self.assertIn('-TargetAddress 192.168.1.110', calls[0][3])
+                self.assertIn('-HostAddress 192.168.1.52', calls[0])
+                self.assertIn('-ExpectedInterfaceIndex 93', calls[0])
+                self.assertIn('-TargetAddress 192.168.1.110', calls[0])
                 with self.assertRaisesRegex(ValueError, 'previous setup'):
                     network.configure(GUID)
                 self.assertEqual(len(calls), 1)

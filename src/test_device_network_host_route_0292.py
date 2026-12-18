@@ -80,14 +80,15 @@ class DeviceHostRouteTests(unittest.TestCase):
             call=Mock(return_value=42)
             with patch.dict('sys.modules', runtime_paths=SimpleNamespace(DATA=root, RESOURCE=resource)), \
                     patch.dict('sys.modules', windows_ethernet=SimpleNamespace(TOPOLOGY=SimpleNamespace(read=lambda: 11))), \
-                    patch.dict(os.environ, SystemRoot='C:/Windows'), \
+                    patch.dict(os.environ, WUJI_OFFICIAL_CLI_DATA=str(root/'cli')), \
+                    patch('cli_coordination.identity',return_value='123456789012345678'), \
                     patch.object(network.sys, 'platform', 'win32'), \
                     patch.object(network, '_setup', None), patch.object(network, '_cache', None), \
                     patch.object(network, 'read_windows', return_value=interfaces()), \
-                    patch('ctypes.WinDLL', return_value=SimpleNamespace(ShellExecuteW=call), create=True):
+                    patch.object(network,'_run_elevated_route_script',call):
                 result=network.configure(GLOVE_NIC, target='glove_right')
                 self.assertEqual(result['state'], 'pending')
-                arguments=call.call_args.args[3]
+                arguments=' '.join(call.call_args.args[1])
                 self.assertIn('-DeviceAddress 192.168.1.101', arguments)
                 self.assertIn('-AdapterGuid '+GLOVE_NIC, arguments)
                 self.assertIn('-ExpectedInterfaceIndex 3', arguments)
@@ -115,12 +116,18 @@ class WindowsHostRouteTests(unittest.TestCase):
 $case='__CASE__'
 $global:calls=@()
 $global:routeStores=@{}
+$setupMarker=Join-Path $PSScriptRoot 'session.json'
+$setupToken='a'*32
+$global:fakeStart=[datetime]::UtcNow
+function Get-Process {param($Id,$ErrorAction) [pscustomobject]@{StartTime=$global:fakeStart}}
+@{kind='network';pid=5678;start=$global:fakeStart.ToFileTimeUtc().ToString();token=$setupToken}|ConvertTo-Json|Set-Content $setupMarker
 function Get-NetAdapter {
     param([switch]$Physical)
     [pscustomobject]@{InterfaceGuid='__GUID__';InterfaceType=6;Status='Up';ifIndex=3}
 }
 function Get-NetIPAddress {
     param($AddressFamily,$InterfaceIndex,$PolicyStore,$ErrorAction)
+    if($case -eq 'replaced'){@{kind='firmware';token='other'}|ConvertTo-Json|Set-Content $setupMarker}
     [pscustomobject]@{IPAddress='192.168.1.50';InterfaceIndex=3;AddressState='Preferred';PrefixLength=24}
     [pscustomobject]@{IPAddress='192.168.1.51';InterfaceIndex=9;AddressState='Preferred';PrefixLength=24}
 }
@@ -149,7 +156,7 @@ function Remove-NetRoute {
 function New-NetIPAddress { throw 'Unexpected IP write' }
 function Set-NetIPInterface { throw 'Unexpected DHCP write' }
 function Remove-NetIPAddress { throw 'Unexpected IP removal' }
-& '__SCRIPT__' -AdapterGuid '__GUID__' -ExpectedInterfaceIndex 3 -DeviceAddress '192.168.1.101' -ResultFile '__RESULT__'
+& '__SCRIPT__' -AdapterGuid '__GUID__' -ExpectedInterfaceIndex 3 -DeviceAddress '192.168.1.101' -ResultFile '__RESULT__' -SetupMarker $setupMarker -SetupToken $setupToken
 @{result=(Get-Content -LiteralPath '__RESULT__' -Raw|ConvertFrom-Json);calls=@($global:calls)}|ConvertTo-Json -Depth 6 -Compress
 """
             for key,value in {'__CASE__':case,'__GUID__':GLOVE_NIC,
@@ -160,6 +167,12 @@ function Remove-NetIPAddress { throw 'Unexpected IP removal' }
                                capture_output=True, timeout=15)
             self.assertEqual(run.returncode,0,run.stderr.decode('utf-8','replace'))
             return json.loads(run.stdout.decode('utf-8-sig'))
+
+    def test_replaced_owner_after_elevation_cannot_apply_the_route(self):
+        run=self.helper('replaced')
+        self.assertFalse(run['result']['ok'])
+        self.assertIn('ownership',run['result']['error'])
+        self.assertEqual(run['calls'],[])
 
     def test_exact_host_route_is_applied_and_verified_in_both_stores(self):
         run=self.helper('normal')

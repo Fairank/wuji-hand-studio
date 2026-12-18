@@ -115,23 +115,24 @@ class MultipleDocks(unittest.TestCase):
 
     def test_manual_request_rechecks_index_and_kind_before_elevation(self):
         import os
-        shell=SimpleNamespace(ShellExecuteW=Mock(return_value=42))
+        launch=Mock()
         runtime=SimpleNamespace(DATA=self.root,RESOURCE=Path(network.__file__).parent)
         fake=SimpleNamespace(TOPOLOGY=SimpleNamespace(read=lambda:7))
         with patch.dict('sys.modules',windows_ethernet=fake,runtime_paths=runtime), \
-                patch.dict(os.environ,SystemRoot='C:/Windows'), \
-                patch('ctypes.WinDLL',return_value=shell,create=True):
+                patch.dict(os.environ,WUJI_OFFICIAL_CLI_DATA=str(self.root/'cli')), \
+                patch('cli_coordination.identity',return_value='123456789012345678'), \
+                patch.object(network,'_run_elevated_route_script',launch):
             for index,kind in ((2,'route'),(3,'address'),(None,'route'),(3,None),(True,'route'),(3.0,'route'),(3,[])):
                 with self.subTest(index=index,kind=kind),self.assertRaises(ValueError):
                     network.configure(NEW,side='right',expected_index=index,expected_setup_kind=kind)
             self.hand['addresses']=['169.254.1.3/16']
             with self.assertRaises(ValueError):
                 network.configure(NEW,side='right',expected_index=3,expected_setup_kind='route')
-            shell.ShellExecuteW.assert_not_called()
+            launch.assert_not_called()
             self.assertFalse((self.root/'network').exists())
             network.configure(NEW,side='right',expected_index=3,expected_setup_kind='address')
-            shell.ShellExecuteW.assert_called_once()
-            args=shell.ShellExecuteW.call_args.args[3]
+            launch.assert_called_once()
+            args=' '.join(launch.call_args.args[1])
             self.assertIn('-ExpectedInterfaceIndex 3',args)
             self.assertIn('-HostAddress',args)
             self.assertNotIn('-DeviceAddress',args)
