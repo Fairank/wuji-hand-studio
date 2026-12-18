@@ -34,6 +34,73 @@ class FirmwareVerificationTests(unittest.TestCase):
         self.service.start_upgrade(token,confirmed=True)
         return self.join()
 
+    def test_hand_refresh_must_match_checked_identity_and_route(self):
+        self.host.row.update(address='10.0.0.3',transport='udp')
+        for change in (dict(sn='WH2JA01000000002'),dict(address='10.0.0.4'),dict(side='left'),
+                       dict(generation='hand1'),dict(conflict=True,selectable=False),dict(stale=True)):
+            with self.subTest(change=change):
+                token=self.prepare()
+                self.service.refresh_device=lambda sn:dict(self.host.device(sn),**change)
+                with self.assertRaises(ValueError):self.service.start_upgrade(token,confirmed=True)
+                self.assertFalse(self.service.snapshot()['locked'])
+                self.assertFalse(any(options['interactive'] for _,options in self.host.calls))
+                with self.assertRaises(ValueError):self.service.start_upgrade(token,confirmed=True)
+
+    def test_well_formed_check_for_wrong_device_or_multiple_hands_is_not_legacy(self):
+        from test_device_versions import table
+        mixed=report()
+        mixed['stdout']=json.dumps({'devices':[json.loads(report(serial=sn)['stdout'])['devices'][0]
+                                               for sn in (SN,'WH2JA01000000002')]})
+        wrong_table=dict(report(),stdout=table([('WH2JA01000000002','wuji_hand_2','2.5.0','2.5.1','update available')]))
+        for response in (report(serial='WH2JA01000000002'),report(kind='wuji_hand'),mixed,wrong_table):
+            self.host.results=[response]
+            self.service.start_check(SN)
+            self.assertFalse(self.join()['can_upgrade'])
+
+    def test_deadline_is_rechecked_after_final_cli_inspection(self):
+        token=self.prepare()
+        self.service.refresh_device=self.host.device
+        def identity():
+            if self.host.acquired[-1][0]=='firmware':self.host.now+=65
+            return self.host.identity()
+        self.service.cli_identity=identity
+        self.service.start_upgrade(token,confirmed=True)
+        self.assertEqual(self.join()['phase'],'failed')
+        self.assertEqual(len(self.host.calls),1)
+
+    def test_changed_inventory_after_reservation_prevents_launch(self):
+        token=self.prepare()
+        self.service.refresh_device=self.host.device
+        def acquire(kind):
+            self.host.row.update(conflict=True,selectable=False)
+            return self.host.acquire(kind)
+        self.service.acquire=acquire
+        self.service.start_upgrade(token,confirmed=True)
+        self.assertEqual(self.join()['phase'],'failed')
+        self.assertEqual(len(self.host.released),2)
+        self.assertEqual(len(self.host.calls),1)
+
+    def test_expired_directory_is_refreshed_once_and_late_results_are_refused(self):
+        for delay in (1,65):
+            self.setUp()
+            token=self.prepare()
+            self.host.now+=35
+            calls=[]
+            def refresh(sn):
+                calls.append(sn)
+                self.host.now+=delay
+                self.host.row['observed_at']=self.host.now
+                return self.host.device(sn)
+            self.service.refresh_device=refresh
+            if delay>60:
+                with self.assertRaises(ValueError):self.service.start_upgrade(token,confirmed=True)
+                self.assertEqual(len(self.host.calls),1)
+            else:
+                self.service.start_upgrade(token,confirmed=True)
+                self.join()
+                self.assertEqual(self.host.calls[1][0],['upgrade','--sn',SN])
+            self.assertEqual(calls,[SN])
+
     def test_target_readback_finishes_without_manual_rescan_and_can_recheck(self):
         state=self.run_upgrade(report('2.5.1','2.5.1'))
         self.assertEqual(state['phase'],'verified');self.assertTrue(state['result']['version_verified'])

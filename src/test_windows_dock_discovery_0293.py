@@ -47,6 +47,23 @@ class DockDiscoveryTests(TestCase):
         self.assertTrue(state['active'])
         self.assertEqual(state['device'],OLD)
 
+    def test_hotplug_retires_other_discovery_caches_at_the_scanner_boundary(self):
+        from device_inventory import build_inventory
+        self.scan([OLD])
+        before=time.time()
+        self.revision=2
+        state=self.viewer.snapshot()
+        boundary=state['network_changed_at']
+        self.assertGreaterEqual(boundary,before)
+        self.assertEqual(self.viewer.snapshot()['network_changed_at'],boundary)
+        old=dict(devices=[OLD],devices_at=boundary-1)
+        self.assertEqual(build_inventory(state,old)['devices'],[])
+        self.scan([NEW])
+        current=self.viewer.snapshot()
+        self.assertEqual(current['network_changed_at'],boundary)
+        result=build_inventory(current,old)
+        self.assertEqual([r['sn'] for r in result['devices']],[NEW['sn']])
+
     def test_late_old_dock_result_cannot_replace_fresh_directory(self):
         def late_supplement(*_):
             self.assertEqual(self.viewer.snapshot()['devices'],[OLD])

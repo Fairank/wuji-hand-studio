@@ -4,7 +4,7 @@ import unittest
 from unittest.mock import patch
 
 from macos_desktop import MacDesktop
-from native_desktop import NativeDesktop
+from native_desktop import DesktopAPI, NativeDesktop
 
 
 class NetworkOwnershipTests(unittest.TestCase):
@@ -61,6 +61,31 @@ class NetworkOwnershipTests(unittest.TestCase):
                     with patch(module+'.configure') as configure,self.assertRaises(ValueError):
                         host.configure_device_network('synthetic-adapter')
                     configure.assert_not_called()
+
+    def test_windows_bridge_preserves_adapter_index_setup_kind_and_target(self):
+        bridge=DesktopAPI(self.host(NativeDesktop))
+        for target,endpoint,kind in [('hand','192.168.1.110:7447','address'),('glove_right','192.168.1.101:50001','route')]:
+            with self.subTest(target=target),patch('device_network.configure') as configure:
+                bridge.configure_device_network('adapter-1','',target,7,kind,endpoint)
+                self.assertEqual(configure.call_args.args,('adapter-1','','left'))
+                self.assertEqual(configure.call_args.kwargs.get('target','hand'),target)
+                self.assertEqual(configure.call_args.kwargs['expected_index'],7)
+                self.assertEqual(configure.call_args.kwargs['expected_setup_kind'],kind)
+
+    def test_default_hand_bridge_uses_existing_mac_adapter_signature(self):
+        bridge=DesktopAPI(self.host(MacDesktop))
+        with patch('macos_network.snapshot',return_value={'platform':'macos'}) as status, \
+                patch('macos_network.configure') as configure:
+            self.assertEqual(bridge.network_status(''),{'platform':'macos'})
+            bridge.configure_device_network('en1','')
+            status.assert_called_once_with('','left')
+            configure.assert_called_once_with('en1','','left')
+
+    def test_changed_default_hand_side_does_not_retarget_the_configured_route(self):
+        bridge=DesktopAPI(self.host(NativeDesktop))
+        with patch('device_network.configure') as configure,self.assertRaises(ValueError):
+            bridge.configure_device_network('adapter-1','','hand',7,'route','192.168.1.111:7447')
+        configure.assert_not_called()
 
 
 if __name__=='__main__':unittest.main()

@@ -1,12 +1,12 @@
 /* Shared palette and surface treatment for the workbench and its secondary windows. */
 :root {
-  --ui-ink: #18243a;
-  --ui-sub: #53627a;
+  --ui-ink: #16273f;
+  --ui-sub: #53657c;
   --ui-card: #fff;
-  --ui-fill: #edf2f9;
-  --ui-hover: #e4ecf8;
-  --ui-line: #263d6426;
-  --ui-blue: #3256b8;
+  --ui-fill: #eef3f9;
+  --ui-hover: #e6effc;
+  --ui-line: #dce4ee;
+  --ui-blue: #1762cf;
   --ui-danger: #a43036;
   --ui-danger-fill: #fdf0ef;
   --wb-ink: var(--ui-ink);
@@ -37,13 +37,13 @@
   --page-glass: #fafcffd9;
   --shell-edge: #ffffffdc;
   --shell-shadow: 0 6px 24px #263e6410, inset 0 1px #ffffff85;
-  --selection-fill: #e4ecff;
-  --selection-ink: #274da6;
+  --selection-fill: #e7f0ff;
+  --selection-ink: #1158ba;
   --positive-ink: #23654e;
   --warning-ink: #79521e;
   --warning-fill: #fff5e5;
-  --solid-primary: #3256b8;
-  --solid-primary-hover: #294aa4;
+  --solid-primary: #1762cf;
+  --solid-primary-hover: #104da8;
   --viewer-background: #111a2b;
   --viewer-edge: #27364d;
 }
@@ -133,6 +133,66 @@ html body .top img.studio-brand {
   object-fit: contain;
 }
 
+/* A continuous desktop frame keeps content aligned across all workspaces.
+   Embedded views and narrow, stacked windows keep their own layout. */
+@media (min-width: 901px) {
+  html:not([data-embedded=true]) body > .app {
+    --bar-size: 56px;
+    --rail-size: clamp(154px, 15vw, 188px);
+    --dg-rail: var(--rail-size);
+    --dg-frame: 0px;
+  }
+  html[lang="en"]:not([data-embedded=true]) body > .app {
+    --rail-size: clamp(180px, 16vw, 204px);
+  }
+  html:not([data-embedded=true]) body > .app > :is(.top, .directory, .page-area) {
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+  }
+  html:not([data-embedded=true]) body > .app > .top {
+    inset: 0 0 auto;
+    min-height: var(--bar-size);
+    height: var(--bar-size);
+    padding-inline: 20px;
+    border-bottom: 1px solid var(--ui-line);
+  }
+  html:not([data-embedded=true]) body > .app > .directory {
+    inset: var(--bar-size) auto 0 0;
+    width: var(--rail-size);
+    padding: 16px 10px;
+    gap: 5px;
+    border-right: 1px solid var(--ui-line);
+  }
+  html:not([data-embedded=true]) body > .app > .page-area {
+    inset: var(--bar-size) 0 0 var(--rail-size);
+    padding: clamp(20px, 2.25vw, 32px);
+    scrollbar-gutter: stable;
+    scrollbar-width: thin;
+  }
+  html:not([data-embedded=true]):not([data-external-backdrop=true]) body > .app > :is(.top, .directory) {
+    background: var(--ui-card);
+  }
+  html:not([data-embedded=true]):not([data-external-backdrop=true]) body > .app > .page-area {
+    background: var(--dg-canvas);
+  }
+  html body .top #desktop-menu-button {
+    width: 34px;
+    min-height: 34px;
+    height: 34px;
+    border-radius: 8px;
+    box-shadow: none;
+  }
+  html body .app > .directory a[data-page] { border-radius: 9px; gap: 10px; }
+  html body .app > .directory a[data-page][aria-current=page] {
+    background: var(--selection-fill) !important;
+    box-shadow: none;
+  }
+  html body .app > .directory a[data-page=settings] { margin-top: 6px; }
+  html body .app .workspace-page > .page-heading { margin-bottom: 18px; }
+  html body .app .workspace-page > .page-heading p { font-size: 13px; margin: 0; }
+}
+
 html body .directory { --nm-fill: var(--selection-fill); --nm-edge: var(--shell-edge); --nm-shadow: none; }
 html body .directory a[data-page] { min-height: 43px; color: var(--ui-sub); }
 html body .directory a[data-page][aria-current=page] { position: relative; color: var(--selection-ink); font-weight: 650; }
@@ -153,7 +213,7 @@ html body .directory .nav-advanced > summary { color: var(--ui-sub); }
 
 html body :is(#page-home, #page-library, #page-glove, #page-connection, #page-settings, #page-devices) > .page-heading h2 {
   color: var(--ui-ink);
-  font-size: clamp(23px, 2.25vw, 32px);
+  font-size: clamp(21px, 1.95vw, 27px);
   font-weight: 650;
   letter-spacing: -.035em;
   line-height: 1.2;
@@ -165,7 +225,7 @@ html body .workspace-page > .page-heading p {
 }
 
 html body :is(.glove-controls, .glove-actionbar, .glove-display, .settings-card, .cr-device-card, .wsx-card) {
-  border-radius: 15px;
+  border-radius: 12px;
   border-color: var(--ui-line);
 }
 
@@ -225,9 +285,9 @@ html body #page-glove #glove-stop:enabled {
 }
 
 html body #page-home .di-root {
-  padding: clamp(15px, 2vw, 25px);
+  padding: clamp(16px, 1.7vw, 24px);
   border: 1px solid var(--ui-line);
-  border-radius: 16px;
+  border-radius: 12px;
   background: var(--ui-card);
 }
 
@@ -238,12 +298,58 @@ html body #page-home .di-device-copy strong { font-size: 14px; }
 html body #page-home :is(.di-device-meta, .di-device-serial, .di-device-state) { font-size: 11px; }
 html body #page-home .di-device-state { align-self: center; padding-top: 0; }
 html body #page-home .di-empty {
-  min-block-size: 112px;
+  min-block-size: clamp(150px, 23vh, 220px);
   display: grid;
   align-content: center;
+  justify-items: center;
+  gap: 7px;
   padding: 22px 18px;
-  background: transparent;
-  border: 1px dashed var(--ui-line);
+  background: color-mix(in srgb, var(--ui-fill) 48%, var(--ui-card));
+  border: 1px solid var(--ui-line);
+  border-radius: 10px;
+}
+html body #page-home .di-empty::before {
+  content: "";
+  display: block;
+  width: 30px;
+  height: 30px;
+  margin-bottom: 3px;
+  background: var(--ui-blue);
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' fill='none' stroke='black' stroke-width='1.55' stroke-linecap='round' stroke-linejoin='round' viewBox='0 0 28 28'%3E%3Crect x='3' y='3' width='9' height='8' rx='2'/%3E%3Crect x='16' y='3' width='9' height='8' rx='2'/%3E%3Cpath d='M7.5 15v4h13v-4M14 19v5'/%3E%3C/svg%3E") center / contain no-repeat;
+}
+html body #page-home .di-empty strong { font-size: 15px; font-weight: 600; }
+html body #page-home .di-empty p { margin: 0; color: var(--ui-sub); }
+html body #page-home #device-inventory .di-scan-controls button,
+html body .workspace-page :is(.update-actions, .di-actions) button {
+  min-height: 34px;
+  border-radius: 8px;
+  font-size: 13px;
+  box-shadow: none;
+}
+html body #page-home #di-scan:enabled {
+  background: var(--solid-primary);
+  border-color: transparent;
+  color: #fff;
+}
+html body #page-home #di-scan:enabled:hover { background: var(--solid-primary-hover); }
+html body .network-card > label[for]:not([hidden]) {
+  display: block;
+  margin: 14px 0 6px;
+  color: var(--ui-ink);
+  font-weight: 600;
+  font-size: 13px;
+}
+html body .network-card > select { width: 100%; min-width: 0; max-width: 100%; }
+html body .network-card > .network-link-details { margin-block: 14px; font-size: 13px; }
+html body .network-card > .network-link-details summary { cursor: pointer; color: var(--ui-blue); }
+html body .network-card .network-state { margin: 0 0 6px; }
+html body #settings-updates .update-card { border-radius: 12px; padding: 18px; }
+html body #settings-updates .update-heading { margin-bottom: 12px; }
+html body #settings-updates .update-versions { padding-block: 12px; }
+html body #check-all-updates { text-decoration: none; border-radius: 8px; }
+html body .app :is(button,a[data-page],summary,select):focus-visible {
+  outline: 2px solid var(--ui-blue);
+  outline-offset: 2px;
 }
 
 @media (min-width: 1101px) {

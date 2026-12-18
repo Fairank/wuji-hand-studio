@@ -84,16 +84,20 @@ class OfficialVisualization:
         from windows_ethernet import TOPOLOGY
         return TOPOLOGY.read(refresh=refresh)
 
-    def _retire_directory(self):
+    def _retire_directory(self,*,network_changed=False):
+        if network_changed:
+            # Passive controller observations can outlive a dock's interface.
+            # Invalidate them once, without expiring a live device session.
+            self.state['network_changed_at']=time.time()
         self.state.update(devices=[],scanned_at=None,sdk_devices=[],sdk_scanned_at=None,
-                          sdk_error=None,scan_completed_at=None,network_notice=None)
+                          sdk_error=None,sdk_optional_unavailable=False,scan_completed_at=None,network_notice=None)
         self.observation_config=self.observation_network=None
 
     def _recheck_observations(self,*,refresh=False):
         if self.observation_network is not None:
             network=self._network_revision(self.observation_config,refresh=refresh)
             if network!=self.observation_network:
-                self._retire_directory()
+                self._retire_directory(network_changed=True)
                 self.state['network_revision']=network
 
     def snapshot(self,theme=None):
@@ -145,7 +149,7 @@ class OfficialVisualization:
             args=(token,True,True,retry_network) if retry_network else (token,True,True) if supplement else (token,True)
             threading.Thread(target=self._collect_scan,args=args,name='Official CLI device discovery',daemon=True).start()
         except Exception as error:
-            self._set(devices=[],scanned_at=None,sdk_devices=[],sdk_scanned_at=None,sdk_error=None,error=str(error)[:700])
+            self._set(devices=[],scanned_at=None,sdk_devices=[],sdk_scanned_at=None,sdk_error=None,sdk_optional_unavailable=False,error=str(error)[:700])
             self._finish_scan(token)
             raise
         return self.snapshot()
@@ -187,8 +191,10 @@ class OfficialVisualization:
             network=self._network_revision(config,refresh=True)
             token=reserve('scan',self.folder)
             with self.lock:
-                if self.observation_config!=config or self.observation_network!=network:
-                    self._retire_directory()
+                last_network=self.state.get('network_revision')
+                changed=last_network is not None and last_network!=network
+                if changed or self.observation_config!=config or self.observation_network!=network:
+                    self._retire_directory(network_changed=changed)
                 self.scan_token=token;self.scan_job=None;self.scan_needs_close=False
                 self.scan_network=network
                 # Keep the last complete observations while refreshing. Their
@@ -213,7 +219,7 @@ class OfficialVisualization:
                     if observations is not None and self._network_revision(config,refresh=True)!=self.scan_network:
                         observations=None;network_changed=True
                     if network_changed:
-                        self._retire_directory()
+                        self._retire_directory(network_changed=True)
                         self.state['network_revision']=self._network_revision(config)
                     if observations is not None:
                         self.state.update(copy.deepcopy(observations))
@@ -237,7 +243,7 @@ class OfficialVisualization:
     def _collect_scan(self,token,cancellable=False,supplement=False,retry_network=False):
         clean=True;devices=None;finished=False;publication=None;config=None
         network_changed=False
-        sdk_rows=[];sdk_seen=None;sdk_error=None;network_notice=None
+        sdk_rows=[];sdk_seen=None;sdk_error=None;network_notice=None;sdk_optional_unavailable=False
         try:
             from bridge_config import load_config
             from calibration_cli import cli_json
@@ -290,8 +296,11 @@ class OfficialVisualization:
                 except DiscoveryCleanupUnconfirmed:raise
                 except DiscoveryDeferred:raise
                 except Exception as error:
+                    from teleoperation_handover import ControllerNotPrepared
                     with self.lock:
-                        if self.scan_token==token:sdk_error=str(error)[:700]
+                        if self.scan_token==token:
+                            sdk_error=str(error)[:700]
+                            sdk_optional_unavailable=isinstance(error,ControllerNotPrepared)
             devices=copy.deepcopy(devices)
             with self.lock:
                 if self.scan_token!=token or self.scan_cancel.is_set() or config!=load_config():
@@ -299,6 +308,7 @@ class OfficialVisualization:
                 check_network()
                 publication=dict(devices=devices,scanned_at=native_seen,sdk_devices=sdk_rows,
                                  sdk_scanned_at=sdk_seen,sdk_error=sdk_error,network_notice=network_notice,
+                                 sdk_optional_unavailable=sdk_optional_unavailable,
                                  backend='windows_native' if native_network(config) else 'linux_controller')
         except Exception as error:
             from official_device_discovery import DiscoveryDeferred,DiscoveryCleanupUnconfirmed
@@ -317,7 +327,7 @@ class OfficialVisualization:
                         try:preserve=config==load_config()
                         except Exception:preserve=False
                     if not preserve:
-                        self.state.update(devices=[],scanned_at=None,sdk_devices=[],sdk_scanned_at=None,sdk_error=None)
+                        self.state.update(devices=[],scanned_at=None,sdk_devices=[],sdk_scanned_at=None,sdk_error=None,sdk_optional_unavailable=False)
                         self.observation_config=self.observation_network=None
                     self.state['error']=None if isinstance(error,DiscoveryDeferred) else str(error)[:700]
             devices=None

@@ -90,6 +90,7 @@ class FirmwareHost:
         self.session = None
         self.session_token = None
         self.pending_serial = None
+        self._writer_token = None
         self.chunks = deque(maxlen=128)
         self.sequence = 0
         self.query_process = None
@@ -209,13 +210,17 @@ class FirmwareHost:
         return {'version': component['version'], 'sha256': component['binary_sha256'],
                 'platform': 'windows-native'}
 
-    def device(self, serial):
+    def refresh_device(self, serial):
+        """Use the shared scan while idle, before reserving the writer."""
+        return self.device(serial, fresh=True)
+
+    def device(self, serial, *, fresh=False):
         if not isinstance(serial, str) or not SERIAL.fullmatch(serial):
             raise ValueError('Select a discovered device')
-        rows = [row for row in self.controller.calibration_devices()
-                if row.get('serial') == serial and not row.get('conflict')]
-        if len(rows) != 1:
-            raise ValueError('请重新扫描并选择设备 / Scan again and select the device')
+        devices = self.controller.calibration_devices(fresh=True) if fresh else self.controller.calibration_devices()
+        rows = [row for row in devices if row.get('serial') == serial]
+        if len(rows) != 1 or rows[0].get('conflict') or rows[0].get('address_conflicts'):
+            raise ValueError('设备不可见或地址冲突，请重新查找并核对设备 / Device unavailable or address conflict; rescan and check the device')
         with self.lock:self.pending_serial=serial
         return copy.deepcopy(rows[0])
 
@@ -246,6 +251,7 @@ class FirmwareHost:
                     from firmware_service import FirmwareReservationHeld
                     raise FirmwareReservationHeld(token) from None
                 raise
+            if kind == 'firmware':self._writer_token = token
             return token
 
     def release(self, token):
@@ -255,6 +261,7 @@ class FirmwareHost:
             release(token, self.folder)
             if callable(self.package_releaser):self.package_releaser(token)
             with self.lock:
+                if self._writer_token == token:self._writer_token = None
                 if self._package_claim and self._package_claim['reservation_token'] == token:self._package_claim=None
                 if self._read_not_started and self._read_not_started[0] == token:self._read_not_started=None
 
@@ -486,7 +493,7 @@ class FirmwareHost:
                 from firmware_service import ReadOnlyQueryUnconfirmed
                 raise ReadOnlyQueryUnconfirmed('版本检查进程组退出尚未确认 / Version-check process tree exit is unconfirmed') from None
 
-    def __call__(self, argv, *, mutating=False, interactive=False, on_event=None, background=False, cancelled=None):
+    def __call__(self, argv, *, mutating=False, interactive=False, on_event=None, background=False, cancelled=None, deadline=None):
         if (type(background) is not bool or not isinstance(argv, list) or not 3 <= len(argv) <= 8
                 or argv[0] != 'upgrade' or argv[1] != '--sn'
                 or not isinstance(argv[2], str) or not SERIAL.fullmatch(argv[2])
@@ -542,14 +549,18 @@ class FirmwareHost:
             if len(result.stdout or '') + len(result.stderr or '') > 2 * 1024 * 1024:
                 raise ValueError('Official firmware report exceeds its limit')
             return dict(returncode=result.returncode, stdout=result.stdout, stderr=result.stderr, exited=True)
-        return self._interactive(command, serial, on_event, env=env)
+        return self._interactive(command, serial, on_event, env=env, deadline=deadline)
 
-    def _interactive(self, command, serial, on_event, *, env=None):
+    def _interactive(self, command, serial, on_event, *, env=None, deadline=None):
         # Keep a durable exact device identity before launching. On a crash a
         # surviving/uncertain firmware marker must never be auto-cleared.
         with gate(self.folder):
             marker = reservation(self.folder)
-            if marker.get('kind') != 'firmware':raise ValueError('Firmware ownership is unverified')
+            if (marker.get('kind') != 'firmware' or marker.get('serial') != serial
+                    or self._writer_token is not None and (marker.get('token') != self._writer_token
+                        or marker.get('writer_stage') != 'reserved' or 'child_pid' in marker or 'child_start' in marker)):
+                from firmware_service import FirmwareWriterUnconfirmed
+                raise FirmwareWriterUnconfirmed('Firmware ownership changed before launch')
             file_mode = len(command) == 6 and command[-2] == '--file'
             if file_mode:
                 claim = self._package_claim
@@ -580,6 +591,9 @@ class FirmwareHost:
                         from firmware_service import FirmwareNotStarted
                         raise FirmwareNotStarted('官方终端尚未启动 / Official terminal did not start: '+str(error)[:500]) from error
                     raise
+            if deadline is not None and time.monotonic() >= deadline:
+                from firmware_service import FirmwareNotStarted
+                raise FirmwareNotStarted('固件预览已过期，请重新检查 / Firmware preview expired; check again')
             marker.update(serial=serial, command='official-interactive-file-upgrade' if file_mode else 'official-interactive-upgrade', writer_stage='starting')
             atomic(self.folder / 'session.json', marker)
         process = spawn(command,env=firmware_environment() if env is None else env)

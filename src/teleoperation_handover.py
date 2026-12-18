@@ -13,6 +13,10 @@ from cli_coordination import gate,reservation
 from glove_protocol import CancellationNotDispatched
 
 
+class ControllerNotPrepared(ValueError):
+    """Native discovery works without this optional teleoperation component."""
+
+
 class TeleoperationHandover:
     def __init__(self,controller,idle_check=None):
         self.controller=controller
@@ -50,8 +54,10 @@ class TeleoperationHandover:
             from managed_runtime import status
             state=status()
             if state.get('busy'):raise ValueError('请等待控制环境安装完成 / Wait for controller installation')
+            if state.get('ready') is False and not state.get('error'):
+                raise ControllerNotPrepared('请先在设置中准备遥操作控制环境 / Prepare the teleoperation controller in Settings first')
             if state.get('ready') is not True:
-                raise ValueError('请先在设置中准备遥操作控制环境 / Prepare the teleoperation controller in Settings first')
+                raise ValueError(str(state.get('error') or '无法核对控制环境 / Cannot verify the controller environment')[:700])
         elif mode in ('local','ssh'):
             if not config.get('agent_directory') or not config.get('python'):
                 raise ValueError('请先配置遥操作控制端 / Configure the teleoperation controller first')

@@ -345,6 +345,54 @@ class FirmwareHostTests(unittest.TestCase):
         self.assertEqual(self.host.spawn.call_args.kwargs['env']['WUJI_NO_UPDATE_CHECK'],'1')
         self.assertTrue(Path(self.host.spawn.call_args.kwargs['env']['HOME']).is_absolute())
 
+    def test_another_serial_reservation_cannot_be_retargeted_at_spawn(self):
+        other='WH2JA01000000002'
+        self.write_marker(serial=other)
+        self.host.spawn=Mock(return_value=FakeProcess())
+        with patch.object(self.host,'_component',return_value=self.component),patch('firmware_host.firmware_environment',return_value={}):
+            with self.assertRaises(ValueError):self.host(['upgrade','--sn',SN],mutating=True,interactive=True)
+        self.host.spawn.assert_not_called()
+        self.assertEqual(cli_coordination.reservation(self.folder)['serial'],other)
+
+    def test_fresh_directory_distinguishes_two_hands_and_rejects_a_shared_ip(self):
+        from device_inventory import normalize_devices
+        first=dict(sn=SN,device_type='wuji_hand_2',address='10.0.0.3')
+        second=dict(sn='WH2JA01000000002',device_type='wuji_hand_2',address='10.0.0.4')
+        def scan(*,fresh):
+            self.assertTrue(fresh)
+            return normalize_devices([second,first],source='official_cli',observed_at=1000,now=1000)['devices']
+        self.controller.calibration_devices.side_effect=scan
+        self.assertEqual(self.host.refresh_device(SN)['address'],first['address'])
+        self.assertEqual(self.host.refresh_device(second['sn'])['address'],second['address'])
+        second['address']=first['address']
+        for serial in (SN,second['sn']):
+            with self.assertRaises(ValueError):self.host.refresh_device(serial)
+
+    def test_same_serial_replaced_firmware_owner_is_not_a_new_launch_authority(self):
+        self.host.device(SN)
+        token=self.host.acquire('firmware')
+        changed=cli_coordination.reservation(self.folder)
+        changed['token']='c'*32
+        self.assertNotEqual(changed['token'],token)
+        cli_coordination.atomic(self.folder/'session.json',changed)
+        self.host.spawn=Mock(return_value=FakeProcess())
+        with patch.object(self.host,'_component',return_value=self.component),patch('firmware_host.firmware_environment',return_value={}):
+            with self.assertRaises(ValueError):self.host(['upgrade','--sn',SN],mutating=True,interactive=True)
+        self.host.spawn.assert_not_called()
+        self.assertEqual(cli_coordination.reservation(self.folder),changed)
+
+    def test_expired_preflight_does_not_launch_or_consume_reserved_marker(self):
+        from firmware_service import FirmwareNotStarted
+        self.host.device(SN)
+        token=self.host.acquire('firmware')
+        self.host.spawn=Mock(return_value=FakeProcess())
+        with patch.object(self.host,'_component',return_value=self.component),patch('firmware_host.firmware_environment',return_value={}):
+            with self.assertRaises(FirmwareNotStarted):
+                self.host(['upgrade','--sn',SN],mutating=True,interactive=True,deadline=time.monotonic()-1)
+        self.host.spawn.assert_not_called()
+        self.assertEqual(cli_coordination.reservation(self.folder)['writer_stage'],'reserved')
+        self.host.release(token)
+
     def test_unknown_transport_preserves_process_and_marker_without_killing(self):
         self.write_marker()
         process=FakeProcess(status=None,read_error=RuntimeError('read failed'))

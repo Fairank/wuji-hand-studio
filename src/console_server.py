@@ -666,13 +666,18 @@ class Controller:
                 except (ValueError,OSError,RuntimeError):pass
         if workspace_errors and not reason:reason='无法确认其他工作区的状态 / Another workspace state is unavailable'
         from connection_switch import readonly_discovery
+        # An empty but successful native scan is a valid result. Only the
+        # optional supplemental scan depends on preparing teleoperation.
+        optional_missing=bool(not sdk_scan and not viz.get('error') and viz.get('scanned_at') is not None
+                              and viz.get('sdk_optional_unavailable') and viz.get('sdk_error'))
         result.update(scanning=cli_scanning or sdk_scanning,
                       scanned_at=state['glove'].get('hands_at') if sdk_scan else viz.get('scanned_at'),
                       scan_completed_at=state['glove'].get('hands_at') if sdk_scan else viz.get('scan_completed_at'),
                       discovery_interruptible=readonly_discovery(state) and not workspace_errors
                           and (state.get('connection_switch') or {}).get('can_switch') is True,
                       error=(state['glove'].get('hand_scan_error') or None) if sdk_scan else
-                          viz.get('error') or (viz.get('sdk_error') if not result['devices'] else None),
+                          viz.get('error') or (viz.get('sdk_error') if not result['devices'] and not optional_missing else None),
+                      sdk_optional_unavailable=optional_missing,
                       scan_allowed=not reason and bool(viz.get('supported')),
                       blocked_reason=reason,backend='sdk_session' if sdk_scan else viz.get('backend'),
                       sdk_error=viz.get('sdk_error'),network_notice=viz.get('network_notice'),workspace_errors=workspace_errors)
@@ -2321,7 +2326,7 @@ class ConsoleHTTPServer(ThreadingHTTPServer):
                 service=FirmwareService(host,host.cli_identity,self.controller.official_cli.idle_check,
                     host.acquire,host.release,host.device,recovery_check=host.recovery_check,cancel_query=host.cancel_background_check,
                     claim_package=self.firmware_catalog.claim_package, validate_package=host.validate_package_claim,
-                    file_readback=host.file_readback)
+                    file_readback=host.file_readback,refresh_device=host.refresh_device)
                 from cli_coordination import reservation
                 marker=reservation(host.folder)
                 if marker.get('kind')=='firmware':service.restore_unknown(marker)

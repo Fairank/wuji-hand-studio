@@ -22,8 +22,9 @@ _setup_lock = threading.Lock()
 _setup = None
 _dock_recovery = None
 GLOVE_ENDPOINTS = {'glove_left': '192.168.1.100:50001', 'glove_right': '192.168.1.101:50001'}
+HAND_HOSTS = {'192.168.1.110', '192.168.1.111'}
 ROUTABLE_HOSTS = {*(endpoint.split(':')[0] for endpoint in GLOVE_ENDPOINTS.values()),
-                  '192.168.1.110', '192.168.1.111'}
+                  *HAND_HOSTS}
 DEVICE_SUBNET = ipaddress.IPv4Network('192.168.1.0/24')
 HOST_POOL = tuple(DEVICE_SUBNET[index] for index in range(50, 100))
 
@@ -295,7 +296,51 @@ def _probe_docks(candidates, host):
     return [(adapter,mac) for adapter,mac in zip(candidates,macs) if mac]
 
 
-def dock_recovery_plans(adapters, folder, *, records=None):
+def _find_dock_paths(table, adapters, prepared, unused, routed, cancelled, notices):
+    """An explicit Find can disambiguate already configured Ethernet links."""
+    targets=HAND_HOSTS.intersection(unused).union(routed)
+    if len(prepared)<2 or not targets:
+        return []
+    # A partial snapshot or duplicate source must never turn an ambiguous
+    # result into a unique path. The elevated helper repeats the live probes.
+    if (not all(key in table for key in ('routes','persistent_routes','interface_indices'))
+            or any(len({nic[i] for nic in prepared})!=len(prepared) for i in range(3))
+            or any(index not in table['interface_indices'] or _index_owners(table,index)!={guid}
+                   for guid,index,_,_ in prepared)):
+        return []
+    result=[]
+    for host in sorted(targets):
+        if cancelled():break
+        try:
+            matches=_probe_docks(prepared,host)
+        except (OSError,ValueError):
+            notices.append('无法核对所有网口，请检查网线后重新查找 / Could not verify all Ethernet ports. Check the cables and find devices again.')
+            continue
+        if len(matches)>1:
+            notices.append('多个网口响应同一设备地址，请核对网线与设备地址 / Multiple ports answered for the same device address. Check the cables and device addresses.')
+        if host in routed:
+            # An active interface is never a migration source. Swapping two
+            # cables can leave both interfaces up with obsolete /32 routes.
+            if len(matches)==1 and matches[0][0][1]!=routed[host]:
+                actual=matches[0][0][1]
+                notices.append(f'{host} 的路由指向网口 {routed[host]}，实际响应来自网口 {actual}。请核对网线 / '
+                               f'{host} is routed to port {routed[host]} but replied on port {actual}. Check the cables.')
+            continue
+        if len(matches)==1 and not matches[0][0][3]:
+            (guid,index,_,_),mac=matches[0]
+            sources=[ipaddress.IPv4Interface(value) for row in adapters if row.get('index')==index
+                     for value in row.get('addresses',())]
+            if any(not s.ip.is_link_local and s.network!=DEVICE_SUBNET for s in sources):
+                continue
+            result.append(dict(prefix=host+'/32',new_guid=guid,new_index=index,mac=mac))
+    if len({plan['mac'] for plan in result})!=len(result):
+        notices.append('同一网口响应多个灵巧手地址，请核对设备地址 / A single Ethernet neighbor answered for multiple hands. Check the device addresses.')
+        return []
+    return result
+
+
+def dock_recovery_plans(adapters, folder, *, records=None, explicit=False, cancelled=lambda:False, notices=None):
+    if notices is None:notices=[]
     table = next((row for row in adapters if 'interface_ids' in row), {})
     if not table:
         return []
@@ -303,10 +348,12 @@ def dock_recovery_plans(adapters, folder, *, records=None):
     known = {row[0]:row for row in (_owned_route_records(folder) if records is None else records)}
     assigned = {value.split('/')[0] for value in table.get('addresses',())}
     address = None
-    if len(blank)==1:
+    if len(blank)==1 or (explicit and blank):
         address = next((str(value) for value in HOST_POOL if str(value) not in assigned),None)
     plans,returning,cold,unused = [],[],[],[]
+    routed={}
     for host in sorted(ROUTABLE_HOSTS-assigned):
+        if cancelled():return []
         prefix = host+'/32'
         active,saved = _device_routes(table,prefix)
         if not active and not saved:
@@ -314,10 +361,10 @@ def dock_recovery_plans(adapters, folder, *, records=None):
             continue
         if prefix in known:
             record=known[prefix]
-            if address and blank[0]==(record[1],record[2]):
+            if address and (record[1],record[2]) in blank:
                 restore=_returning_dock_route(table,active,saved,record)
                 if restore is not None:
-                    returning.append(restore)
+                    returning.append(dict(restore,new_guid=record[1],new_index=record[2],host_address=address))
                     continue
             old = _recorded_dock_route(table,adapters,active,saved,record)
             if old is None and not active and saved and not _index_owners(table,saved[0].get('index')):
@@ -325,6 +372,9 @@ def dock_recovery_plans(adapters, folder, *, records=None):
         else:
             old = _observed_dock_route(table,adapters,prefix,active,saved)
         if old is None:
+            if (len(active)==1 and active[0].get('next_hop')=='0.0.0.0'
+                    and any(index==active[0].get('index') and not gateway for _,index,_,gateway in prepared)):
+                routed[host]=active[0]['index']
             continue
         try:
             found = _probe_docks(prepared,host)
@@ -335,13 +385,23 @@ def dock_recovery_plans(adapters, folder, *, records=None):
             plans.append(dict(old,new_guid=guid,new_index=index,mac=mac))
         elif not found:
             cold.append(old)
-    if address:
+    if explicit:
+        fresh=_find_dock_paths(table,adapters,prepared,unused,routed,cancelled,notices)
+        plans.extend(fresh)
+        claimed={plan['prefix'] for plan in fresh}
+        unused=[host for host in unused if host+'/32' not in claimed]
+    if len(blank)>1 and not returning:
+        notices.append('有多张未配置的网卡，请在设备网络中选择连接设备的网卡 / Multiple adapters are unconfigured. Select the connected adapter in device network settings.')
+    # A scan may restore a previously verified card, but never guess which
+    # untouched card should receive an address based on enumeration order.
+    plans.extend(returning)
+    if address and len(blank)==1:
         guid,index=blank[0]
         # For an untouched dock, the helper resolves the factory candidates
         # before writing a route. No order is used to guess a device.
-        if returning or cold:
-            plans.extend(dict(old,new_guid=guid,new_index=index,host_address=address) for old in returning+cold)
-        elif unused:
+        if cold:
+            plans.extend(dict(old,new_guid=guid,new_index=index,host_address=address) for old in cold)
+        elif unused and not returning:
             plans.append(dict(prefix=None,new_guid=guid,new_index=index,host_address=address,
                               candidate_addresses=unused,receipt=None))
     return plans
@@ -468,6 +528,10 @@ def recover_dock_routes(folder, token, revision, cancelled, check_idle, *, retry
         if _dock_recovery is None or _dock_recovery['scope']!=scope:
             _dock_recovery = dict(scope=scope,next_read=0.,attempted=set(),notice=None)
         run = _dock_recovery
+        # The scan ignores temporary address changes while its own helper
+        # runs. Subsequent scans must still invalidate stale address results.
+        if run.get('revision')!=revision:
+            run.update(revision=revision,next_read=0.,notice=None)
         if (now < run['next_read'] and not retry) or setup_status()['state']=='pending':
             return run['notice']
         if retry:
@@ -475,7 +539,9 @@ def recover_dock_routes(folder, token, revision, cancelled, check_idle, *, retry
         run['next_read'] = now+8.
         check_idle()
         adapters = read_windows()
-        plans = dock_recovery_plans(adapters,records)
+        notices=[]
+        plans = dock_recovery_plans(adapters,records,explicit=retry,cancelled=cancelled,notices=notices)
+        if retry:run['notice']=None
         if not plans:
             run['next_read'] = now+30. if any(row.get('up') for row in adapters) else float('inf')
         from official_device_discovery import DiscoveryCleanupUnconfirmed
@@ -496,6 +562,10 @@ def recover_dock_routes(folder, token, revision, cancelled, check_idle, *, retry
                     raise ValueError('Route recovery did not return an exact confirmation')
                 current_adapters=read_windows()
                 latest = next((row for row in current_adapters if 'interface_ids' in row),{})
+                if (_index_owners(latest,plan['new_index'])!={plan['new_guid']}
+                        or not any(guid==plan['new_guid'] and index==plan['new_index'] and not gateway
+                                   for guid,index,_,gateway in _ready_docks(current_adapters)[0])):
+                    raise ValueError('Windows Ethernet identity changed during route setup')
                 current = list(_device_routes(latest,prefix))
                 if not all(len(rows)==1 and _matches_dock_route(rows[0],plan['new_index']) for rows in current):
                     raise ValueError('Windows did not confirm the replacement route')
@@ -506,7 +576,6 @@ def recover_dock_routes(folder, token, revision, cancelled, check_idle, *, retry
                                        and address in row.get('probe_addresses',row.get('addresses',()))
                                        for row in current_adapters)):
                         raise ValueError('Windows did not confirm the temporary device address')
-                run['notice'] = None
                 if plan.get('host_address'):
                     # A temporary address changes full topology. Rescan from
                     # the authoritative directory with the new addresses.
@@ -514,8 +583,12 @@ def recover_dock_routes(folder, token, revision, cancelled, check_idle, *, retry
             except DiscoveryCleanupUnconfirmed:
                 raise
             except (OSError, ValueError, RuntimeError):
-                run['notice'] = ('专用网口准备未完成，可重新查找重试 / '
-                                 'The device network setup did not complete. Find devices again to retry.')
+                target=plan['prefix'].split('/')[0]+' ' if plan['prefix'] else ''
+                notices.append(f'{target}专用网口准备未完成，可重新查找重试 / '
+                               f'{target}Device network setup did not complete. Find devices again to retry.')
+        if notices:
+            messages=[message.split(' / ',1) for message in dict.fromkeys(notices)]
+            run['notice']=' / '.join(' '.join(parts) for parts in zip(*messages))
         return run['notice']
 
 
@@ -584,23 +657,30 @@ def setup_status():
     return dict(state='pending' if time.monotonic() - _setup['started'] < 90 else 'unconfirmed')
 
 
-def configure(adapter_id, address='', side='left', *, target='hand'):
+def configure(adapter_id, address='', side='left', *, target='hand', expected_index=None, expected_setup_kind=None):
     """Only called by the native UI, after the host verifies it is disconnected."""
     with _setup_lock:
-        return _configure(adapter_id, address, side, target)
+        return _configure(adapter_id, address, side, target, expected_index, expected_setup_kind)
 
 
-def _configure(adapter_id, address, side, target):
+def _configure(adapter_id, address, side, target, expected_index=None, expected_setup_kind=None):
     global _setup, _cache
     if sys.platform != 'win32':
         raise ValueError('Automatic adapter configuration is not yet verified on this platform')
     if setup_status()['state'] == 'pending':
         raise ValueError('Windows is still completing the previous setup')
+    if expected_index is not None or expected_setup_kind is not None:
+        if (type(expected_index) is not int or not 1 <= expected_index <= 2147483647
+                or expected_setup_kind not in ('address','route')):
+            raise ValueError('Incomplete network adapter selection; refresh the network check')
     status = snapshot(address, side, refresh=True, target=target)
-    adapter = next((x for x in status['candidates'] if x['id'] == adapter_id), None)
-    if not status['can_configure'] or not adapter:
+    matches = [x for x in status['candidates'] if x['id']==adapter_id]
+    if not status['can_configure'] or len(matches)!=1:
         raise ValueError('Adapter selection changed; refresh the network check')
+    adapter = matches[0]
     index = adapter.get('index')
+    if expected_index is not None and (index!=expected_index or adapter.get('setup_kind')!=expected_setup_kind):
+        raise ValueError('Adapter selection changed; refresh the network check')
     if type(index) is not int or not 1 <= index <= 2147483647:
         raise ValueError('Adapter interface index was not verified; refresh the network check')
     guid = str(uuid.UUID(adapter_id.strip('{}')))

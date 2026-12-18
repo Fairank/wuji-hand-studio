@@ -99,10 +99,20 @@ function Confirm-DedicatedAdapter {
         $defaultRoute=@(try { Get-NetRoute -InterfaceIndex $index -AddressFamily IPv4 -DestinationPrefix '0.0.0.0/0' -PolicyStore $store -ErrorAction Stop }
             catch { if($_.CategoryInfo.Category -ne 'ObjectNotFound'){throw} })
         if($defaultRoute.Count){throw 'This adapter is used for another network; it was not changed'}
+        if($automatic -and !$recovery -and !$HostAddress){
+            $default6=@(try { Get-NetRoute -InterfaceIndex $index -AddressFamily IPv6 -DestinationPrefix '::/0' -PolicyStore $store -ErrorAction Stop }
+                catch { if($_.CategoryInfo.Category -ne 'ObjectNotFound'){throw} })
+            if($default6.Count){throw 'The selected adapter has an IPv6 gateway'}
+        }
     }
 }
 
 function Confirm-Subnet($Addresses,$SavedAddresses) {
+    if($automatic -and !$recovery -and !$HostAddress -and
+       (($Addresses+$SavedAddresses) | Where-Object {$_.InterfaceIndex -eq $index -and $_.IPAddress -notlike '169.254.*' -and
+        ($_.PrefixLength -ne 24 -or $_.IPAddress -notlike '192.168.1.*')})){
+        throw 'The selected adapter is configured for another network'
+    }
     if(($Addresses+$SavedAddresses) | Where-Object {$_.IPAddress -eq $DeviceAddress}){throw 'The device address is assigned to this computer'}
     $own=@($Addresses | Where-Object {$_.InterfaceIndex -eq $index -and $_.AddressState -eq 'Preferred' -and $_.PrefixLength -eq 24 -and $_.IPAddress -like '192.168.1.*'})
     if($own.Count -eq 0 -or ($automatic -and $HostAddress -and $HostAddress -notin $own.IPAddress)){
@@ -312,7 +322,7 @@ try {
                     $prefix=$DeviceAddress+'/32'
                 } elseif($setup.device -cne $DeviceAddress){throw 'Unexpected discovered factory address'}
                 $NeighborMac=$setup.mac
-            } elseif($observed){
+            } elseif($observed -or !$recovery){
                 Confirm-Subnet $addresses $savedAddresses
                 . (Join-Path $PSScriptRoot 'network_auto_address.ps1')
                 $neighbors=@(Get-WujiFreshNeighbors -Target $DeviceAddress)

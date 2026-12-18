@@ -278,6 +278,9 @@ def build_inventory(viz=None, controller=None, glove=None, *, now=None, ttl=30):
     if not all(isinstance(value, dict) for value in (viz, controller, glove)):
         raise ValueError('Expected device state objects')
     observations, conflicts, rejected = [], [], []
+    network_changed=viz.get('network_changed_at')
+    active_serial = (viz.get('device') or {}).get('sn') or (viz.get('device') or {}).get('serial')
+    viewer_running=viz.get('active') is True and viz.get('phase')=='running' and bool(active_serial)
 
     def add(rows, source, seen, error=False, owned=False):
         if not isinstance(rows, list) or len(rows) > 512:
@@ -289,7 +292,19 @@ def build_inventory(viz=None, controller=None, glove=None, *, now=None, ttl=30):
             if reason:
                 rejected.append(dict(source=source, index=index, reason=reason))
                 continue
-            if error:
+            # The SDK and glove caches have their own clocks. A previous
+            # link's advertisements must not reappear after a new CLI scan.
+            if (source in _NETWORK_DISCOVERY and _number(network_changed)
+                    and (not _number(seen) or seen<network_changed)
+                    and row['transport']!='usb' and row['generation']!='hand1'):
+                if not viewer_running or row['serial']!=active_serial:
+                    continue
+                # Keep the Viewer's existing ownership without its old route.
+                row.update(observed_at=None,last_seen=None,expires_at=None,address=None,addresses=[])
+                error_for_row=True
+            else:
+                error_for_row=error
+            if error_for_row:
                 row.update(stale=True, selectable=False, official_available=False, _official_fresh=False)
             row['in_use'] = owned
             batch.append(row)
@@ -332,8 +347,7 @@ def build_inventory(viz=None, controller=None, glove=None, *, now=None, ttl=30):
     # A running original Viewer owns its exact startup serial, but the CLI
     # does not report feedback freshness or turn its advertisement into a
     # verified SDK identity. Never update last_seen just because it is running.
-    active_serial = (viz.get('device') or {}).get('sn') or (viz.get('device') or {}).get('serial')
-    if viz.get('active') is True and viz.get('phase') == 'running' and active_serial:
+    if viewer_running:
         for row in observations:
             if row['serial'] == active_serial:
                 row['in_use'] = True

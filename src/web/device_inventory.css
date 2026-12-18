@@ -1,4 +1,26 @@
-/* One discovery list, one chosen identity, explicit workspace actions. Native frost remains. */
+/* One discovery list, one chosen identity, explicit workspace actions. */
+html body #page-home #device-inventory .di-description[data-multiple=true] {
+ display:block;
+ margin-top:5px;
+ line-height:1.55;
+ font-size:12px;
+}
+html body #page-home #device-inventory .di-heading { flex-wrap:wrap; gap:12px; }
+html body #page-home #device-inventory .di-list { gap:12px; }
+html body #page-home #device-inventory .di-device { border:1px solid var(--ui-line,#dce4ee); border-radius:12px; padding:12px 16px; }
+html body #page-home #device-inventory .di-device-serial { font-size:12px; font-variant-numeric:tabular-nums; }
+html body #page-home #device-inventory .di-empty p { max-width:58ch; text-wrap:balance; font-size:13px; line-height:1.6; }
+html:not([data-theme=dark]) body #page-home #device-inventory {
+ --ui-line:#dce4ee;
+ --ui-blue:#1762cf;
+ --wb-accent:#1762cf;
+ background:#fff;
+ border-radius:12px;
+}
+html body #page-home #device-inventory .di-device[data-selected=true] { border-color:var(--ui-blue,#1762cf); }
+html:not([data-theme=dark]) body #page-home #device-inventory button.primary { background:#1762cf!important; }
+#device-network-sheet .network-card select { max-width:100%; min-width:0; width:100%; text-overflow:ellipsis; }
+#device-network-sheet .network-link-list li { overflow-wrap:anywhere; }
 :is(#page-connection,#page-home) .di-root{margin:0 0 22px;color:var(--wb-ink);font-size:13px;min-width:0}
 .di-root *{box-sizing:border-box}.di-root [hidden],.di-advanced[hidden]{display:none!important}
 .di-heading{display:flex;align-items:center;justify-content:space-between;gap:18px;margin-bottom:20px}
@@ -93,4 +115,12 @@ html :is(#page-connection,#page-home) .di-root button.primary{background:#007aff
  :is(#page-home,#page-connection) .di-scan-controls{width:100%;max-width:100%;justify-content:space-between;flex:none;gap:8px}
  :is(#page-home,#page-connection) .di-discovery-state{white-space:normal;min-width:0}
 }
-.di-more{position:relative;align-self:center}.di-more>summary{list-style:none;cursor:pointer;min-height:38px;padding:9px 13px;border:1px solid var(--wb-line);border-radius:10px;white-space:nowrap;font:inherit}.di-more>summary::-webkit-details-marker{display:none}.di-more-actions{display:flex;flex-direction:column;gap:5px;position:absolute;right:0;top:calc(100% + 7px);min-width:155px;padding:6px;border:1px solid var(--wb-line);border-radius:12px;background:var(--wb-card,#fff);box-shadow:0 8px 24px #00000012;z-index:20}.di-more:not([open])>.di-more-actions{display:none}.di-more-actions>button{width:100%;text-align:left;white-space:nowrap}
+#di-maintenance-actions { max-width:100%; min-width:0; flex-wrap:wrap; gap:10px; }
+#di-maintenance-actions > button { min-height:38px; max-width:100%; }
+#device-inventory #di-maintenance-actions > #dm-open { text-align:center; justify-content:center; background:var(--ui-card); }
+#device-inventory .di-description { text-wrap:balance; }
+@media(max-width:1000px) {
+ #device-inventory .di-selection-copy { flex-basis:100%; }
+ #di-maintenance-actions { width:100%; }
+ #device-inventory #di-maintenance-actions > button { flex:1 1 auto; white-space:normal; line-height:1.4; }
+}

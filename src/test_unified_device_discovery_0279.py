@@ -28,6 +28,46 @@ class ImmediateThread:
 
 
 class UnifiedDiscoveryTests(unittest.TestCase):
+    def test_empty_native_scan_without_optional_controller_is_a_completed_scan(self):
+        c,_=self.root()
+        runtime=dict(ready=False,busy=False)
+        with patch('bridge_config.load_config',return_value=CONFIG),patch('managed_runtime.status',return_value=runtime), \
+                patch('calibration_cli.cli_json',return_value={'devices':[]}) as cli,patch('managed_runtime.start_install') as install:
+            def scan():
+                token=c.official_viz._begin_scan()
+                c.official_viz._collect_scan(token,True,True)
+                return c.device_inventory()
+            empty=scan()
+            self.assertIsNone(empty['error'])
+            self.assertTrue(empty['sdk_optional_unavailable'])
+            self.assertTrue(empty['sdk_error'])
+            self.assertIsNotNone(empty['scan_completed_at'])
+            self.assertEqual(empty['devices'],[])
+            self.assertTrue(empty['scan_allowed'])
+            install.assert_not_called()
+            c.factory.assert_not_called()
+            runtime['busy']=True
+            self.assertFalse(c.device_inventory()['scan_allowed'])
+            with self.assertRaisesRegex(ValueError,'installation'):scan()
+            runtime['busy']=False
+            runtime['error']='controller status unreadable'
+            unreadable=scan()
+            self.assertFalse(unreadable['sdk_optional_unavailable'])
+            self.assertIn('controller status unreadable', unreadable['error'])
+            runtime.pop('error')
+            with patch.object(c.teleoperation_handover,'_runtime',side_effect=ValueError('SDK environment failed')):
+                failed=scan()
+                self.assertFalse(failed['sdk_optional_unavailable'])
+                self.assertEqual(failed['error'],'SDK environment failed')
+            cli.return_value={'devices':[GLOVE]}
+            found=scan()
+            self.assertEqual([row['sn'] for row in found['devices']],[GLOVE['serial']])
+            self.assertIsNone(found['error'])
+            cli.side_effect=ValueError('native discovery failed')
+            broken=scan()
+            self.assertIn('native discovery failed',broken['error'])
+            self.assertFalse(broken['sdk_optional_unavailable'])
+
     def root(self):
         from console_server import Controller,ConsoleHTTPServer
         temp=tempfile.TemporaryDirectory();self.addCleanup(temp.cleanup)

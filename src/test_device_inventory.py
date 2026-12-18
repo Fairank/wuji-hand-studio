@@ -12,6 +12,35 @@ NOW = 1000
 
 
 class InventoryTests(unittest.TestCase):
+    def test_network_change_excludes_passive_old_rows_and_preserves_live_owners(self):
+        old=dict(sn=RIGHT,device_type='wuji_hand2',address='192.168.1.111:7447')
+        usb=dict(sn='USB-1',device_type='wuji_hand',address='usb://hand')
+        glove=dict(sn=GLOVE,device_type='wuji_glove')
+        state=dict(devices=[old,usb],devices_at=NOW-1)
+        scan=dict(devices=[glove],devices_at=NOW-1,hands=[old],hands_at=NOW-1)
+        viz=dict(network_changed_at=NOW)
+        def rows():return {row['sn']:row for row in build_inventory(viz,state,scan,now=NOW+1)['devices']}
+        self.assertEqual(set(rows()),{'USB-1'})
+        state.update(connection='connected',device_id=RIGHT,stale=False,device_profile=dict(id='hand2_right',generation='hand2',side='right'),
+                     identified_device=dict(source='sdk_identity',serial=RIGHT,profile='hand2_right'))
+        scan.update(busy=True,connection='receiving',glove_serial=GLOVE,profile='hand2_right',stream=dict(fresh=True))
+        live=rows()
+        for serial in (RIGHT,GLOVE):
+            self.assertTrue(live[serial]['in_use'])
+            self.assertTrue(live[serial]['identity_verified'])
+            self.assertFalse(live[serial]['stale'])
+        self.assertEqual(live[RIGHT]['addresses'],[])
+        scan.update(devices_at=NOW+1)
+        self.assertIn('glove_discovery',rows()[GLOVE]['sources'])
+
+    def test_network_change_keeps_ownership_without_reviving_old_viewer_advertisement(self):
+        row=dict(sn=RIGHT,device_type='wuji_hand2')
+        viz=dict(network_changed_at=NOW,active=True,phase='running',device=row)
+        observed=build_inventory(viz,dict(devices=[row],devices_at=NOW-1),now=NOW+1)['devices'][0]
+        self.assertTrue(observed['in_use'])
+        self.assertFalse(observed['selectable'])
+        self.assertTrue(observed['stale'])
+
     def normalize(self, rows, **kwargs):
         return normalize_devices(rows, source=kwargs.pop('source', 'official_cli'),
                                  observed_at=kwargs.pop('observed_at', NOW), now=NOW, **kwargs)

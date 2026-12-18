@@ -23,6 +23,69 @@ function fixture({native=true,mode='ssh'}={}){
 }
 function status(code='subnet_mismatch'){return {code,hardware_connected:false,adapters:[{id:'synthetic-adapter',name:'USB Ethernet',up:true,addresses:['169.254.30.40/16']}],adapter:{id:'synthetic-adapter',name:'USB Ethernet',up:true,addresses:['169.254.30.40/16']},candidates:[{id:'synthetic-adapter',name:'USB Ethernet'}],can_configure:true,setup:{state:'idle'}};}
 const finished={devices:[],scanning:false,scan_allowed:true,scanned_at:100,error:null};
+const dock = (id,index) => ({id,index,setup_kind:'route',name:'USB Ethernet',up:true,addresses:['192.0.2.'+index+'/24']});
+async function showDocks(f,candidates) {
+ const pending=f.api.inspect();
+ await flush();
+ f.reads.at(-1).resolve({...status('multiple_adapters'),target:'192.168.1.111:7447',network_targets:['hand'],adapters:candidates,candidates});
+ await pending;
+ return {choice:f.card.children.find(item=>item.tagName==='select'),repair:f.card.children.at(-1).children[1]};
+}
+test('identical dock names are distinguishable by index and IP and no choice is made',async()=>{
+ const f=fixture(),{choice,repair}=await showDocks(f,[dock('A',3),dock('B',7)]);
+ assert.equal(choice.value,'');assert.equal(repair.disabled,true);
+ assert.match(choice.options[1].textContent,/3.*192\.0\.2\.3/);
+ assert.match(choice.options[2].textContent,/7.*192\.0\.2\.7/);
+ assert.equal(f.writes.length,0);
+});
+test('removal, index or setup change requires selecting the adapter again',async()=>{
+ for(const next of [[dock('B',7)],[dock('A',8),dock('B',7)],[{...dock('A',3),setup_kind:'address'}]]){
+  const f=fixture(),{choice,repair}=await showDocks(f,[dock('A',3),dock('B',7)]);
+  choice.value='A';choice.onchange();assert.equal(repair.disabled,false);
+  await showDocks(f,next);
+  assert.equal(choice.value,'');assert.equal(repair.disabled,true);
+  await repair.onclick();assert.equal(f.writes.length,0);
+ }
+});
+test('a reordered Windows selection passes the checked index, operation and endpoint only once',async()=>{
+ const f=fixture(),{choice,repair}=await showDocks(f,[dock('A',3),dock('B',7)]);
+ choice.value='A';choice.onchange();
+ await showDocks(f,[dock('B',7),dock('A',3)]);
+ assert.equal(choice.value,'A');
+ const writing=repair.onclick();await flush();
+ assert.deepEqual(f.writes,[['A','','hand',3,'route','192.168.1.111:7447']]);
+ await repair.onclick();
+ f.reads.at(-1).resolve({...status('subnet_ready'),can_configure:false});await flush();
+ f.reads.at(-1).resolve({...status('subnet_ready'),can_configure:false});await writing;
+ assert.equal(f.writes.length,1);
+});
+test('incomplete Windows setup details cannot fall through to a legacy request',async()=>{
+ for(const change of [{index:null},{index:0},{setup_kind:null},{setup_kind:'other'}]){
+  const f=fixture(),{repair}=await showDocks(f,[{...dock('A',3),...change}]);
+  assert.equal(repair.disabled,true);
+  await repair.onclick();assert.equal(f.writes.length,0);
+ }
+ const f=fixture(),pending=f.api.inspect();await flush();
+ f.reads[0].resolve(status());await pending;
+ assert.equal(f.card.children.at(-1).children[1].disabled,true);
+});
+test('a network revision invalidates the displayed configuration and a late diagnostic reply',async()=>{
+ const f=fixture();f.state.official_viz={network_revision:1};f.emit('console-state',structuredClone(f.state));
+ const {choice,repair}=await showDocks(f,[dock('A',3),dock('B',7)]);
+ choice.value='B';choice.onchange();
+ const old=f.api.inspect();await flush();
+ f.state.official_viz.network_revision=2;f.emit('console-state',structuredClone(f.state));
+ f.reads[1].resolve(status('subnet_ready'));await old;
+ assert.equal(repair.disabled,true);assert.equal(choice.value,'');
+ const current=f.api.inspect();await flush();
+ f.reads.at(-1).resolve(status('cable_unplugged'));await current;
+ assert.match(f.card.children[1].textContent,/未检测到连接/);assert.equal(f.writes.length,0);
+});
+test('network preparation exposes the actual cable diagnostic on a failed check',async()=>{
+ const f=fixture({mode:'wsl'}),pending=f.api.prepare('');
+ await flush();f.reads[0].resolve({...status('cable_unplugged'),can_configure:false});
+ await assert.rejects(pending,/未检测到连接/);assert.equal(f.writes.length,0);
+});
 test('existing diagnostics open in one sheet even for SSH; reading never configures and the same manual card remains available',async()=>{const f=fixture();await flush();const first=f.api.inspect();await flush();assert.equal(f.reads.length,1);assert.equal(f.sheets.length,1);assert.equal(f.sheets[0].body.children[0],f.card);f.reads[0].resolve(status());await first;assert.equal(f.card.hidden,false);const select=f.card.children.find(x=>x.tagName==='select'),repair=f.card.children.at(-1).children[1];assert.equal(select.hidden,false);assert.equal(repair.hidden,false);assert.equal(f.writes.length,0);f.sheets[0].close();assert.equal(f.card.parentElement,f.connection);});
 test('automatic completed empty discovery deduplicates; pending/nonempty/hidden discoveries perform no read',async()=>{const f=fixture();await flush();await f.api.observe({...finished,scanning:true});await f.api.observe({...finished,devices:[{sn:'SYNTHETIC'}]});f.document.body.dataset.page='glove';await f.api.observe(finished);assert.equal(f.reads.length,0);f.document.body.dataset.page='home';const a=f.api.observe(finished),b=f.api.observe({...finished});await flush();assert.equal(f.reads.length,1);f.reads[0].resolve(status());await Promise.all([a,b]);await f.api.observe({...finished});assert.equal(f.reads.length,1);assert.equal(f.writes.length,0);});
 test('offline then fresh service read is not overwritten or unlocked by the old native reply',async()=>{const f=fixture();await flush();const old=f.api.inspect();await flush();f.emit('console-offline');f.state.csrf='network-service-B';f.emit('console-state',structuredClone(f.state));const current=f.api.inspect();await flush();assert.equal(f.reads.length,2);f.reads[0].resolve(status('subnet_ready'));await old;assert.equal(f.card.children.at(-1).children[0].disabled,true);assert(!f.card.children[1].textContent.includes('已就绪'));f.reads[1].resolve(status('cable_unplugged'));await current;assert.match(f.card.children[1].textContent,/未检测到连接/);assert.equal(f.card.children.at(-1).children[0].disabled,false);});
@@ -48,7 +111,7 @@ test('pending system approval and denial stay actionable and localized; a read n
  assert.equal(diagnostics.children.find(item=>item.tagName==='ul').children.length,1);
  assert.equal(f.writes.length,0);
 });
-test('only an explicit enabled adapter configuration click invokes the existing native write and rereads its result',async()=>{const f=fixture(),read=f.api.inspect();await flush();f.reads[0].resolve(status());await read;const select=f.card.children.find(x=>x.tagName==='select'),repair=f.card.children.at(-1).children[1];select.value='synthetic-adapter';select.onchange();assert.equal(repair.disabled,false);const configured=repair.onclick();await flush();assert.equal(f.writes.length,1);assert.deepEqual(f.writes[0],['synthetic-adapter','']);assert.equal(f.reads.length,2);const duplicate=f.api.inspect();await flush();assert.equal(f.reads.length,2,'Reopening the same check cannot replace a configuration in progress');await repair.onclick();assert.equal(f.writes.length,1);f.reads[1].resolve({...status('subnet_ready'),can_configure:false});await flush();assert.equal(f.reads.length,3);f.reads[2].resolve({...status('subnet_ready'),can_configure:false});await configured;await duplicate;assert.match(f.card.children[1].textContent,/已就绪/);assert.equal(repair.hidden,true);assert.equal(f.writes.length,1);});
+test('only an explicit enabled adapter configuration click invokes the existing native write and rereads its result',async()=>{const f=fixture(),read=f.api.inspect();await flush();f.reads[0].resolve({...status(),platform:'macos'});await read;const select=f.card.children.find(x=>x.tagName==='select'),repair=f.card.children.at(-1).children[1];select.value='synthetic-adapter';select.onchange();assert.equal(repair.disabled,false);const configured=repair.onclick();await flush();assert.equal(f.writes.length,1);assert.deepEqual(f.writes[0],['synthetic-adapter','']);assert.equal(f.reads.length,2);const duplicate=f.api.inspect();await flush();assert.equal(f.reads.length,2,'Reopening the same check cannot replace a configuration in progress');await repair.onclick();assert.equal(f.writes.length,1);f.reads[1].resolve({...status('subnet_ready'),can_configure:false});await flush();assert.equal(f.reads.length,3);f.reads[2].resolve({...status('subnet_ready'),can_configure:false});await configured;await duplicate;assert.match(f.card.children[1].textContent,/已就绪/);assert.equal(repair.hidden,true);assert.equal(f.writes.length,1);});
 test('the first published replacement service retires a read even before an initial console event',async()=>{const f=fixture(),a=f.api.inspect();await flush();f.state.csrf='network-service-B';f.emit('console-state',structuredClone(f.state));assert.equal(f.card.children.at(-1).children[0].disabled,false);const b=f.api.inspect();await flush();f.reads[0].resolve(status('subnet_ready'));await a;assert.equal(f.card.children.at(-1).children[0].disabled,true);f.reads[1].resolve(status('cable_unplugged'));await b;assert.match(f.card.children[1].textContent,/未检测到连接/);});
 test('an address edit without a state publication rejects the old read but leaves explicit check retryable',async()=>{const f=fixture(),a=f.api.inspect();await flush();f.address.value='192.168.2.20:7447';f.reads[0].resolve(status('subnet_ready'));await a;assert.equal(f.card.children.at(-1).children[0].disabled,false);assert(!f.card.children[1].textContent.includes('已就绪'));const b=f.api.inspect();await flush();assert.equal(f.reads[1].address,'192.168.2.20:7447');f.reads[1].resolve(status('cable_unplugged'));await b;});
 test('a completed first discovery failure without a previous timestamp can check once, but an unstarted scan cannot',async()=>{const f=fixture();await f.api.observe({...finished,scanned_at:null});assert.equal(f.reads.length,0);const failed={...finished,scanned_at:null,error:'Synthetic discovery failed'},a=f.api.observe(failed);await flush();assert.equal(f.reads.length,1);f.reads[0].resolve(status('no_ethernet'));await a;await f.api.observe({...failed});assert.equal(f.reads.length,1);assert.equal(f.writes.length,0);});
@@ -65,7 +128,7 @@ test('Windows connection check can configure the other adapter for the selected 
  await flush();
  assert.deepEqual([f.reads[1].address,f.reads[1].target],['','glove_right']);
  f.reads[1].resolve({...status('route_required'),network_targets:targets,
-  target:'192.168.1.101:50001',candidates:[{id:'glove-ethernet',name:'Glove Ethernet'}]});
+  target:'192.168.1.101:50001',candidates:[{id:'glove-ethernet',name:'Glove Ethernet',index:8,setup_kind:'route'}]});
  await flush();
  const choice=f.card.children.find(x=>x.tagName==='select'&&x!==target);
  const repair=f.card.children.at(-1).children[1];
@@ -73,7 +136,7 @@ test('Windows connection check can configure the other adapter for the selected 
  assert.equal(f.writes.length,0);
  const configured=repair.onclick();
  await flush();
- assert.deepEqual(f.writes,[['glove-ethernet','','glove_right']]);
+ assert.deepEqual(f.writes,[['glove-ethernet','','glove_right',8,'route','192.168.1.101:50001']]);
  f.reads[2].resolve({...status('subnet_ready'),can_configure:false,network_targets:targets});
  await flush();
  f.reads[3].resolve({...status('subnet_ready'),can_configure:false,network_targets:targets});

@@ -160,7 +160,7 @@ class FirmwareService:
     def __init__(self, executor, cli_identity, idle_check, acquire, release,
                  device_provider, *, recovery_check=None, clock=time.time,
                  preview_ttl=120, freshness_ttl=30, cancel_query=None,
-                 claim_package=None, validate_package=None, file_readback=None):
+                 claim_package=None, validate_package=None, file_readback=None, refresh_device=None):
         if not all(callable(value) for value in (executor, cli_identity, idle_check, acquire, release, device_provider, clock)):
             raise TypeError('Firmware host callbacks are required')
         if not _finite(preview_ttl) or not 1 <= preview_ttl <= 600:
@@ -171,12 +171,15 @@ class FirmwareService:
             raise TypeError('Invalid firmware recovery callback')
         if cancel_query is not None and not callable(cancel_query):
             raise TypeError('Invalid read-only cancellation callback')
+        if refresh_device is not None and not callable(refresh_device):
+            raise TypeError('Invalid device refresh callback')
         if any(value is not None for value in (claim_package, validate_package, file_readback)) and not all(
                 callable(value) for value in (claim_package, validate_package, file_readback)):
             raise TypeError('All official package callbacks are required')
         self.executor, self.cli_identity = executor, cli_identity
         self.idle_check, self.acquire, self.release = idle_check, acquire, release
         self.device_provider, self.recovery_check = device_provider, recovery_check
+        self.refresh_device = refresh_device
         self.cancel_query = cancel_query
         self.claim_package, self.validate_package, self.file_readback = claim_package, validate_package, file_readback
         self.clock, self.preview_ttl, self.freshness_ttl = clock, float(preview_ttl), float(freshness_ttl)
@@ -201,16 +204,21 @@ class FirmwareService:
             raise ValueError('无法确认系统时间 / System time cannot be verified')
         return float(now)
 
-    def _device(self, sn):
+    def _device(self, sn, *, refresh=False, allow_expired=False):
         sn = _serial(sn)
-        row = self.device_provider(sn)
-        if not isinstance(row, dict) or (row.get('sn') or row.get('serial')) != sn:
+        row = self.refresh_device(sn) if refresh else self.device_provider(sn)
+        if (not isinstance(row, dict) or (row.get('sn') or row.get('serial')) != sn
+                or row.get('serial', sn) != sn):
             raise ValueError('所选设备已变化 / Selected device has changed')
         observed = row.get('observed_at', row.get('last_seen'))
         now = self._now()
-        if (row.get('stale') is not False or row.get('selectable') is not True or
-                row.get('conflict') is True or row.get('in_use') is True or
-                not _finite(observed) or not 0 <= now - observed <= self.freshness_ttl):
+        # Hosts without an inline scan can retain the bounded exact-SN check
+        # across advertisement expiry only. All native upgrades require a scan.
+        age_only = (allow_expired and _finite(observed) and now - observed > self.freshness_ttl
+                    and row.get('stale') is True)
+        if (row.get('conflict') or row.get('address_conflicts') or row.get('in_use') is True or
+                not age_only and (row.get('stale') is not False or row.get('selectable') is not True or
+                not _finite(observed) or not 0 <= now - observed <= self.freshness_ttl)):
             raise ValueError('请重新查找设备后再检查固件 / Refresh device discovery before checking firmware')
         if row.get('kind') not in ('hand', 'glove'):
             raise ValueError('无法确认设备类型 / Device type cannot be verified')
@@ -388,6 +396,9 @@ class FirmwareService:
             if check['returncode']:
                 raise ValueError((_official_check_error(check) or check['stderr'] or check['stdout'] or '暂时无法检查设备更新 / Device update check is unavailable')[:800])
             report = parse_official_check_report(check['stdout'],sn,expected_type) if expected_type else None
+            # A contradictory structured reply is never an opaque legacy prompt.
+            if report is None and (check['stdout'].lstrip().startswith(('{', '[')) or '┆' in check['stdout']):
+                raise ValueError('无法核对所选设备的固件报告，请重新检查 / Unverified firmware report for the selected device')
             now, token = self._now(), secrets.token_urlsafe(24)
             public = dict(token=token, sn=sn, device=copy.deepcopy(device),
                           mode='official_confirmation', target_version=None,
@@ -441,16 +452,15 @@ class FirmwareService:
             else:time.sleep(.01)
         return False
 
-    def _preview_device(self, preview):
-        # A successful exact-SN official check remains confirmation authority
-        # for this bounded preview lifetime, even when discovery advertisements
-        # expire after 30 s. This is not a target firmware/revision write plan:
-        # the unchanged CLI reconnects the exact SN and asks its own confirmation.
-        if preview.get('checked_device') is not None:
-            if not preview['created_at'] <= self._now() < preview['expires_at']:
-                raise ValueError('固件预览已过期，请重新检查 / Firmware preview expired; check again')
-            return copy.deepcopy(preview['device'])
-        return self._device(preview['device']['sn'])
+    def _preview_device(self, preview, *, refresh=False):
+        # The native host rescans once before the lease. Inside the lease only
+        # consult that same directory, never start a competing scan.
+        device = self._device(preview['device']['sn'], refresh=refresh and self.refresh_device is not None,
+            allow_expired=self.refresh_device is None and preview.get('checked_device') is not None)
+        if 'expires_at' in preview and (not preview['created_at'] <= self._now() < preview['expires_at']
+                or time.monotonic() >= preview['deadline']):
+            raise ValueError('固件预览已过期，请重新检查 / Firmware preview expired; check again')
+        return device
 
     def start_file_upgrade(self, sn, package_token, *, confirmed=False):
         """Open the official ZIP flow; its confirmation is never auto-answered."""
@@ -508,7 +518,10 @@ class FirmwareService:
             # One use even when idle check subsequently refuses the action.
             self._preview = None
         try:
-            device = self._preview_device(preview)
+            preview['expires_at'] = min(preview['expires_at'], now + 45)
+            preview['deadline'] = time.monotonic() + (preview['expires_at'] - now)
+            self.idle_check()
+            device = self._preview_device(preview, refresh=True)
             if device != preview['device'] or _identity(self.cli_identity()) != preview['cli']:
                 raise ValueError('设备或官方 CLI 已变化，请重新检查 / Device or official CLI changed; check again')
             self._reserve()
@@ -525,7 +538,7 @@ class FirmwareService:
         try:
             # The exact CLI and server inventory are rechecked immediately before
             # launch, after obtaining the shared reservation.
-            if self._preview_device(preview) != device or _identity(self.cli_identity()) != preview['cli']:
+            if _identity(self.cli_identity()) != preview['cli'] or self._preview_device(preview) != device:
                 self._finish('failed', '设备或官方 CLI 已变化 / Device or official CLI changed')
                 return
             archive = preview.get('archive')
@@ -533,9 +546,10 @@ class FirmwareService:
                 raise ValueError('Official package changed before launch')
             argv = ['upgrade', '--sn', device['sn']]
             if archive is not None:argv += ['--file', archive['path']]
+            limit = dict(deadline=preview['deadline']) if self.refresh_device is not None and archive is None else {}
             attempted = True
             value = self.executor(argv, mutating=True,
-                                  interactive=True, on_event=self._event)
+                                  interactive=True, on_event=self._event, **limit)
             code, out, err = self._response(value)
             with self.lock:
                 self.state['result'] = dict(returncode=code, stdout=out, stderr=err,

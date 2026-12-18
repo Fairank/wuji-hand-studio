@@ -18,16 +18,17 @@
  const empty=make('div','di-empty',root),emptyTitle=make('strong','',empty),emptyNote=make('p','',empty);
  const notice=make('p','di-notice',root);notice.id='di-notice';notice.setAttribute('role','status');notice.setAttribute('aria-live','polite');
  const selectedArea=make('section','di-selected',root),selectionCopy=make('div','di-selection-copy',selectedArea),selectionTitle=make('strong','',selectionCopy),selectionNote=make('span','',selectionCopy),actions=make('div','di-actions',selectedArea);
- const buttons={};for(const mode of ['official','preview','hand','calibration']){const button=make('button',mode==='official'?'primary':'',actions);button.type='button';button.dataset.use=mode;button.onclick=event=>{if(event?.detail>1)return;use(mode);};buttons[mode]=button;}
+ actions.id='di-maintenance-actions';
+ const buttons={};for(const mode of ['hand','official','preview','calibration']){const button=make('button',mode==='official'?'primary':'',actions);button.type='button';button.dataset.use=mode;button.onclick=event=>{if(event?.detail>1)return;use(mode);};buttons[mode]=button;}
  const handDisconnect=make('button','',actions);handDisconnect.id='di-hand-disconnect';handDisconnect.type='button';handDisconnect.hidden=true;handDisconnect.onclick=()=>disconnectHand();
- const more=make('details','di-more',actions),moreLabel=make('summary','',more),moreActions=make('div','di-more-actions',more);more.id='di-device-more';moreActions.id='di-maintenance-actions';moreActions.append(buttons.official);
  const useStatus=make('p','di-use-status',selectedArea);useStatus.setAttribute('role','status');useStatus.setAttribute('aria-live','polite');
  const advanced=make('details','di-advanced'),advancedSummary=make('summary','',advanced),advancedLabel=make('strong','',advancedSummary),advancedNote=make('span','',advancedSummary),advancedBody=make('div','di-advanced-body',advanced);
  advanced.id='di-workspace-settings';
  for(const element of [...host.children])if(element.matches('.cr-device-grid,.cr-next'))advancedBody.append(element);
  document.getElementById('settings-devices')?.append(advanced);const oldIntro=host.querySelector(':scope > .hub-intro');if(oldIntro)oldIntro.hidden=true;
  let inventory=null,previousDisplayRows=[],scanFocus='',online=false,loading=null,scanning=false,using=false,pendingMode='',filter='all',activeSerial='',useHandler=null,timer=0,lastRead=0,backoffUntil=0,lastErrorKey='',localError='',consumerError='',consoleState=null,destroyed=false,discoveryWanted=true,sessionBaseline=new Set(),sessionCount=0,pausedForSession=false,serviceRevision=0,ending=null;
- let networkReadRevision=0,manualScan=false,lastScanError='';
+ let networkReadRevision=0,manualScan=false,lastScanError='',selectionAvailable=false;
+ consoleState=window.WujiConnection?.state?.()||null;
  const selectedByKind=new Map(),cards=new Map(),discoveryHolds=new Set();
  const getTime=value=>{if(typeof value==='number'&&Number.isFinite(value))return value<1e12?value*1000:value;if(typeof value==='string'){const parsed=Date.parse(value);return Number.isFinite(parsed)?parsed:0;}return 0;};
  const sessionOwner=()=>{
@@ -79,13 +80,15 @@
  function select(serial){if(!serial){const changed=!!activeSerial;activeSerial='';selectedByKind.clear();consumerError='';render();if(changed)informSelection();return true;}const row=rows().find(d=>sn(d)===serial);if(!usable(row))return false;const changed=activeSerial!==serial;activeSerial=serial;selectedByKind.set(row.kind,serial);consumerError='';render();if(changed)informSelection();return true;}
  async function use(mode){
   const row=selected();if(using||!usable(row)||buttons[mode]?.disabled)return false;
+  const own=serviceRevision;
   consumerError='';using=true;pendingMode=mode==='hand'&&mainHand()?.serial===sn(row)?'hand-view':mode;render();
   try{
    if(typeof useHandler!=='function')throw Error(t('此工作区入口尚未就绪，请稍后重试。','This workspace entry is not ready. Retry shortly.'));
    window.dispatchEvent(new CustomEvent('device-inventory-use',{detail:{mode,device:clone(row)}}));
-   await useHandler(mode,clone(row));return true;
-  }catch(error){consumerError=error.message||t('操作未完成','The operation did not complete');return false;}
-  finally{using=false;pendingMode='';render();}
+   if(own!==serviceRevision)return false;
+   await useHandler(mode,clone(row));return own===serviceRevision;
+  }catch(error){if(own===serviceRevision)consumerError=error.message||t('操作未完成','The operation did not complete');return false;}
+  finally{if(own===serviceRevision){using=false;pendingMode='';render();}}
  }
  function retainedHand(){
   const state=consoleState||{},value=state.hand_feedback_session;
@@ -155,17 +158,38 @@
  }
  async function findMore(){
   if(destroyed||scanning||using)return;
+  const own=serviceRevision,network=networkReadRevision;
   // Existing sessions must not immediately pause the user's add-device intent.
   sessionBaseline=connectionSnapshot().owners;discoveryWanted=true;render();schedule(0);
-  await refresh();if(destroyed||!visible()||!discoveryWanted)return;
+  await refresh();if(destroyed||own!==serviceRevision||network!==networkReadRevision||!visible()||!discoveryWanted)return;
   await scan(true);
+ }
+ function emptyGuidance(){
+  if(sessionCount)return t('当前会话可在设备任务中查看。','View current sessions in Device tasks.');
+  if(!discoveryWanted)return t('选择“添加设备”继续查找。','Choose Add device to resume discovery.');
+  if(inventory?.network_notice)return '';
+  const link=window.WujiNetwork?.summary?.();
+  if(link?.setup==='pending')return t('正在配置网口，完成后将继续查找。','Adapter setup is in progress. Discovery will resume when it finishes.');
+  if(link?.setup==='failed')return t('网口配置未完成，请打开“检查连接”查看详情。','Open Check connection to review the adapter setup failure.');
+  switch(link?.code){
+   case 'no_ethernet':return t('未检测到有线网卡。请接好扩展坞，列表会自动刷新。','No Ethernet adapter detected. Plug in the dock. The list refreshes automatically.');
+   case 'cable_unplugged':return t('网口未接通。请检查设备供电和扩展坞上的网线。','No Ethernet link. Check device power and the cable at the dock.');
+   case 'usb_device':return t('一代灵巧手请接入 USB 数据线。','Connect Hand 1 with a USB data cable.');
+   case 'multiple_adapters':case 'route_required':return t('打开“检查连接”，按编号核对接入设备的网卡。','Open Check connection and identify the adapter by its number.');
+   case 'subnet_mismatch':case 'network_in_use':case 'route_conflict':return t('打开“检查连接”，核对设备所在网口和 IP 地址。','Open Check connection to review the device port and IP address.');
+   case 'subnet_ready':return t('网段已匹配。请确认设备已通电，再点“重新查找”。','The subnet matches. Check device power, then choose Find devices.');
+   default:return t('接通设备电源，检查网线或 USB 数据线。列表会自动刷新。','Power on the device and check Ethernet or USB. The list refreshes automatically.');
+  }
  }
  function render(){
   syncDiscoveryIntent();
   const all=rows().slice().sort((a,b)=>(a.kind||'').localeCompare(b.kind||'')||(a.side||'').localeCompare(b.side||'')||sn(a).localeCompare(sn(b)));
   const busy=scanning||inventory?.scanning===true,blockingDiscovery=busy&&inventory?.discovery_interruptible!==true,globalBusy=window.WujiConnectionSwitch?.busy()===true,hasSelection=!!selected(),row=selected(),canUse=usable(row)&&!using&&!blockingDiscovery&&!globalBusy,canConnect=canUse&&row?.view_only!==true&&row?.pending_review!==true&&fresh(row)&&row?.selectable===true;
   if(busy&&document.activeElement?.name==='inventory-device'&&!scanFocus)scanFocus=document.activeElement.value;
-  setText(title,root.closest('#page-home')?t('当前设备','Current devices'):t('发现你的设备','Your devices'));setText(description,t('自动查找手套与灵巧手，选中后再进入需要的功能。','Find gloves and hands automatically. Select one, then choose how to use it.'));
+  const multiple=filter!=='glove'&&all.filter(item=>item.kind==='hand'&&fresh(item)&&item.pending_review!==true).length>1;
+  setText(title,root.closest('#page-home')?t('当前设备','Current devices'):t('发现你的设备','Your devices'));
+  description.dataset.multiple=String(multiple);
+  setText(description,multiple?t('已发现多只灵巧手。请按机身序列号选择，连接后核对左右手。','Multiple hands found. Match the serial number on the hand and verify the side after connecting.'):t('选中设备后，选择要使用的功能。','Select a device, then choose how to use it.'));
   if(!online||!busy||discoveryHolds.size)manualScan=false;
   const waiting=!busy&&inventory?.scan_allowed!==true;
   const scanState=!online?'offline':discoveryHolds.size||!discoveryWanted?'paused':manualScan?'scanning':waiting?'waiting':'ready';
@@ -176,11 +200,12 @@
   else if(manualScan)statusCopy=t('正在查找…','Finding devices…');
   else if(waiting)statusCopy=t('等待查找','Waiting to discover');
   setText(discoveryState,statusCopy);discoveryState.dataset.state=scanState;
-  setText(scanText,!discoveryWanted?t('添加设备','Add device'):t('重新查找','Find devices'));
+  const retryRead=!online&&!!consoleState?.csrf&&!!localError;
+  setText(scanText,retryRead?t('重新读取','Reload list'):!discoveryWanted?t('添加设备','Add device'):t('重新查找','Find devices'));
   scanButton.dataset.state=scanState;scanButton.setAttribute('aria-busy',String(manualScan));
-  scanButton.setAttribute('aria-label',!discoveryWanted?t('添加设备，恢复自动查找','Add device and resume automatic discovery'):t('重新查找设备','Find devices again'));
-  scanButton.disabled=using||!online||discoveryHolds.size>0||(discoveryWanted&&waiting);
-  scanButton.title=!online?t('正在读取设备状态','Reading device status'):!discoveryWanted?t('恢复自动查找','Resume automatic discovery'):waiting?(noticeText(inventory?.blocked_reason)||t('当前会话暂不允许查找','Discovery is unavailable during this session')):'';
+  scanButton.setAttribute('aria-label',retryRead?t('重新读取设备列表','Reload device list'):!discoveryWanted?t('添加设备，恢复自动查找','Add device and resume automatic discovery'):t('重新查找设备','Find devices again'));
+  scanButton.disabled=using||discoveryHolds.size>0||(!retryRead&&(!online||busy||discoveryWanted&&waiting));
+  scanButton.title=retryRead?scanText.textContent:!online?t('正在读取设备状态','Reading device status'):!discoveryWanted?t('恢复自动查找','Resume automatic discovery'):waiting?(noticeText(inventory?.blocked_reason)||t('当前会话暂不允许查找','Discovery is unavailable during this session')):'';
   const completed=getTime(Object.hasOwn(inventory||{},'scan_completed_at')?inventory.scan_completed_at:inventory?.scanned_at);
   discoveryState.title=completed?t('上次查找结束于 ','Last checked at ')+new Date(completed).toLocaleTimeString(window.WujiLocale?.lang==='en'?'en-US':'zh-CN'):'';
   for(const entry of statRows){setText(entry.value,String(all.filter(d=>d.kind===entry.kind&&d.side===entry.side).length));setText(entry.label,t((entry.side==='left'?'左':'右')+(entry.kind==='hand'?'灵巧手':'手套'),(entry.side==='left'?'Left ':'Right ')+(entry.kind==='hand'?'hand':'glove')));}
@@ -189,7 +214,7 @@
   const conflictingIp=all.some(item=>fresh(item)&&addressConflict(item));
   const ipNotice=conflictingIp?t('有设备使用相同 IP 地址。请为它们设置不同地址后重新查找。','Some devices share an IP address. Give them distinct addresses, then find devices again.'):'';
   setText(notice,noticeText(error||ipNotice||blocked||inventory?.network_notice));notice.hidden=!notice.textContent;notice.dataset.error=String(!!error||conflictingIp);notice.dataset.tone=error||conflictingIp?'warning':'info';
-  setText(networkCheck,t('检查连接','Check connection'));networkCheck.hidden=!online||!window.WujiNetwork?.available();networkCheck.setAttribute('aria-disabled',String(busy));
+  setText(networkCheck,t('检查连接','Check connection'));networkCheck.hidden=!online||!window.WujiNetwork?.available();networkCheck.disabled=busy;networkCheck.setAttribute('aria-disabled',String(busy));
   const shown=all.filter(d=>filter==='all'||d.kind===filter);list.setAttribute('aria-label',t('已发现设备，按编号选择','Discovered devices; select by serial number'));
   const existing=new Set();for(let index=0;index<shown.length;index++){
    const item=shown[index],serial=sn(item);existing.add(serial);const itemCard=cards.get(serial)||createCard(serial),{card,radio,icon,name,meta,identity,status,calibrationLink}=itemCard;
@@ -203,15 +228,16 @@
   }
   for(const [serial,value] of cards)if(!existing.has(serial)){value.card.remove();cards.delete(serial);}
   empty.hidden=shown.length>0;list.hidden=!shown.length;
-  setText(emptyTitle,!online?t('设备状态待确认','Device status unavailable'):sessionCount?t('暂无新设备','No new devices'):blocked?t('查找暂不可用','Discovery unavailable'):filter==='glove'?t('尚未发现手套','No gloves found'):filter==='hand'?t('尚未发现灵巧手','No hands found'):t('尚未发现设备','No devices found'));
-  setText(emptyNote,!online||blocked||error?'':sessionCount?t('当前会话可在设备任务中查看。','View current sessions in Device tasks.'):t('接好设备后，列表会自动刷新。','The list refreshes automatically when devices are available.'));emptyNote.hidden=!emptyNote.textContent;
+  const initial=online&&!completed&&!error&&!blocked&&discoveryWanted&&!sessionCount;
+  setText(emptyTitle,!online?t('设备状态待确认','Device status unavailable'):sessionCount?t('暂无新设备','No new devices'):blocked?t('查找暂不可用','Discovery unavailable'):error?t('查找未完成','Discovery incomplete'):initial?t('正在查找设备…','Finding devices…'):filter==='glove'?t('尚未发现手套','No gloves found'):filter==='hand'?t('尚未发现灵巧手','No hands found'):t('尚未发现设备','No devices found'));
+  setText(emptyNote,!online||blocked||error||shown.length?'':emptyGuidance());emptyNote.hidden=!emptyNote.textContent;
   const selectedOwner=ownerLabel(row);setText(selectionTitle,hasSelection?brief(row):t('选择一个设备','Select a device'));setText(selectionNote,hasSelection?sn(row)+(selectedOwner?' · '+selectedOwner+(fresh(row)?'':t(' · 发现记录已过期，当前会话仍保留',' · Discovery record expired; current session retained')):fresh(row)?'':t(' · 已过期，请重新查找',' · Stale; find devices again'))+(row.generation==='hand1'?t(' · 官方画面支持 Hand 2 与 Glove；Hand 1 请使用灵巧手反馈。',' · Official view supports Hand 2 and Glove. Use hand feedback for Hand 1.'):''):t('设备身份、连接和动作是不同状态。发现设备后由你选择下一步。','Discovery, connection and motion are separate states. Choose the next step after finding a device.'));
   const connectedOwner=sessionOwner(),gloveView=row?.kind==='glove'&&connectedOwner?.kind==='glove'&&['official','teleoperation'].includes(connectedOwner?.mode)&&connectedOwner.serial===sn(row),handView=row?.kind==='hand'&&connectedOwner?.mode==='hand'&&connectedOwner.serial===sn(row);
-  setText(moreLabel,t('更多','More'));setText(buttons.official,row?.kind==='glove'?(gloveView?t('查看','View'):t('连接手套','Connect glove')):t('原版画面','Official view'));setText(buttons.preview,t('遥操作','Teleoperation'));setText(buttons.hand,handView?t('查看','View'):t('连接灵巧手','Connect hand'));setText(buttons.calibration,t('标定','Calibrate'));
-  if(row?.kind==='glove'){if(buttons.official.parentElement!==actions)actions.prepend(buttons.official);}else if(buttons.official.parentElement!==moreActions)moreActions.prepend(buttons.official);
-  buttons.hand.classList.toggle('primary',row?.kind==='hand');more.hidden=!hasSelection;
+  setText(buttons.official,row?.kind==='glove'?(gloveView?t('查看','View'):t('连接手套','Connect glove')):t('原版画面','Official view'));setText(buttons.preview,t('遥操作','Teleoperation'));setText(buttons.hand,handView?t('查看','View'):t('连接灵巧手','Connect hand'));setText(buttons.calibration,t('标定','Calibrate'));
+  buttons.hand.classList.toggle('primary',row?.kind==='hand');
   buttons.official.classList.toggle('primary',row?.kind==='glove');
-  buttons.official.hidden=hasSelection&&row.kind==='unknown';buttons.official.disabled=gloveView?!canUse:!canConnect||row?.official_available!==true||row?.generation==='hand1';buttons.official.title=row?.generation==='hand1'?t('官方画面支持 Hand 2 与 Glove','Official view supports Hand 2 and Glove'):'';
+  buttons.official.hidden=!hasSelection||row.kind==='unknown'||row.generation==='hand1';
+  buttons.official.disabled=gloveView?!canUse:!canConnect||row?.official_available!==true||row?.generation==='hand1';
   buttons.preview.hidden=!hasSelection||row.kind!=='glove';buttons.preview.disabled=!canConnect;
   buttons.hand.hidden=!hasSelection||row.kind!=='hand';buttons.hand.disabled=handView?!canUse:!canConnect;
   const currentHand=mainHand();setText(handDisconnect,currentHand?.recovery?t('结束反馈任务','Close feedback task'):t('断开','Disconnect'));handDisconnect.hidden=!currentHand||!hasSelection||row.kind!=='hand'||sn(row)!==currentHand.serial;handDisconnect.disabled=using||globalBusy||busy||!handDisconnectable();
@@ -221,26 +247,33 @@
   setText(useStatus,noticeText(consumerError)||(using&&preparing[pendingMode]?t(...preparing[pendingMode]):''));useStatus.hidden=!useStatus.textContent;useStatus.dataset.error=String(!!consumerError);
   setText(advancedLabel,t('高级连接设置','Advanced connection settings'));setText(advancedNote,t('手动地址与兼容选项','Manual addresses and compatibility options'));advanced.hidden=!advancedBody.children.length;
   if(!busy&&scanFocus){const previous=cards.get(scanFocus)?.radio;if(previous&&!previous.disabled&&document.activeElement===document.body)previous.focus({preventScroll:true});scanFocus='';}
+  // A fast scan can publish its final inventory before the local POST settles.
+  // Eligibility may then change without a new selection or another GET.
+  const available=!!usable(row);
+  if(available!==selectionAvailable){
+   selectionAvailable=available;
+   window.dispatchEvent(new CustomEvent('device-inventory-availability',{detail:{available}}));
+  }
  }
  function schedule(delay=1000){clearTimeout(timer);if(!destroyed)timer=setTimeout(tick,delay);}
  async function refresh(){
   if(destroyed||loading)return loading;
   const own=serviceRevision,network=networkReadRevision;
   const current=()=>!destroyed&&own===serviceRevision&&network===networkReadRevision;
-  loading=(async()=>{
+  const request=(async()=>{
    try{const response=await fetch('/api/device-inventory',{cache:'no-store',signal:AbortSignal.timeout(6000)});if(!response.ok)throw Error(t('无法读取设备列表','Device list unavailable'));const value=await response.json();if(!current())return;if(!value||!Array.isArray(value.devices)||typeof value.scan_allowed!=='boolean')throw Error(t('设备列表不完整','Incomplete device list'));rememberDiscovery(value);inventory=value;online=true;localError='';lastRead=Date.now();
     if(value.scanning!==true)lastScanError=value.error||'';
     const errorKey=JSON.stringify([value.error,value.scanned_at]);if(value.error&&errorKey!==lastErrorKey){backoffUntil=Date.now()+5000;lastErrorKey=errorKey;}
     window.dispatchEvent(new CustomEvent('device-inventory-update',{detail:JSON.parse(JSON.stringify(value))}));
    }catch(error){if(current()){online=false;previousDisplayRows=[];localError=error.message;backoffUntil=Math.max(backoffUntil,Date.now()+5000);lastRead=Date.now();}}
    finally{
-    loading=null;render();
+    if(own===serviceRevision)loading=null;render();
     if(!destroyed&&visible()){
      if(own===serviceRevision&&network!==networkReadRevision)void refresh();
-     else window.WujiNetwork?.observe(inventory).catch(()=>{});
+     else if(current()&&online)window.WujiNetwork?.observe(inventory).then(value=>{if(value&&current())render();}).catch(()=>{});
     }
    }
-  })();return loading;
+  })();loading=request;return request;
  }
  async function scan(manual=false){
   const own=serviceRevision,network=networkReadRevision;
@@ -258,7 +291,7 @@
   scanning=true;manualScan=manual;render();
   try{const response=await fetch('/api/action',{method:'POST',headers:{'Content-Type':'application/json','X-Console-Token':token},body:JSON.stringify({name:'device_inventory_scan',...manual?{retry_network:true}:{}}),signal:AbortSignal.timeout(15000)}),value=await response.json();if(!current())return false;if(!response.ok||value.ok===false)throw Error(value.error||t('设备查找未完成','Discovery did not complete'));backoffUntil=0;await refresh();return true;}
   catch(error){if(current()){localError=error.message;backoffUntil=Date.now()+5000;}return false;}
-  finally{if(!current())manualScan=false;scanning=false;render();schedule();}
+  finally{if(own===serviceRevision&&!destroyed){if(!current())manualScan=false;scanning=false;render();schedule();}}
  }
  async function tick(){
   if(destroyed)return;
@@ -271,25 +304,37 @@
   }
   schedule();
  }
- scanButton.onclick=()=>discoveryWanted?scan(true):findMore();
+ scanButton.onclick=()=>scanButton.disabled?false:!online?refresh():discoveryWanted?scan(true):findMore();
  function visibilityChanged(){if(visible()){schedule(0);window.WujiNetwork?.observe(inventory).catch(()=>{});}}
  const observer=new MutationObserver(visibilityChanged);for(let element=host;element;element=element.parentElement)observer.observe(element,{attributes:true,attributeFilter:['hidden','class','style','data-page','data-hub-tab']});
  window.addEventListener('workspace-page',visibilityChanged);window.addEventListener('hashchange',visibilityChanged);document.addEventListener('visibilitychange',visibilityChanged);window.addEventListener('wuji-language',render);
  window.addEventListener('pywebviewready',()=>{render();visibilityChanged();});
+ function retireInventory(){
+  serviceRevision++;previousDisplayRows=[];inventory=null;online=false;lastScanError='';
+  loading=ending=null;using=scanning=manualScan=false;backoffUntil=lastRead=0;
+  pendingMode=scanFocus=lastErrorKey=localError=consumerError='';
+  discoveryWanted=true;pausedForSession=false;sessionBaseline.clear();
+  select('');
+ }
  window.addEventListener('console-state',event=>{
   const previous=consoleState,next=event.detail;
-  if(previous?.csrf&&next?.csrf&&previous.csrf!==next.csrf){serviceRevision++;previousDisplayRows=[];inventory=null;online=false;lastScanError='';}
+  if(previous?.csrf&&next?.csrf&&previous.csrf!==next.csrf){
+   retireInventory();
+  }
   else if(previous?.csrf&&previous.csrf===next?.csrf){
    const before=previous.official_viz?.network_revision,after=next.official_viz?.network_revision;
    if(Number.isInteger(before)&&Number.isInteger(after)&&before!==after){
-    networkReadRevision++;previousDisplayRows=[];lastScanError='';lastRead=0;schedule(0);
+    networkReadRevision++;previousDisplayRows=[];lastScanError='';lastRead=backoffUntil=0;
+    // Retain verified session ownership, but never offer an old port's advertisement.
+    if(inventory)inventory={...inventory,devices:inventory.devices.map(row=>({...row,stale:true,selectable:false})),network_notice:null};
+    schedule(0);
    }
   }
   consoleState=next;
   const current=mainHand();if(ending&&(!current||current.token!==ending.token||current.serial!==ending.serial||current.session!==ending.session||current.expected_owner!==ending.expected_owner)){ending=null;using=false;pendingMode='';}
   render();
  });window.addEventListener('device-use-update',render);
- window.addEventListener('console-offline',()=>{serviceRevision++;if(ending){ending=null;using=false;pendingMode='';}consoleState=null;online=false;previousDisplayRows=[];lastScanError='';localError=t('工作台服务已离线，连接状态未核对。','Workbench service offline. Connection state is unverified.');render();});
+ window.addEventListener('console-offline',()=>{consoleState=null;retireInventory();localError=t('工作台服务已离线，连接状态未核对。','Workbench service offline. Connection state is unverified.');render();});
  window.WujiDeviceInventory={
   selection(kind){const serial=kind?selectedByKind.get(kind):activeSerial;const row=rows().find(item=>sn(item)===serial);return usable(row)?clone(row):null;},
   mount(target){if(target){if(root.parentElement!==target)target.append(root);}else if(root.previousSibling!==anchor)anchor.after(root);render();visibilityChanged();},

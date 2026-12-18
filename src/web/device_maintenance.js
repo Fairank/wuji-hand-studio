@@ -13,11 +13,12 @@
  const object=value=>value&&typeof value==='object'&&!Array.isArray(value);
  const serialOK=value=>typeof value==='string'&&/^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$/.test(value);
  const clock=value=>{if(typeof value==='number'&&Number.isFinite(value))return value<1e12?value*1000:value;return typeof value==='string'?Date.parse(value):NaN;};
- const sheet=Sheet.create({id:'device-maintenance',title:t('设备更新','Device update'),triggerLabel:t('设备更新','Device update')});
+ const firmwareLabel=()=>t('固件更新','Firmware update');
+ const sheet=Sheet.create({id:'device-maintenance',title:firmwareLabel(),triggerLabel:firmwareLabel()});
  sheet.element.classList.add('dm-sheet');const trigger=sheet.trigger;trigger.id='dm-open';actions.append(trigger);
  const resume=el('button','dm-resume',document.querySelector('#device-inventory .di-scan-controls'));resume.type='button';resume.id='dm-resume';resume.hidden=true;
  // Keep the shared sheet's native focus/close handling; this listener only loads metadata.
- trigger.addEventListener('click',event=>{if(!openSelection(false)){event.stopImmediatePropagation();return;}document.getElementById('di-device-more')?.removeAttribute('open');},true);
+ trigger.addEventListener('click',event=>{if(!openSelection(false))event.stopImmediatePropagation();},true);
  const body=sheet.body,identity=el('header','dm-identity',body),name=el('h3','',identity),serial=el('p','dm-serial',identity);
  const versions=el('div','dm-versions',body),from=el('div','',versions),fromLabel=el('span','',from),fromValue=el('strong','',from),arrow=el('span','dm-arrow',versions),to=el('div','',versions),toLabel=el('span','',to),toValue=el('strong','',to);arrow.setAttribute('aria-hidden','true');text(arrow,'→');
  const versionNote=el('p','dm-version-note',body);versionNote.id='dm-version-note';
@@ -107,6 +108,7 @@
   if(typeof official==='string'&&official&&message===official)return t('固件安装未完成。请先核对设备版本。','Firmware installation did not finish. Check the device version first.');
   if(/firmware completion is unconfirmed|固件升级结束状态未确认/i.test(message))return t('本次升级的结束状态尚未确认。请先核对设备，勿重复启动升级。','This update’s completion is unconfirmed. Check the device before starting another update.');
   if(/official flow ended|device version was read|未能读回设备版本|未匹配本次更新目标/i.test(message))return t('官方流程已结束，设备版本回读尚未确认。请重新核对设备。','The official flow ended; device-version readback is unverified. Check the device again.');
+  if(/address conflict|selected device is unavailable|device or official cli changed|unverified firmware report|refresh device discovery/i.test(message))return t('未能核对所选设备。请重新查找，确认序列号和设备地址后再检查更新。','Could not verify the selected device. Scan again and confirm its serial number and address before checking for updates.');
   if(/idle|session|会话|disconnect|断开|workspace|工作区/i.test(message))return t('请先结束设备会话，再检查更新。','End device sessions before checking updates.');
   if(/expired|过期|token|preview/i.test(message))return t('更新方案已过期，请重新检查。','The update plan expired. Check again.');
   if(/unsupported|不支持|not supported|match|匹配|incompat/i.test(message))return t('暂不支持此设备的更新，请查看详细记录。','An update is unavailable for this device. See details.');
@@ -156,11 +158,11 @@
  }
  function render(){
   syncDiscovery();
-  sheet.setLabels({title:t('设备更新','Device update'),triggerLabel:t('设备更新','Device update'),closeLabel:t('关闭','Close')});
+  sheet.setLabels({title:firmwareLabel(),triggerLabel:firmwareLabel(),closeLabel:t('关闭','Close')});
   const row=inventory.selection(),retained=retainedRecord(),resumeSelected=retained&&sn(row)===sn(state.device);
   trigger.disabled=state?.supported===false&&!retained||!available(row)&&!resumeSelected;trigger.title=trigger.disabled?t('先选择刚发现的设备','Select a freshly discovered device'):'';
   const resumable=resumeDevice();
-  resume.hidden=!resumable||!trigger.disabled&&sn(row)===sn(resumable);text(resume,t('返回设备更新','Return to device update'));
+  resume.hidden=!resumable||!trigger.disabled&&sn(row)===sn(resumable);text(resume,t('返回固件更新','Return to firmware update'));
   const failure=failedCatalog(),release=catalog(),current=state?.current_version||failure?.current||(state?.result?.verdict==='recovery_verified'&&state.result.sn===sn(selected)?state.result.firmware_version:null);
   const target=state?.operation==='upgrade'?(state.target_version||(state.result?.sn===sn(selected)?state.result.expected_version:null)):null,latest=release?.latest||null,shownTarget=!latest&&!!target;
   text(name,label(selected));text(serial,sn(selected));text(fromLabel,t('当前版本','Current version'));text(toLabel,shownTarget?t('本次更新目标','Target for this update'):t('可用版本','Available version'));
@@ -221,7 +223,8 @@
   pending=command.name;const version=++epoch;loading=null;actionError='';transportError='';syncDiscovery();render();
   try{
    const session=await fetch('/api/state',{cache:'no-store',signal:AbortSignal.timeout(6000)});if(!session.ok)throw Error('Session unavailable');const token=(await session.json()).csrf;if(version!==epoch)return;if(typeof token!=='string'||!token)throw Error('Session unavailable');
-   const response=await fetch('/api/action',{method:'POST',headers:{'Content-Type':'application/json','X-Console-Token':token},body:JSON.stringify(command),signal:AbortSignal.timeout(command.name==='firmware_check'?60000:15000)}),result=await response.json();
+   const timeout=command.name==='firmware_upgrade'?120000:command.name==='firmware_check'?60000:15000;
+   const response=await fetch('/api/action',{method:'POST',headers:{'Content-Type':'application/json','X-Console-Token':token},body:JSON.stringify(command),signal:AbortSignal.timeout(timeout)}),result=await response.json();
    if(version!==epoch)return;if(!response.ok||result.ok===false)throw Error(result.error||'Device update did not complete');
    const value=result.device_maintenance||result.maintenance;if(value)accept(value);else fresh=false;
   }catch(failure){if(version===epoch){fresh=false;actionError=failure.message||'Device update did not complete';if(command.name==='firmware_upgrade')uncertain=true;}}
@@ -262,7 +265,8 @@
  const discoveryObserver=new MutationObserver(syncDiscovery);discoveryObserver.observe(sheet.element,{attributes:true,attributeFilter:['open']});
  sheet.element.addEventListener('close',()=>{syncDiscovery();schedule();});
  window.addEventListener('device-inventory-selection',render);window.addEventListener('device-inventory-update',render);window.addEventListener('wuji-language',render);
- window.addEventListener('device-inventory-use',()=>{openRequest++;sheet.close();document.getElementById('di-device-more')?.removeAttribute('open');});
+ window.addEventListener('device-inventory-availability',render);
+ window.addEventListener('device-inventory-use',()=>{openRequest++;sheet.close();});
  window.addEventListener('console-offline',()=>{epoch++;loading=null;fresh=false;transportError=t('工作台服务已离线。','Workbench service is offline.');render();schedule();});
  async function openBySerial(number){
   const request=++openRequest;await load();if(request!==openRequest)return;

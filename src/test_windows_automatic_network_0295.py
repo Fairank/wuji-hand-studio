@@ -35,6 +35,9 @@ if($restore){
 $netRoute=${function:Get-NetRoute}
 function Get-NetRoute {
     param($AddressFamily,$InterfaceIndex,$DestinationPrefix,$PolicyStore,$ErrorAction)
+    if($case -eq 'late_ipv6_gateway' -and $AddressFamily -eq 'IPv6' -and $InterfaceIndex -eq 31){
+        New-MockRoute '::/0' 31
+    }
     if(!$DestinationPrefix -and !$InterfaceIndex -and $case -eq 'old_gateway'){
         New-MockRoute '0.0.0.0/0' 17
     }
@@ -172,6 +175,13 @@ class AutomaticNetworkTests(unittest.TestCase):
         outcome = self.helper('overlapping_ethernet_reply',old='PersistentStore')
         self.assertFalse(outcome['result']['ok'])
         self.assertEqual(outcome['calls'],[])
+
+    def test_untracked_prepared_address_requires_one_fresh_adapter(self):
+        for case in ('overlapping_ethernet_reply','late_ipv6_gateway'):
+            with self.subTest(case=case):
+                outcome=self.helper(case)
+                self.assertFalse(outcome['result']['ok'])
+                self.assertEqual(outcome['calls'],[])
 
     def test_new_route_with_prepared_or_cold_adapter_needs_no_old_route(self):
         for cold in (False,True):

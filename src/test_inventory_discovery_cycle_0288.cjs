@@ -60,7 +60,7 @@ test('only a current fresh API row in an explicitly interruptible read can be se
 });
 
 test('an explicit use during an interruptible read dispatches once and selection alone never connects',async()=>{
- const row=advertisement(),calls=[],events=[],c={using:false,consumerError:'',pendingMode:'',buttons:{preview:{disabled:false}},
+ const row=advertisement(),calls=[],events=[],c={serviceRevision:0,using:false,consumerError:'',pendingMode:'',buttons:{preview:{disabled:false}},
   selected:()=>row,usable:null,clone,t:(zh,en)=>zh,render(){},window:{dispatchEvent:event=>events.push(event)},CustomEvent:class{constructor(name,options){this.type=name;this.detail=options.detail;}}};
  const f=projection();f.read({devices:[row],ttl_s:30,scanning:true,discovery_interruptible:true});c.usable=value=>f.c.usable(value);
  let finish;c.useHandler=(mode,selected)=>{calls.push({mode,sn:selected.sn});return new Promise(resolve=>finish=resolve);};
@@ -90,10 +90,10 @@ function networkEvents(extra={}){
  const c={window:{addEventListener:(name,fn)=>listeners[name]=fn,dispatchEvent:event=>events.push(event.detail)},
   consoleState:state('same',4),AbortSignal,CustomEvent:class{constructor(_,options){this.detail=options.detail;}},
   inventory:{devices:[advertisement()]},previousDisplayRows:[advertisement()],online:true,lastRead:10000,
-  serviceRevision:0,networkReadRevision:0,ending:null,loading:null,destroyed:false,discoveryWanted:false,
+  serviceRevision:0,networkReadRevision:0,ending:null,loading:null,destroyed:false,discoveryWanted:false,sessionBaseline:new Set(),select(){},
   mainHand:()=>null,render(){},visible:()=>true,schedule:delay=>scheduled.push(delay),...extra};
  const begin=source.indexOf(" window.addEventListener('console-state',"),end=source.indexOf("window.addEventListener('device-use-update',",begin);
- vm.runInNewContext(fn('refresh')+'\n'+source.slice(begin,end)+'\nthis.refresh=refresh;',c);
+ vm.runInNewContext(fn('refresh')+'\n'+fn('retireInventory')+'\n'+source.slice(begin,end)+'\nthis.refresh=refresh;',c);
  return {c,scheduled,events,state,update:detail=>listeners['console-state']({detail})};
 }
 

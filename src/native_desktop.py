@@ -169,8 +169,9 @@ class NativeDesktop:
             result=snapshot(address,selected['side'],target=target)
         return {**result,'network_targets':['hand',*GLOVE_ENDPOINTS]}
 
-    def configure_device_network(self,adapter_id,address='',target='hand'):
-        from device_network import configure
+    def configure_device_network(self,adapter_id,address='',target='hand',expected_index=None,
+                                 expected_setup_kind=None,expected_target=None):
+        from device_network import configure,target_address
         from device_termination import unconfirmed
         from connection_switch import unsettled
         state=self.server.controller.snapshot()
@@ -180,10 +181,15 @@ class NativeDesktop:
                 or any(state.get('official_studio',{}).get(k) for k in ('active','busy','reserved'))
                 or state.get('calibration',{}).get('running') or state.get('calibration',{}).get('cleanup_required')):
             raise ValueError('Disconnect the device before network setup / 先断开设备再配置网络')
-        if target=='hand':
-            if state['device_profile']['generation']!='hand2':raise ValueError('Hand 1 uses USB')
-            return configure(adapter_id,address,state['device_profile']['side'])
-        return configure(adapter_id,address,state['device_profile']['side'],target=target)
+        if target=='hand' and state['device_profile']['generation']!='hand2':raise ValueError('Hand 1 uses USB')
+        side=state['device_profile']['side']
+        options={} if target=='hand' else dict(target=target)
+        if any(value is not None for value in (expected_index,expected_setup_kind,expected_target)):
+            if (expected_index is None or expected_setup_kind is None
+                    or expected_target!=target_address(address,side,target=target)):
+                raise ValueError('设备网络目标已变化，请重新检查 / Network target changed. Check the adapter again.')
+            options.update(expected_index=expected_index,expected_setup_kind=expected_setup_kind)
+        return configure(adapter_id,address,side,**options)
 
     def set_window_material(self,enabled):
         if type(enabled) is not bool:raise ValueError('Expected boolean material preference')
@@ -493,8 +499,14 @@ class DesktopAPI:
     def set_language(self,lang):return self._host.set_language(lang)
     def set_window_material(self,enabled):return self._host.set_window_material(enabled)
     def install_runtime_components(self):return self._host.install_runtime_components()
-    def network_status(self,address='',target='hand'):return self._host.network_status(address,target)
-    def configure_device_network(self,adapter_id,address='',target='hand'):return self._host.configure_device_network(adapter_id,address,target)
+    def network_status(self,address='',target='hand'):
+        if target=='hand':return self._host.network_status(address)
+        return self._host.network_status(address,target)
+    def configure_device_network(self,adapter_id,address='',target='hand',expected_index=None,
+                                 expected_setup_kind=None,expected_target=None):
+        if target=='hand' and expected_index is None and expected_setup_kind is None and expected_target is None:
+            return self._host.configure_device_network(adapter_id,address)
+        return self._host.configure_device_network(adapter_id,address,target,expected_index,expected_setup_kind,expected_target)
     def import_model_dialog(self):return self._host.import_model_dialog()
     def request_close(self):return self._host.request_close()
     def stop_and_close(self):return self._host.stop_and_close()
