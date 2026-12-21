@@ -10,6 +10,45 @@ from motion_parameters import CURRENT_LIMIT_A
 
 SOURCE='https://github.com/wuji-technology/wuji-sdk/blob/b0e48652dd94f4bc33df61cdc23a6d5dc598f93d/examples/python/wuji_hand/2.grasp_loop.py'
 PUB_HZ=200;CUTOFF_HZ=5.
+FOLLOW_FEEDBACK_S=.100
+FOLLOW_LEASE_S=.800
+
+
+class _FollowFeedback:
+    """Only a drained, advancing Hand 1 sample may renew a follow.
+
+    Device stamps, when present, establish order, not host time. A headerless
+    hand may legitimately report the same positions while stationary.
+    """
+    def __init__(self):
+        self.last_frame=None
+        self.sequence=self.stamp=None
+        self.discard_tail=False
+        self.polled=None
+
+    def advances(self,frame):
+        header=getattr(frame,'header',None)
+        seq=getattr(header,'seq',None)
+        stamp=getattr(header,'timestamp_us',None)
+        for value,previous in ((seq,self.sequence),(stamp,self.stamp)):
+            if value is None and previous is None:continue
+            if type(value) is not int or (previous is not None and value<=previous):return False
+        if seq is None and stamp is None and frame is self.last_frame:return False
+        self.sequence,self.stamp,self.last_frame=seq,stamp,frame
+        return True
+
+    def receive(self,sub):
+        from feedback_stream import drain_available
+        frames,empty=drain_available(sub,clock=time.monotonic,limit=256)
+        now=time.monotonic()
+        # A bounded read that hits either limit must reach an empty queue,
+        # then observe a new sample. Never date the remainder as live data.
+        discard=(not empty or self.discard_tail
+                 or self.polled is not None and now>self.polled+FOLLOW_FEEDBACK_S)
+        self.polled=now
+        self.discard_tail=not empty
+        accepted=[(frame,received) for frame,received in frames if self.advances(frame)]
+        return None if discard else accepted
 
 def serialize_first(frame,now,seq):
     values=list(frame.position)
@@ -47,6 +86,8 @@ def worker_first(address,requests,events,prepared_hand=None,source=None):
     active=False;paused=False;owned=False;disable_confirmed=False;lease='';last_beat=0.;elapsed=0.;tick=0.;next_send=0.;sent=0;run_started=0.
     enable_attempted=False;device_id=None
     handled_lease=None
+    feedback=_FollowFeedback() if source is not None else None
+    seen_starts=set()
     action='';reason='一代手仅开放官方张开/握拳适配，其他动作可预览';plan=None;duration=0.;applied=None;raw_target=None
     from device_profiles import native_ranges
     from motion_parameters import COMMAND_SPEED_RAD_S, PATH_SPEED_RAD_S
@@ -57,6 +98,36 @@ def worker_first(address,requests,events,prepared_hand=None,source=None):
         if any(not lo<=x<=hi for x,(lo,hi) in zip(q,ranges)):
             raise ValueError('映射目标超出一代手官方模型行程 / Retarget output outside Hand 1 model limits')
         return q
+    def follow_ready(now):
+        return latest is not None and last<=now<=last+FOLLOW_FEEDBACK_S
+    def require_follow(now):
+        if not follow_ready(now):raise ValueError('一代手反馈已过期，请手动重新开始 / Hand feedback expired')
+        if not last_beat<=now<=last_beat+FOLLOW_LEASE_S:
+            raise ValueError('网页控制连接中断 / Browser lease expired')
+    def stop_if_expired(now):
+        if active and action=='glove_teleoperation':
+            try:require_follow(now)
+            except ValueError as error:stop(str(error))
+    def valid_target():
+        now=time.monotonic()
+        require_follow(now)
+        target=glove_target(now)
+        require_follow(time.monotonic())
+        return target
+    def receive_follow(*,starting=False):
+        nonlocal seq,latest,last
+        frames=feedback.receive(sub)
+        if frames is None:
+            latest=None
+            return
+        # Crossing the deadline while reading cannot be erased by the next
+        # dequeue. A stopped controller needs a new, explicit follow request.
+        now=time.monotonic()
+        if starting:require_follow(now)
+        else:stop_if_expired(now)
+        for frame,received in frames:
+            seq+=1;latest=serialize_first(frame,received,seq);last=received
+            recent.append(latest);recorder.add(latest)
     def stop(message,force_disable=False):
         nonlocal active,paused,owned,publisher,lowpass,reason,disable_confirmed
         active=False;paused=False;reason=message
@@ -64,13 +135,16 @@ def worker_first(address,requests,events,prepared_hand=None,source=None):
             try:publisher.close()
             except Exception as error:reason+='; publisher: '+str(error)
             publisher=None
-        if lowpass:
-            try:lowpass.__exit__(None,None,None)
+        if lowpass is not None:
+            try:
+                lowpass.__exit__(None,None,None)
+                lowpass=None
             except Exception as error:reason+='; controller: '+str(error)
-            lowpass=None
         if (owned or force_disable) and hand:
             owned=True;disable_confirmed=False
-            try:hand.disable();owned=False;disable_confirmed=True
+            try:
+                if hand.disable() is False:raise RuntimeError('Disable was not acknowledged')
+                if lowpass is None:owned=False;disable_confirmed=True
             except Exception as error:reason+='; disable 未确认: '+str(error)
     def finish_record(message,retry=False):
         if getattr(recorder,'pending_report',None) is not None and not retry:return
@@ -88,14 +162,16 @@ def worker_first(address,requests,events,prepared_hand=None,source=None):
         nonlocal last_emit
         span=recent[-1]['host_s']-recent[0]['host_s'] if len(recent)>1 else 0.
         hz=(len(recent)-1)/span if span>.2 else None
-        rates=[dict(nid=i,host_hz=hz,device_hz=None,age_ms=(now-last)*1000,status='fresh' if now-last<=.1 else 'stale',missing_in_received_frames=0,missing_stream_slots=None,samples=len(recent)) for i in range(20)]
+        age_ms=(now-last)*1000 if latest or feedback is None else None
+        fresh=follow_ready(now) if feedback is not None else now-last<=.1
+        rates=[dict(nid=i,host_hz=hz,device_hz=None,age_ms=age_ms,status='fresh' if fresh else 'stale',missing_in_received_frames=0,missing_stream_slots=None,samples=len(recent)) for i in range(20)]
         hw=dict(active=None if owned and not active else active,ready=False,trial_ready=latest is not None and not owned,probe_ready=False,probe_reason=reason,reason=reason,actions=['open','fist'],trial_controls_version=3,gesture_library_version=1,paused=paused,elapsed_s=elapsed,action=action,trial_phase='LowPass · '+action,trial_amplitude=plan['amplitude'] if plan else None,planned_duration_s=duration,cycles=plan['cycles'] if plan else 1,cycle=1,stop_confirmed=disable_confirmed and not owned,enable_attempted=enable_attempted,handled_lease=handled_lease,warnings=[],command_timing=dict(requested_hz=PUB_HZ),source='official_hand1_lowpass_adaptation',action_source=SOURCE,diagnostics_available=False,effort_unit='unavailable',kp_kd_applicable=False)
         if source is not None:
-            hw.update(probe_ready=latest is not None and not owned and now-last<=.1,raw_target_rad=raw_target,applied_target_rad=applied,
+            hw.update(probe_ready=not owned and follow_ready(now),raw_target_rad=raw_target,applied_target_rad=applied,
                       action_source='Wuji Glove → RetargetSession → Hand 1 LowPass',hardware_validated=False,
                       current_limit_A=CURRENT_LIMIT_A,lowpass_cutoff_hz=CUTOFF_HZ,max_velocity_rad_s=min(COMMAND_SPEED_RAD_S,PATH_SPEED_RAD_S))
             hw['command_timing']['host_publish_hz']=sent/(now-run_started) if active and now-run_started>.2 else None
-        events.put(dict(type='state',connection='connected' if latest else 'connecting',message='一代手反馈 · 设备频率/电流未由此接口提供，显示—',latest=latest,device_id=device_id,device_version=device_version,joint_rates=rates,metrics=dict(host_hz=hz,device_hz=None,age_ms=(now-last)*1000),recording=recorder.state(),hardware=hw));last_emit=now
+        events.put(dict(type='state',connection='connected' if latest else 'connecting',message='一代手反馈 · 设备频率/电流未由此接口提供，显示—',latest=latest,device_id=device_id,device_version=device_version,joint_rates=rates,metrics=dict(host_hz=hz,device_hz=None,age_ms=age_ms),recording=recorder.state(),hardware=hw));last_emit=now
     try:
         if prepared_hand is not None:hand=prepared_hand
         else:
@@ -112,17 +188,34 @@ def worker_first(address,requests,events,prepared_hand=None,source=None):
         sub=hand.joint_states().subscribe()
         while True:
             now=time.monotonic()
-            for _ in range(256):
-                frame=sub.recv()
-                if frame is None:break
-                seq+=1;latest=serialize_first(frame,time.monotonic(),seq);last=latest['host_s'];recent.append(latest);recorder.add(latest)
+            if feedback is None:
+                for _ in range(256):
+                    frame=sub.recv()
+                    if frame is None:break
+                    seq+=1;latest=serialize_first(frame,time.monotonic(),seq);last=latest['host_s'];recent.append(latest);recorder.add(latest)
+            else:
+                stop_if_expired(now)
+                receive_follow()
             try:command=requests.get_nowait()
             except queue.Empty:command=None
+            if feedback is not None:
+                now=time.monotonic()
+                # A late heartbeat cannot renew an already expired lease.
+                stop_if_expired(now)
+                if command and command['name']=='hardware_start':
+                    token=command.get('lease')
+                    if not isinstance(token,str) or len(token)!=32 or token in seen_starts:
+                        command=None
+                    else:
+                        seen_starts.add(token)
+                        if active or owned:
+                            events.put(dict(type='notice',message='请先确认上次跟随已停止'))
+                            command=None
             if command:
                 name=command['name']
                 if name=='disconnect':stop('已断开');finish_record('disconnected',retry=True);break
                 if name=='hardware_stop':stop('用户停止',force_disable=True)
-                elif name=='hardware_keepalive' and command.get('lease')==lease:last_beat=now
+                elif name=='hardware_keepalive' and active and command.get('lease')==lease:last_beat=now
                 elif name=='hardware_pause' and command.get('lease')==lease:paused=True
                 elif name=='hardware_resume' and command.get('lease')==lease:paused=False;tick=now
                 elif name in {'hardware_start','hardware_probe','hardware_trial'}:
@@ -132,14 +225,32 @@ def worker_first(address,requests,events,prepared_hand=None,source=None):
                         if active or owned or recorder.active or latest is None or now-last>.5:raise ValueError('请等待反馈并停止当前任务')
                         if command.get('workspace_clear') is not True or len(command.get('lease',''))!=32:raise ValueError('需要明确开始与有效控制会话')
                         if following:
-                            glove_target(now);plan=None;applied=[j['position_rad'] for j in latest['joints']]
+                            last_beat=now
+                            valid_target();plan=None
                         else:
                             if command.get('amplitude') not in (.25,.5,.75,1.) or command.get('speed') not in (.25,.5,1.) or command.get('cycles') not in (1,3):raise ValueError('Invalid motion selection')
                             plan=dict(start=[j['position_rad'] for j in latest['joints']],action=command['action'],amplitude=command['amplitude'],speed=command['speed'],cycles=command['cycles'])
-                        hand.set_all_effort_limit(CURRENT_LIMIT_A)
+                        limit_result=hand.set_all_effort_limit(CURRENT_LIMIT_A)
+                        if following:
+                            if limit_result is False:raise ValueError('Effort limit was not acknowledged')
+                            require_follow(time.monotonic())
+                            receive_follow(starting=True)
+                            valid_target()
                         # Record ownership before enable so a partial failure still disables.
-                        owned=True;disable_confirmed=False;enable_attempted=True;hand.enable();lowpass=hand.realtime_controller(LowPass(cutoff_hz=CUTOFF_HZ));lowpass.__enter__()
-                        if following:lowpass.set_target_position(applied)
+                        owned=True;disable_confirmed=False;enable_attempted=True
+                        enabled=hand.enable()
+                        if following:
+                            if enabled is False:raise ValueError('Enable was not acknowledged')
+                            require_follow(time.monotonic())
+                        controller=hand.realtime_controller(LowPass(cutoff_hz=CUTOFF_HZ))
+                        if following:require_follow(time.monotonic())
+                        lowpass=controller;lowpass.__enter__()
+                        if following:
+                            require_follow(time.monotonic())
+                            receive_follow(starting=True)
+                            valid_target()
+                            applied=[j['position_rad'] for j in latest['joints']]
+                            lowpass.set_target_position(applied)
                         else:publisher=hand.joint_command().publish()
                         lease=command['lease'];last_beat=now;tick=now;next_send=now;elapsed=0.;sent=0;active=True;paused=False;action='glove_teleoperation' if following else plan['action'];reason='一代官方LowPass示例适配'
                         run_started=now
@@ -150,17 +261,22 @@ def worker_first(address,requests,events,prepared_hand=None,source=None):
                     else:recorder.start(command['label'],command['seconds'],now)
                 elif name=='stop':finish_record('user_stop',retry=True)
             if active:
-                if now-last>.5 or now-last_beat>2.5:stop('反馈或控制会话已过期')
-                elif now>=next_send:
+                if action=='glove_teleoperation':
+                    now=time.monotonic()
+                    stop_if_expired(now)
+                elif now-last>.5 or now-last_beat>2.5:stop('反馈或控制会话已过期')
+                if active and now>=next_send:
                     dt=max(0,now-tick)
                     if not paused:elapsed+=dt
                     tick=now
                     try:
                         if source is not None and action=='glove_teleoperation':
-                            raw_target=glove_target(now)
+                            raw_target=valid_target()
                             step=min(COMMAND_SPEED_RAD_S,PATH_SPEED_RAD_S)*min(.03,dt)
                             if not paused:applied=[x+max(-step,min(step,y-x)) for x,y in zip(applied,raw_target)]
+                            require_follow(time.monotonic())
                             lowpass.set_target_position(applied)
+                            require_follow(time.monotonic())
                         else:
                             q,duration=target_at(**plan,elapsed=elapsed)
                             publisher.send([JointCommand(v,0.,0.) for v in q])

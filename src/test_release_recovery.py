@@ -194,6 +194,15 @@ class BuildIdentityTests(unittest.TestCase):
     def run_build(self, identity=None, error=None, missing=False, *, distributions=None, inspect_notices=None):
         previous = Path.cwd()
         def run(command, **kwargs):
+            if command[:3] == [sys.executable, '-B', 'src/build_preview.py']:
+                self.assertIsNotNone(inspect_notices)
+                self.assertIs(kwargs.get('check'), True)
+                self.assertEqual(len(command), 5)
+                self.assertIn(command[3], ('models', 'stills'))
+                self.assertEqual(Path(command[4]).parent, self.root/'build')
+                self.assertTrue(Path(command[4]).name.startswith('preview-'))
+                self.assertTrue(Path(command[4]).is_dir())
+                return SimpleNamespace(stdout=None, returncode=0)
             if command[:3] == [sys.executable, '-m', 'PyInstaller']:
                 self.assertIsNotNone(inspect_notices)
                 self.assertIs(kwargs.get('check'), True)
@@ -270,6 +279,12 @@ class BuildIdentityTests(unittest.TestCase):
         with self.assertRaises(SystemExit):
             self.run_build(self.identity(), inspect_notices=lambda folder:self.assertEqual(list(folder.iterdir()), []))
         self.assertEqual(stale.read_bytes(), b'unchanged stale input')
+        calls = [call.args[0] for call in self.child.call_args_list]
+        self.assertEqual([cmd[3] for cmd in calls[:2]], ['models', 'stills'])
+        self.assertEqual(calls[0][4], calls[1][4])
+        self.assertIn('_preview_index', calls[2])
+        self.assertIn(str(Path(calls[0][4])/'preview-models') + os.pathsep + 'preview-models', calls[2])
+        self.assertEqual(list((self.root/'build').glob('preview-*')), [])
 
     def test_matching_cache_without_build_directory_accepts_file_identity_and_no_stdout(self):
         self.assertFalse((self.root/'build').exists())

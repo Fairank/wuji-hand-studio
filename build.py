@@ -97,7 +97,19 @@ if '--package-only' not in sys.argv:
     with tempfile.TemporaryDirectory(prefix='notices-',dir=ROOT/'build') as folder:
         collect_notices(Path(folder))
         args+=['--add-data',folder+os.pathsep+'third-party-licenses','src/desktop.py']
-        subprocess.run(args,check=True)
+        with tempfile.TemporaryDirectory(prefix='preview-',dir=ROOT/'build') as preview:
+            if sys.platform=='win32':
+                # Build for the exact bundled MuJoCo version. Headless builders
+                # without GL can still ship the compiled display models.
+                subprocess.run([sys.executable,'-B','src/build_preview.py','models',preview],check=True)
+                try:
+                    subprocess.run([sys.executable,'-B','src/build_preview.py','stills',preview],
+                                   check=True,timeout=60)
+                except (subprocess.CalledProcessError,subprocess.TimeoutExpired):
+                    print('No startup stills, falling back to native rendering')
+                args[-1:-1]=['--paths',preview,'--hidden-import','_preview_index',
+                             '--add-data',str(Path(preview)/'preview-models')+os.pathsep+'preview-models']
+            subprocess.run(args,check=True)
 binary=ROOT/'dist'/name/(name+('.exe' if sys.platform=='win32' else ''))
 if sys.platform=='darwin':binary=ROOT/'dist'/(name+'.app')/'Contents/MacOS'/name
 if sys.platform=='darwin':

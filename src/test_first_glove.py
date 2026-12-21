@@ -9,9 +9,9 @@ from device_profiles import native_ranges
 
 class HandOneGloveTests(unittest.TestCase):
     def exercise(self, stale=False):
-        calls=[];clock=[1.];read=[False];requests_count=[0];source_count=[0]
+        calls=[];clock=[1.];read=[False];requests_count=[0]
         desired=[(lo+hi)/2 for lo,hi in native_ranges('hand1_left')]
-        def now():clock[0]+=.01;return clock[0]
+        def advance(_):clock[0]+=.01
         def receive():
             read[0]=not read[0]
             return SimpleNamespace(position=[0.]*20) if read[0] else None
@@ -28,11 +28,12 @@ class HandOneGloveTests(unittest.TestCase):
             if requests_count[0]>=4:return dict(name='disconnect')
             raise queue.Empty
         def target(_):
-            source_count[0]+=1
-            if stale and source_count[0]>1:raise ValueError('expired-glove')
+            # Lose the source immediately after the measured seed, regardless
+            # of how many checks the worker performs before enabling.
+            if stale and any(isinstance(x,tuple) for x in calls):raise ValueError('expired-glove')
             return desired
         events=queue.Queue()
-        with patch.dict(sys.modules,{'wuji_sdk':sdk}),patch.dict('os.environ',{'WUJI_HAND_PROFILE':'hand1_left'}),patch('first_generation.time.monotonic',side_effect=now),patch('first_generation.time.sleep'):
+        with patch.dict(sys.modules,{'wuji_sdk':sdk}),patch.dict('os.environ',{'WUJI_HAND_PROFILE':'hand1_left'}),patch('first_generation.time',SimpleNamespace(monotonic=lambda:clock[0],sleep=advance)):
             worker_first('',SimpleNamespace(get_nowait=command),events,prepared_hand=hand,source=SimpleNamespace(target=target))
         return calls,list(events.queue)
 

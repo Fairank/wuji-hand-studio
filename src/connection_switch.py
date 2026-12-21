@@ -5,9 +5,10 @@ file gate is deliberately not held while readers finish. No motor-start action
 is dispatched here, and a failed new connection is never retried implicitly.
 """
 import copy
-from contextlib import ExitStack,contextmanager
+from contextlib import ExitStack,contextmanager,nullcontext
 import hashlib
 import json
+import math
 import os
 import re
 import secrets
@@ -78,6 +79,30 @@ def readonly_discovery(state):
         and viz.get('active') is False and viz.get('reserved') is False
         and viz.get('session_id') in (None,'')
         and viz.get('scan_cleanup_required') is False and not viz.get('error'))
+
+
+def _hand_quiet(state):
+    hardware=state.get('hardware') or {}
+    return (hardware.get('active') is False and not hardware.get('start_pending')
+            and (hardware.get('enable_attempted') is False or hardware.get('stop_confirmed') is True)
+            and not state.get('hardware_control_id') and not state.get('unconfirmed_devices')
+            and not (state.get('group') or {}).get('cleanup_required')
+            and not any((state.get(key) or {}).get('active') for key in ('program','group','recording','playback')))
+
+
+def _retryable_hand(state,current):
+    """Only an identified, stale reader can authorize an explicit hand retry."""
+    if not current or current.get('mode')!='hand' or state.get('stale') is not True:return False
+    reader=state.get('hand_feedback_session') or {}
+    age=(state.get('metrics') or {}).get('age_ms')
+    session=current.get('session')
+    return (type(session) is int and 0<session<=2**53-1
+            and type(age) in (int,float) and math.isfinite(age) and age>500
+            and reader.get('source')=='owned_feedback_reader' and reader.get('session')==session
+            and reader.get('serial')==current.get('serial') and reader.get('can_disconnect') is True
+            and reader.get('exit_confirmed') is False
+            and reader.get('profile')==(state.get('device_profile') or {}).get('id')
+            and _hand_quiet(state))
 
 
 def owner(state):
@@ -354,10 +379,10 @@ class ConnectionSwitch:
                     self.idle_check();self._check_cancel()
                     if self._config()!=config:raise ValueError('Controller configuration changed before reconnect')
                     guard=lambda:self.open_guard(attempt)
-                    c._parameter_reconnect_guard=guard
+                    c._feedback_open_guard=guard
                     try:c.action(dict(name='connect',serial=source['serial'],auto_detect=True))
                     finally:
-                        if getattr(c,'_parameter_reconnect_guard',None) is guard:del c._parameter_reconnect_guard
+                        if getattr(c,'_feedback_open_guard',None) is guard:del c._feedback_open_guard
                     new_session=c.generation
                 def connected():
                     current=c.snapshot()
@@ -463,6 +488,7 @@ class ConnectionSwitch:
         except ValueError as error:
             current=None;owner_error=str(error)[:700]
         return {**result,'expected_owner':context_digest(state),'can_switch':reason is None,
+                'can_retry_hand':reason is None and _retryable_hand(state,current),
                 'blocked_reason':reason,'resume':resume,'user_catalog':catalog,
                 'current_owner':current,'owner_error':owner_error,
                 'saved_profile_supported':self._saved_supported()}
@@ -544,11 +570,17 @@ class ConnectionSwitch:
                 or command.get('name')!='connection_switch' or command.get('expected_owner')!=context_digest(state)):
             raise ValueError('设备会话已变化，请重新选择 / Device session changed; select again')
         target=copy.deepcopy(command['target'])
-        if (not isinstance(target,dict) or set(target)-{'mode','serial','profile','user_id','theme','address','timeout_ms','hand_serial'}
+        if (not isinstance(target,dict) or set(target)-{'mode','serial','profile','user_id','theme','address','timeout_ms','hand_serial','retry_session'}
                 or target.get('mode') not in ('official','teleoperation','hand')
                 or not isinstance(target.get('serial'),str) or not SERIAL.fullmatch(target['serial'])):
             raise ValueError('Invalid explicit connection target')
         mode=target['mode'];sn=target['serial']
+        if 'retry_session' in target:
+            if (set(target)!={'mode','serial','profile','retry_session'} or mode!='hand'
+                    or type(target['retry_session']) is not int or not _retryable_hand(state,source)
+                    or target['retry_session']!=source['session'] or sn!=source['serial']
+                    or target['profile']!=state['device_profile']['id']):
+                raise ValueError('原反馈已恢复或归属变化，请重新核对 / Hand feedback recovered or ownership changed')
         if 'hand_serial' in target and (mode!='teleoperation' or not isinstance(target['hand_serial'],str)
                 or not SERIAL.fullmatch(target['hand_serial'])):raise ValueError('Invalid paired hand target')
         if 'timeout_ms' in target and (type(target['timeout_ms']) is not int or not 100<=target['timeout_ms']<=2000):
@@ -688,6 +720,8 @@ class ConnectionSwitch:
                 if selected['generation']!=row.get('generation'):
                     raise ValueError('请选择同代灵巧手的显示型号和左右手 / Select a mapping profile for this hand generation')
             else:selected=profile((row.get('generation') or '')+'_'+row['side'])
+            if 'retry_session' in target and selected['id']!=target['profile']:
+                raise ValueError('灵巧手型号或侧别已变化 / Hand model or side changed')
             target['profile']=selected['id']
             # The original connector verifies serial again. Caller-supplied
             # addresses never override the directory's exact target identity.
@@ -746,9 +780,16 @@ class ConnectionSwitch:
             if self.clock()>=until:raise ValueError(message)
             self.sleep(.04)
 
-    def _stop(self,source):
+    def _stop(self,source,*,retry_check=None):
         if source is None:return
         c=self.controller
+        if retry_check is not None:
+            # A retry may release only the original quiet reader. Never stop
+            # a program or a motor to make the request eligible.
+            proof=c.stop_feedback_confirmed(source['session'],source['serial'],before_disconnect=retry_check)
+            if proof!=dict(serial=source['serial'],session=source['session'],cleanup_confirmed=True):
+                raise ValueError('原反馈未确认释放 / Hand feedback release is unconfirmed')
+            return
         state=c.snapshot()
         if (state.get('program') or {}).get('active'):
             c.program.stop()
@@ -847,6 +888,18 @@ class ConnectionSwitch:
                     or command.get('name')!='connection_switch' or command.get('expected_owner')!=context_digest(state)):
                 raise ValueError('设备会话已变化，请重新选择 / Device session changed; select again')
             source=owner(state)
+            retry=isinstance(command.get('target'),dict) and 'retry_session' in command['target']
+            if retry:
+                self.requests.add(request_id)
+                original_config=self._config()
+                original_network=(state.get('official_viz') or {}).get('network_revision')
+                original_token=state.get('csrf')
+                def check_retry_scope(current):
+                    self._check_cancel()
+                    if (getattr(self.controller,'desktop_closing',False) or current.get('csrf')!=original_token
+                            or self._config()!=original_config or not _hand_quiet(current)
+                            or (current.get('official_viz') or {}).get('network_revision')!=original_network):
+                        raise ValueError('连接环境或任务已变化，请重新核对 / Hand retry scope changed')
             with self.lock:
                 attempt_started=True
                 self._thread=threading.get_ident();self.cancelled=False
@@ -873,6 +926,10 @@ class ConnectionSwitch:
                     raise ValueError('设备归属在读取目标时已改变，请重新选择 / Device owner changed during target lookup; select again')
                 reason=self._blocked(current,_own_transition=True)
                 if reason:raise ValueError(reason)
+                if retry:
+                    check_retry_scope(current)
+                    if not _retryable_hand(current,source):
+                        raise ValueError('原反馈已恢复或未确认过期 / Hand feedback is no longer stale')
                 return current
             current=current_source()
             if (source and source['mode']=='teleoperation' and target['mode']=='teleoperation'
@@ -902,7 +959,7 @@ class ConnectionSwitch:
                     and ((state.get('glove') or {}).get('stream') or {}).get('retarget')==target['_mapping']['settings']
                     and (((state.get('glove') or {}).get('stream') or {}).get('solver') or {}).get('engine')=='sdk'
                     and (((state.get('glove') or {}).get('stream') or {}).get('solver') or {}).get('applied') is True)
-            if same:
+            if same and not retry:
                 with self.lock:
                     self._check_cancel()
                     self.state.update(busy=False,phase='connected',unchanged=True,
@@ -935,12 +992,21 @@ class ConnectionSwitch:
                 if type(timeout) is int and 100<=timeout<=2000:self.resume['timeout_ms']=timeout
                 self.resume_config=self._config()
             if not attach:
-                self._set(phase='stopping');self._stop(source);stopped=True;self._set(source_released=True);self._check_cancel()
+                def begin_release():
+                    if retry:current_source()
+                    self._set(phase='stopping')
+                if retry:self._stop(source,retry_check=begin_release)
+                else:
+                    begin_release()
+                    self._stop(source)
+                stopped=True;self._set(source_released=True);self._check_cancel()
             with gate(self.controller.official_viz.folder):
                 if reservation(self.controller.official_viz.folder):raise ValueError('Another session acquired the device')
                 if not attach:self.idle_check()
                 self.check_parent();self._check_cancel();self._check_mapping(target)
                 self._set(phase='connecting')
+                if retry and target['profile']!=self.controller.state['device_profile']['id']:
+                    raise ValueError('灵巧手型号或侧别已变化 / Hand model or side changed')
                 if target['mode'] in ('teleoperation','hand') and target.get('profile')!=self.controller.state['device_profile']['id']:
                     self.controller.action(dict(name='device_profile_select',profile=target['profile']))
                 if '_binding' in target:
@@ -956,8 +1022,29 @@ class ConnectionSwitch:
                 elif target['mode']=='hand':
                     opening=dict(name='connect',serial=target['serial'],auto_detect=True)
                     if '_hand_endpoint' in target:opening['address']=target['_hand_endpoint']
-                    self.controller.action(opening)
-                    hand_session=getattr(self.controller,'generation',None)
+                    if retry:
+                        c=self.controller;attempt=self.state['attempt_id']
+                        with c.lock:
+                            empty=c.snapshot();check_retry_scope(empty)
+                            if (c.generation!=source['session']+1 or owner(empty) is not None
+                                    or self._blocked(empty,_own_transition=True)
+                                    or empty['device_profile']['id']!=target['profile']):
+                                raise ValueError('原反馈归属已变化，未重连 / Hand owner changed after release')
+                            @contextmanager
+                            def guard():
+                                with self.open_guard(attempt):
+                                    if c.generation!=source['session']+2:
+                                        raise ValueError('Feedback session changed before retry')
+                                    c.feedback_sessions[c.generation]['retry_profile']=target['profile']
+                                    yield
+                            c._feedback_open_guard=guard
+                            try:c.action(opening)
+                            finally:
+                                if getattr(c,'_feedback_open_guard',None) is guard:del c._feedback_open_guard
+                            hand_session=c.generation
+                    else:
+                        self.controller.action(opening)
+                        hand_session=getattr(self.controller,'generation',None)
                 elif '_saved_profile' in target:
                     proof=target['_saved_profile']
                     bundle=self.controller._prepare_saved_profile(proof,cancel_check=self._check_cancel)
@@ -993,6 +1080,20 @@ class ConnectionSwitch:
                     timeout_ms=target.get('timeout_ms',250)))
             def connected():
                 current=self.controller.snapshot()
+                if retry:
+                    if current.get('session_generation')!=hand_session or current.get('connection')=='disconnected':
+                        raise ValueError('反馈会话已变化 / Hand feedback session changed')
+                    if current.get('connection')=='error':
+                        raise ValueError(current.get('message') or 'Hand feedback retry failed')
+                    if current.get('connection')!='connected':return None
+                    if (current.get('device_id')!=target['serial'] or current['device_profile']['id']!=target['profile']):
+                        raise ValueError('重连设备身份不符 / Reconnected hand identity differs')
+                    age=(current.get('metrics') or {}).get('age_ms')
+                    if (current.get('stale') is not False or not current.get('latest')
+                            or type(age) not in (int,float) or not 0<=age<=500):return None
+                    check_retry_scope(current)
+                    if self._blocked(current,_own_transition=True):
+                        raise ValueError('灵巧手状态待核对 / Reconnected hand needs review')
                 if target['mode']=='official' and (current.get('official_viz') or {}).get('phase')=='error':
                     raise ValueError((current.get('official_viz') or {}).get('error') or 'Viewer connection failed')
                 if target['mode']=='teleoperation' and (current.get('glove') or {}).get('connection')=='error':
@@ -1057,13 +1158,19 @@ class ConnectionSwitch:
                 target_task_id=task_id(kind,target['serial']),expected_owner=command['expected_owner'],
                 after_context=_owner_context(after),target=copy.deepcopy(self.state['target']),
                 sdk_session=(after.get('glove') or {}).get('session_id') if target['mode']=='teleoperation' else None)
-            with self.lock:
-                self._check_cancel()
-                self.state.update(phase='connected',receipt=receipt)
-                if '_saved_profile' in target:
-                    proof=target['_saved_profile']
-                    self._saved_resume=dict(serial=target['serial'],profile=target['profile'],user_id=target['user_id'],
-                        source_profile=proof['source_profile'],config=self._config())
+            with self.controller.lock if retry else nullcontext():
+                if retry:
+                    latest=connected()
+                    if not latest or _owner_context(latest)!=receipt['after_context']:
+                        raise ValueError('灵巧手反馈已变化，请重新核对 / Hand feedback changed before confirmation')
+                    after=latest
+                with self.lock:
+                    self._check_cancel()
+                    self.state.update(phase='connected',receipt=receipt)
+                    if '_saved_profile' in target:
+                        proof=target['_saved_profile']
+                        self._saved_resume=dict(serial=target['serial'],profile=target['profile'],user_id=target['user_id'],
+                            source_profile=proof['source_profile'],config=self._config())
             return dict(connection_switch={**self.snapshot(after),'busy':False},connection_switch_receipt=receipt)
         except Exception as error:
             if not attempt_started:raise

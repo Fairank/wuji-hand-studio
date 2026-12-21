@@ -8,8 +8,15 @@
  const switchFailures=new WeakMap();
  let viewEpoch=0;
  window.addEventListener('workspace-page',()=>{viewEpoch++});
- function checkRetryView(view){
-  if(!view||view.epoch===viewEpoch&&view.hash===location.hash)return;
+ function checkRetryView(view,snapshot=observedState){
+  if(!view)return;
+  if(view.epoch===viewEpoch&&view.hash===location.hash){
+   const hand=view.hand;
+   if(!hand)return;
+   if(hand.current?.()&&[snapshot,observedState].every(s=>canRetryHand(s,hand.serial,hand.profile)&&
+      s.csrf===hand.token&&s.connection_switch.expected_owner===hand.context&&s.session_generation===hand.session))return;
+   throw Error(t('灵巧手反馈或连接已变化，请重新核对。','Hand feedback or ownership changed. Review the current connection.'));
+  }
   const error=Error(t('页面已切换，未发送重连请求。','The view changed before retry. No request was sent.'));
   error.name='SwitchCancelled';throw error;
  }
@@ -19,11 +26,26 @@
  const serialOf=row=>row?.sn||row?.serial||'';
  const profileID=value=>typeof value==='string'&&/^hand[12]_(left|right)$/.test(value);
  function verifiedHand(value,serial){const identity=value?.identified_device||{},owner=value?.connection_switch?.current_owner;return value?.connection==='connected'&&value.device_id===serial&&identity.source==='sdk_identity'&&identity.serial===serial&&profileID(value.device_profile?.id)&&identity.profile===value.device_profile.id&&owner?.mode==='hand'&&owner.kind==='hand'&&owner.serial===serial&&Number.isSafeInteger(owner.session)&&owner.session>0&&owner.session===value.session_generation;}
+ function canRetryHand(value,serial,profile){
+  const sw=value?.connection_switch,hw=value?.hardware,g=value?.glove,reader=value?.hand_feedback_session;
+  return !!serial&&verifiedHand(value,serial)&&value.device_profile.id===profile&&value.stale===true&&
+   reader?.source==='owned_feedback_reader'&&reader.serial===serial&&reader.session===value.session_generation&&
+   reader.profile===profile&&reader.can_disconnect===true&&reader.exit_confirmed===false&&
+   typeof value.csrf==='string'&&!!value.csrf&&/^[a-f0-9]{64}$/.test(sw.expected_owner||'')&&
+   sw.can_retry_hand===true&&sw.can_switch===true&&sw.busy===false&&!sw.cleanup_error&&!sw.owner_error&&
+   hw?.active===false&&(hw.stop_confirmed===true||hw.enable_attempted===false)&&!hw.start_pending&&!value.hardware_control_id&&
+   !value.recording?.active&&!value.program?.active&&!value.group?.active&&!value.group?.cleanup_required&&!value.playback?.active&&
+   !g?.busy&&!g?.follow_pending&&!g?.follow_unconfirmed&&!g?.session_cleanup?.error&&!value.maintenance?.busy&&
+   !value.calibration?.running&&!value.calibration?.cleanup_required&&!value.unconfirmed_devices?.length;
+ }
  const hasUser=target=>Object.hasOwn(target,'user_id')&&typeof target.user_id==='string';
  const requestID=()=>Array.from(crypto.getRandomValues(new Uint8Array(16)),value=>value.toString(16).padStart(2,'0')).join('');
  function connected(s,target){
   if(target.mode==='official'){const v=s.official_viz||{};return v.active===true&&v.phase==='running'&&serialOf(v.reported_device||v.device)===target.serial;}
-  if(target.mode==='hand')return s.connection==='connected'&&s.device_id===target.serial;
+  if(target.mode==='hand'){
+   if(Object.hasOwn(target,'retry_session'))return verifiedHand(s,target.serial)&&s.device_profile.id===target.profile&&s.stale===false&&s.session_generation!==target.retry_session;
+   return s.connection==='connected'&&s.device_id===target.serial;
+  }
   const g=s.glove||{},f=g.feedback||{},identity=f.identified_device||{};return g.busy===true&&g.connection==='receiving'&&g.glove_serial===target.serial&&(!hasUser(target)||g.user?.user_id===target.user_id)&&(!target.profile||g.profile===target.profile)&&(!target.hand_serial||f.connection==='connected'&&f.device_id===target.hand_serial&&f.stale===false&&identity.source==='sdk_identity'&&identity.serial===target.hand_serial&&identity.profile===target.profile);
  }
  function emit(progress={}){window.dispatchEvent(new CustomEvent('connection-switch-update',{detail:{pending:switching,...progress}}));}
@@ -63,10 +85,12 @@
  async function switchConnection(target,expectedContext=null,retryView=null){
   if(switching)throw Error(t('正在切换设备，请等待本次操作完成。','A device switch is in progress. Wait for it to finish.'));
   if(!target||!['official','teleoperation','hand'].includes(target.mode)||typeof target.serial!=='string'||!target.serial)throw Error(t('请先选择要接入的设备。','Choose the device to connect first.'));
+  const hand=retryView?.hand;
+  if((hand||Object.hasOwn(target,'retry_session'))&&(!hand||target.mode!=='hand'||target.retry_session!==hand.session||target.serial!==hand.serial||target.profile!==hand.profile||expectedContext!==hand.context))throw Error(t('重连目标已变化，请重新核对。','The retry target changed. Review it again.'));
   const operationEpoch=serviceEpoch,ticket={epoch:operationEpoch};switchOwner=ticket;switching=true;emit();
   try{
    const before=await state(),context=before.connection_switch;ticket.owner_context=context?.expected_owner;ticket.before_transition={request_id:context?.request_id||null,attempt_id:context?.attempt_id||null};
-   const checkCurrent=current=>{if(switchOwner!==ticket||operationEpoch!==serviceEpoch||serviceToken&&serviceToken!==before.csrf||current&&current.csrf!==before.csrf)throw Error(t('工作台连接已变化，请核对当前设备后重新选择。','The Workbench connection changed. Review current devices and select again.'));};checkCurrent(before);checkRetryView(retryView);
+   const checkCurrent=current=>{if(switchOwner!==ticket||operationEpoch!==serviceEpoch||serviceToken&&serviceToken!==before.csrf||current&&current.csrf!==before.csrf)throw Error(t('工作台连接已变化，请核对当前设备后重新选择。','The Workbench connection changed. Review current devices and select again.'));};checkCurrent(before);checkRetryView(retryView,before);
    if(!before.csrf||!context||!/^[a-f0-9]{64}$/.test(context.expected_owner||''))throw Error(t('连接归属尚未核对，请稍后重试。','Connection ownership is unverified. Retry shortly.'));
    if(expectedContext!==null&&context.expected_owner!==expectedContext)throw Error(t('当前连接已变化，请重新核对。','The current connection changed. Verify it again.'));
    if(context.busy===true)throw Error(t('正在切换设备，请等待本次操作完成。','A device switch is in progress. Wait for it to finish.'));
@@ -91,13 +115,16 @@
    try{
     // Synchronous progress listeners may navigate too. After dispatch, retain
     // the coordinator's original recovery and receipt checks across navigation.
-    checkRetryView(retryView);
+    const checkDispatch=()=>{checkCurrent();checkRetryView(retryView);};
+    checkDispatch();
+    if(hand)ticket.checkDispatch=checkDispatch;
     try{response=await fetch('/api/action',{method:'POST',headers:{'Content-Type':'application/json','X-Console-Token':before.csrf},body:JSON.stringify(command),signal:AbortSignal.timeout(90000)});value=await response.json();checkCurrent();}
     catch(error){checkCurrent();if(!['AbortError','TimeoutError','TypeError'].includes(error?.name))throw error;value=await recover(requestId,checkCurrent);recovered=true;}
    }finally{progressActive=false;clearInterval(progressTimer);progressAbort.abort();}
    if(response&&!response.ok||value.ok===false)throw Error(value.error||t('设备切换未完成。','The device switch did not complete.'));
-   if(value.connection_switch?.unchanged===true){const current=await state();checkCurrent(current);if(value.connection_switch.request_id!==requestId||current.connection_switch?.expected_owner!==context.expected_owner||!connected(current,selected))throw Error(t('当前连接已变化，请重新核对。','The current connection changed. Verify it again.'));return {state:current,target:selected,result:value,unchanged:true};}
+   if(value.connection_switch?.unchanged===true){const current=await state();checkCurrent(current);if(hand||value.connection_switch.request_id!==requestId||current.connection_switch?.expected_owner!==context.expected_owner||!connected(current,selected))throw Error(t('当前连接已变化，请重新核对。','The current connection changed. Verify it again.'));return {state:current,target:selected,result:value,unchanged:true};}
    const receipt=value.connection_switch_receipt,proofTarget=receipt?.target;
+   if(proofTarget?.retry_session!==selected.retry_session)throw Error(t('重连会话回执不符，请核对当前连接。','The retry session receipt does not match. Review the current connection.'));
    if(receipt?.version!==1||receipt.request_id!==requestId||!/^[a-f0-9]{32}$/.test(receipt.attempt_id||'')||receipt.expected_owner!==context.expected_owner||!/^[a-f0-9]{64}$/.test(receipt.after_context||'')||typeof receipt.target_task_id!=='string'||!receipt.target_task_id||proofTarget?.mode!==selected.mode||proofTarget.serial!==selected.serial||hasUser(selected)&&proofTarget.user_id!==selected.user_id||selected.profile&&proofTarget.profile!==selected.profile||selected.hand_serial&&proofTarget.hand_serial!==selected.hand_serial)throw Error(t('切换结果尚未核对，请查看当前设备任务。','The switch result is unverified. Review the current device task.'));
    let scoped=response?.connectionSwitchVerified===true?{verified:true,routed:response.connectionSwitchRouted===true}:null;
    if(recovered&&window.WujiTaskConnectionSwitch)scoped=await window.WujiTaskConnectionSwitch.accept(requestId,receipt);checkCurrent();
@@ -114,6 +141,16 @@
     await new Promise(resolve=>setTimeout(resolve,250));checkCurrent();current=await state();checkCurrent(current);
    }
    if(attempt&&current.connection_switch?.attempt_id!==attempt)throw Error(t('切换任务已变化，请查看当前连接。','The switch task changed. Review the current connection.'));
+   if(hand){
+    // The read-only progress endpoint omits expected_owner. A recovered POST
+    // still needs this exact transition on the new, verified owner.
+    const sw=current.connection_switch;
+    if(!/^[a-f0-9]{64}$/.test(sw.expected_owner||'')||sw.expected_owner===expectedContext||
+       !recovered&&sw.expected_owner!==value.connection_switch?.expected_owner||
+       sw.request_id!==requestId||sw.receipt?.request_id!==requestId||sw.receipt.attempt_id!==attempt||
+       sw.receipt.after_context!==receipt.after_context||sw.receipt.target?.retry_session!==hand.session)
+     throw Error(t('重连归属已变化，请核对当前连接。','Retry ownership changed. Review the current connection.'));
+   }
    return {state:current,target:selected,result:value};
   }catch(error){
    const failure=['AbortError','TimeoutError'].includes(error?.name)?Error(t('切换请求超时，结果尚未确认。请核对当前设备任务。','The switch request timed out and its outcome is unconfirmed. Review the current device task.')):error;
@@ -121,7 +158,10 @@
    throw failure;
   }finally{if(switchOwner===ticket){switchOwner=null;switching=false;emit();}}
  }
- window.WujiConnectionSwitch={run:switchConnection,busy:()=>switching};
+ window.WujiConnectionSwitch={run:switchConnection,busy:()=>switching,checkRetryDispatch(requestId){
+  if(!switchOwner?.checkDispatch||switchOwner.request_id!==requestId)throw Error(t('重连请求已过期。','The retry request has expired.'));
+  switchOwner.checkDispatch();
+ }};
  function chooseGlove(device){window.dispatchEvent(new CustomEvent('device-inventory-selection',{detail:{device,serial:device.sn||device.serial,kind:'glove'}}));}
  // A feature choice is explicit; hashes, history and render passes remain read-only.
  function currentOwner(value=observedState){
@@ -170,13 +210,18 @@
  async function useFeature(purpose,device=null,options={}){
   if(!['official','teleoperation','calibration','hand'].includes(purpose)||featureOwner)return;
   const retryView=options.retryOwner?{epoch:viewEpoch,hash:location.hash}:null;
+  if(purpose==='hand'&&retryView){
+   if(options.viewOwner||options.navigate!==false||options.retryOwner.mode!=='hand'||options.retryOwner.serial!==serialOf(device))throw Error(t('请在单手页重新选择。','Select the hand again in Single hand.'));
+   retryView.hand={serial:serialOf(device),profile:device.profile,session:options.retryOwner.session,context:options.expectedContext,token:serviceToken,current:options.retryCurrent};
+   checkRetryView(retryView);
+  }
   const visibleContext=options.expectedContext??observedState?.connection_switch?.expected_owner;
   const ticket={epoch:serviceEpoch,purpose,serial:serialOf(device)};featureOwner=ticket;useError='';useFailure=null;renderContexts();
   const leaveView=()=>{if(options.viewOwner&&featureOwner===ticket){featureOwner=null;renderContexts();}};if(options.viewOwner)window.addEventListener('workspace-page',leaveView);
   const current=()=>featureOwner===ticket&&ticket.epoch===serviceEpoch;
   try{
    const before=await state();ticket.owner_context=before.connection_switch?.expected_owner;ticket.before_transition={request_id:before.connection_switch?.request_id||null,attempt_id:before.connection_switch?.attempt_id||null};if(!current()||serviceToken&&before.csrf!==serviceToken)return;
-   checkRetryView(retryView);
+   checkRetryView(retryView,before);
    if(!options.viewOwner&&visibleContext!=null&&(!/^[a-f0-9]{64}$/.test(visibleContext)||before.connection_switch?.expected_owner!==visibleContext))throw Error(t('当前连接已变化，请重新核对。','The current connection changed. Verify it again.'));
    if(options.viewOwner||options.retryOwner){
     const expected=options.viewOwner||options.retryOwner,actual=currentOwner(before),observed=currentOwner(),target={mode:expected.mode,serial:expected.serial,user_id:expected.user_id,profile:expected.profile};
@@ -195,7 +240,8 @@
    if(options.viewOwner)return {state:before,view:true}; // Viewing never changes an existing device purpose.
    if(purpose==='calibration')return; // The final Start atomically hands over this exact glove.
    const target={mode:purpose,serial,...purpose==='official'?{theme:document.documentElement.dataset.theme==='dark'?'dark':'light'}:{}};
-   if(purpose==='hand'&&['hand1','hand2'].includes(chosen.generation)){
+   if(retryView?.hand){target.profile=retryView.hand.profile;target.retry_session=retryView.hand.session;}
+   else if(purpose==='hand'&&['hand1','hand2'].includes(chosen.generation)){
     const intent=device?.profile??window.WujiDemonstration?.profile?.()??before.device_profile?.id;
     if(device?.profile!==undefined&&!profileID(device.profile))throw Error(t('展示型号无效，请重新选择。','Invalid demonstration model. Select it again.'));
     // A discovery can omit side. This remains mapping intent; only the SDK
@@ -211,10 +257,10 @@
    if(latest&&latest.csrf!==before.csrf)throw Error(t('工作台连接已变化，请重新核对。','The Workbench connection changed. Review it again.'));
    if(purpose==='hand'&&latest){
     const accepted=switched.state,context=observedState?.connection_switch?.expected_owner;
-    if(latest.device_id!==serial||latest.session_generation!==accepted?.session_generation||latest.connection_switch?.expected_owner!==accepted?.connection_switch?.expected_owner
+    if(retryView?.hand&&!connected(latest,target)||latest.device_id!==serial||latest.session_generation!==accepted?.session_generation||latest.connection_switch?.expected_owner!==accepted?.connection_switch?.expected_owner
        ||context&&context!==before.connection_switch?.expected_owner&&context!==accepted?.connection_switch?.expected_owner)throw Error(t('灵巧手连接归属已变化，请重新核对。','Hand connection ownership changed. Review it again.'));
    }
-   if(latest)observedState=latest;directory.select?.(serial);
+   if(latest)observedState=latest;if(!retryView?.hand)directory.select?.(serial);
    const actual=latest||switched.state;
    if(purpose==='hand'&&options.navigate!==false&&verifiedHand(actual,serial)&&location.hash===handChoice.entry&&window.WujiDemonstration?.profile?.()===handChoice.profile&&window.WujiDemonstration?.revision?.()===handChoice.revision)selectConnectedHand(actual,serial);
    if(current()&&purpose==='official')await window.WujiOfficialViz?.selectDevice(serial);
@@ -242,7 +288,7 @@
  function mountContext(host,purpose){
   if(!host)return;const row=document.createElement('section');row.className='device-use-context';const name=document.createElement('strong'),status=document.createElement('span'),change=document.createElement('button'),calibrate=purpose==='teleoperation'?document.createElement('a'):null;status.setAttribute('role','status');status.setAttribute('aria-live','polite');change.type='button';change.onclick=()=>chooseDevice(purpose==='teleoperation'?'glove':'all');row.append(name,status,change);if(calibrate){calibrate.className='device-use-calibration';calibrate.href='#connection';calibrate.textContent=t('前往标定','Open calibration');calibrate.hidden=true;calibrate.onclick=event=>{event.preventDefault();useFeature('calibration').catch(()=>{});};row.append(calibrate);}host.prepend(row);contexts.push({purpose,name,status,change,calibrate});
  }
- window.WujiDeviceUse={open:useFeature,choose:chooseDevice,current:()=>currentOwner(),selected:purpose=>selectedDevice(purpose),snapshot:()=>({pending:!!featureOwner,error:currentUseError()})};
+ window.WujiDeviceUse={open:useFeature,canRetryHand,choose:chooseDevice,current:()=>currentOwner(),selected:purpose=>selectedDevice(purpose),snapshot:()=>({pending:!!featureOwner,error:currentUseError()})};
  mountContext(document.getElementById('hub-official'),'official');mountContext(document.querySelector('#page-glove .glove-controls'),'teleoperation');
  window.addEventListener('connection-switch-update',renderContexts);window.addEventListener('device-inventory-selection',renderContexts);window.addEventListener('device-inventory-update',renderContexts);window.addEventListener('wuji-language',renderContexts);renderContexts();
 

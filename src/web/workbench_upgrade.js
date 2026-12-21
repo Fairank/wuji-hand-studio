@@ -17,6 +17,7 @@
   const stable=value=>JSON.stringify(value,(_,item)=>item&&typeof item==='object'&&!Array.isArray(item)?Object.fromEntries(Object.keys(item).sort().map(key=>[key,item[key]])):item);
   async function verifySwitch(requestId,receipt){
    const command=switchRequests.get(requestId),target=command?.target;
+   if(receipt?.target?.retry_session!==target?.retry_session)throw Error(t('重连会话回执不符，请核对当前设备。','The retry session receipt does not match. Review the current device.'));
    if(!command||receipt?.version!==1||receipt.request_id!==requestId||!/^[a-f0-9]{32}$/.test(receipt.attempt_id||'')||receipt.source_task_id!==taskViewId||receipt.expected_owner!==command.expected_owner||!/^[a-f0-9]{64}$/.test(receipt.after_context||'')||!/^[A-Za-z0-9_-]{1,80}$/.test(receipt.target_task_id||'')||receipt.target?.mode!==target.mode||receipt.target?.serial!==target.serial||Object.hasOwn(target,'user_id')&&receipt.target.user_id!==target.user_id||target.profile&&receipt.target.profile!==target.profile)throw Error(t('切换回执与本次任务不符，请核对当前设备。','The switch receipt does not match this task. Review the current device.'));
    const r=await rawFetch('/api/task-view?task_id='+encodeURIComponent(receipt.target_task_id),{cache:'no-store',signal:AbortSignal.timeout(6000)}),proof=r.ok?await r.json():null;
    if(proof?.current!==true||proof.owner_context!==receipt.after_context||stable(proof.last_transition_receipt)!==stable(receipt))throw Error(t('新任务归属尚未核对，未采用切换回执。','The new task owner is unverified. The switch receipt was not accepted.'));
@@ -63,6 +64,8 @@
    await refreshScope(write);if(!current||!parentCurrent||(write&&!stateReady))throw Error(t('此任务归属未确认，操作未发送。','This task owner is unverified. No operation was sent.'));
    let switchCommand=null;if(write&&url.pathname==='/api/action')try{const command=await request.clone().json();if(command?.name==='connection_switch'&&/^[a-f0-9]{32}$/.test(command.request_id||'')){switchCommand=command;switchRequests.set(command.request_id,command);if(switchRequests.size>32)switchRequests.delete(switchRequests.keys().next().value);}}catch{}
    const sentContext=context,sentEpoch=epoch,headers=new Headers(request.headers);headers.set('X-Task-Id',taskViewId);headers.set('X-Task-Context',sentContext);
+   // The task scope and body reads above can outlive the original page or selection.
+   if(switchCommand?.target?.retry_session!==undefined)window.WujiConnectionSwitch.checkRetryDispatch(switchCommand.request_id);
    if(switchCommand)publishSwitch(switchCommand,true);
    const response=await rawFetch(new Request(request,{headers}));
    if(!write||response.ok)await refreshScope(true);

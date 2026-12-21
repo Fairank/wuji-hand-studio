@@ -8,6 +8,7 @@ import errno
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import math
 from pathlib import Path
 import re
 import secrets
@@ -88,6 +89,22 @@ class _FinishedFeedbackReader:
 
 
 _FINISHED_FEEDBACK_READER=_FinishedFeedbackReader()
+
+
+def _usable_retry_frame(frame):
+    # Both adapters supply a host-readable sequence and finite joint positions.
+    # A connected transport alone cannot supply a renderable hand pose.
+    if not isinstance(frame,dict) or type(frame.get('seq')) is not int:return False
+    joints=frame.get('joints')
+    if not isinstance(joints,list) or not joints:return False
+    seen=set()
+    for joint in joints:
+        if not isinstance(joint,dict):return False
+        nid=joint.get('nid');position=joint.get('position_rad')
+        if (type(nid) is not int or nid in seen or type(position) not in (float,int)
+                or not -math.inf<position<math.inf):return False
+        seen.add(nid)
+    return True
 
 
 class Controller:
@@ -1452,7 +1469,7 @@ class Controller:
                     self.feedback_sessions[generation]=dict(serial=command.get('serial'),thread=thread,
                         worker_closed=False,transport_closed=False,reader_finished=False)
                     from contextlib import nullcontext
-                    guard=getattr(self,'_parameter_reconnect_guard',None)
+                    guard=getattr(self,'_feedback_open_guard',None)
                     with guard() if callable(guard) else nullcontext():thread.start()
                 except Exception as error:
                     # No transport was opened. Retire only this new attempt,
@@ -1564,8 +1581,31 @@ class Controller:
 
     def event(self, event, generation):
         with self.lock:
-            if 'hardware' in event:event=dict(event,hardware=self._hardware_event(event,generation))
             kind = event.get('type')
+            feedback_record=getattr(self,'feedback_sessions',{}).get(generation)
+            if feedback_record and feedback_record.get('retry_profile'):
+                # Check before processing a lease acknowledgement, changing a
+                # journal or saving a profile. A foreign reader cannot confirm
+                # either its claimed serial or this reader's cleanup.
+                expected=feedback_record['retry_profile']
+                serial=feedback_record['serial']
+                if (feedback_record.get('identity_mismatch')
+                        or event.get('device_id',serial)!=serial
+                        or kind=='identity' and (event.get('profile')!=expected or event.get('device_id')!=serial)
+                        or kind=='state' and (event.get('device_id')!=serial
+                            or feedback_record.get('identity')!=dict(serial=serial,profile=expected))):
+                    feedback_record['identity_mismatch']=True
+                    if generation==self.generation:
+                        self.state.update(connection='error',message='重连设备身份不符 / Reconnected hand identity differs')
+                        self.clear_live()
+                    return
+                if kind=='state' and event.get('connection')=='connected':
+                    metrics=event.get('metrics') or {}
+                    age=metrics.get('age_ms')
+                    if (type(age) not in (int,float) or not 0<=age<math.inf
+                            or not _usable_retry_frame(event.get('latest'))):
+                        event=dict(event,metrics=dict(metrics,age_ms=None),latest=None)
+            if 'hardware' in event:event=dict(event,hardware=self._hardware_event(event,generation))
             if kind=='motion_report':
                 report=event['report']
                 if not re.fullmatch('[a-f0-9]{32}',report.get('id','')):raise ValueError('Invalid motion report id')
@@ -1593,7 +1633,6 @@ class Controller:
             # Late close acknowledgements still belong to the old serial. They
             # may confirm that stop, but must never revive the new connection.
             if event.get('device_id'):self.session_devices[generation]=event['device_id']
-            feedback_record=getattr(self,'feedback_sessions',{}).get(generation)
             if kind=='identity' and feedback_record is not None:
                 if feedback_record.get('serial') is None:feedback_record['serial']=event.get('device_id')
                 feedback_record['identity']=dict(serial=event.get('device_id'),profile=event.get('profile'))
@@ -1700,7 +1739,7 @@ class Controller:
                     self.state['recording']['active'] = False
                     self.clear_live()
 
-    def stop_feedback_confirmed(self,generation,serial,timeout=8.,*,allow_unidentified=False):
+    def stop_feedback_confirmed(self,generation,serial,timeout=8.,*,allow_unidentified=False,before_disconnect=None):
         """Release exactly one inactive feedback reader, preserving uncertainty."""
         with self.lock:
             record=self.feedback_sessions.get(generation)
@@ -1717,7 +1756,9 @@ class Controller:
             thread=record['thread']
             # Validation and the exact stop request share Controller.lock.
             # A delayed scoped click cannot disconnect a replacement owner.
-            if not retry:self.action(dict(name='disconnect'))
+            if not retry:
+                if before_disconnect is not None:before_disconnect()
+                self.action(dict(name='disconnect'))
         thread.join(timeout)
         if not thread.is_alive() and record.get('reader_finished') and not record.get('transport_closed'):
             original=record.get('client')
@@ -1822,10 +1863,14 @@ class Handler(BaseHTTPRequestHandler):
                 switch=self.server.controller.connection_switch
                 state=self.server.controller.snapshot();result=state['connection_switch']
                 if result.get('request_id')!=query['request_id'][0]:raise ValueError('Switch request is not current')
-                return self.reply(200,dict(connection_switch={key:result.get(key) for key in (
-                    'busy','phase','request_id','attempt_id','target','source','receipt','error','cleanup_error','source_released','unchanged')}))
+                payload=dict(connection_switch={key:result.get(key) for key in (
+                    'busy','phase','request_id','attempt_id','target','source','receipt','error','cleanup_error','source_released','unchanged')})
             except (ValueError,TypeError) as error:return self.reply(400,dict(error=str(error)))
             except Exception:return self.reply(503,dict(error='Switch result unavailable'))
+            # The POST completing cancels its parallel progress poll. Once a
+            # body write starts, do not send a second response on that socket.
+            try:return self.reply(200,payload)
+            except ConnectionError:return
         if url.path=='/api/task-view':
             try:
                 from task_view import scope

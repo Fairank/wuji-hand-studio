@@ -4,6 +4,7 @@ Both paths update display kinematics only. SDK targets are not projected,
 filtered or sent to a device by this renderer.
 """
 import io
+import preview_bundle
 import hashlib
 import json
 from collections import deque
@@ -294,8 +295,25 @@ def _idle_meta(state, profile_id, markers):
                 preview_only=True, no_physics_step=True, no_motion_commands=True)
 
 
+def _loading_still(state):
+    # Only the empty virtual view at its original camera has a build-time
+    # equivalent. Never reuse a device, playback, glove or selected-joint frame.
+    if (not state.get('virtual_preview_idle') or state.get('display_selected') is not None
+            or state.get('camera', DEFAULT_CAMERA) != DEFAULT_CAMERA):
+        return None
+    name = (state.get('device_profile') or {}).get('id')
+    still = preview_bundle.STILLS.get(name)
+    if still is None:
+        return None
+    image, markers = still
+    meta = _idle_meta(state, name, [dict(marker) for marker in markers])
+    meta.pop('rendered_monotonic')
+    meta['model_loading'] = True
+    return image, meta
+
+
 class PoseView:
-    def __init__(self, controller):
+    def __init__(self, controller, *, render_once=False):
         self.controller = controller
         self.lock = threading.Lock()
         self.jpeg = None
@@ -303,7 +321,12 @@ class PoseView:
         self.demonstration_views={}
         self.demand=threading.Event();self.requested_until=0.
         self.meta = dict(ready=False, mode='loading', message='正在载入原生左手模型', joints=[], render_hz=0)
-        threading.Thread(target=self.run, daemon=True).start()
+        if render_once:
+            # Package generation uses the identical renderer on the build thread.
+            self.requested_until = math.inf
+            self.run(once=True)
+        else:
+            threading.Thread(target=self.run, daemon=True).start()
 
     def get(self,*,teleoperation=None,profile=None,display=None):
         if display is not None and (profile is None or display not in ('feedback','preview')):
@@ -324,9 +347,17 @@ class PoseView:
                 if self.virtual_view is None:self.virtual_view=PoseView(VirtualPoseSource(self.controller))
                 viewer=self.virtual_view
             return viewer.get()
+        # Do not nest the display and controller locks or add a snapshot on
+        # the live path. A rapid second selection can bypass a slow GL setup.
+        still = None
+        if (self.meta.get('mode') == 'loading' and isinstance(self.controller, VirtualPoseSource)
+                and preview_bundle.STILLS):
+            still = _loading_still(self.controller.snapshot())
         with self.lock:
             self.requested_until=time.monotonic()+.5
             self.demand.set()
+            if still is not None and self.meta.get('mode') == 'loading':
+                return still
             meta = _target_frame_meta(self.meta,time.monotonic())
             if meta.get('ready') and isinstance(self.controller,DemonstrationPoseSource):
                 current=self.controller.snapshot()
@@ -356,7 +387,7 @@ class PoseView:
                 self.demand.clear()
             self.demand.wait()
 
-    def run(self):
+    def run(self, *, once=False):
         renderer = None
         try:
             self.wait_for_demand()
@@ -365,7 +396,9 @@ class PoseView:
             from PIL import Image
             from device_profiles import load_native_model,FirstGenerationPreview
             profile_id=self.controller.snapshot().get('device_profile',{}).get('id','hand2_left')
-            m = load_native_model(profile_id)
+            virtual = isinstance(self.controller, VirtualPoseSource)
+            load_model = preview_bundle.virtual_model if virtual else load_native_model
+            m = load_model(profile_id)
             d = mj.MjData(m)
             finish = _prepare_display(m, profile_id)
             with _RENDERER_LIFECYCLE_LOCK:
@@ -385,7 +418,6 @@ class PoseView:
                 raise ValueError('Expected native 20-axis left model')
             # One display worker owns one context. Don't build a gesture solver
             # (including SciPy's four opposition fits) to view a glove.
-            virtual = isinstance(self.controller, VirtualPoseSource)
             library = None
             last_pixels = None
             # One neutral JPEG per native profile, no extra models, GL contexts
@@ -419,7 +451,7 @@ class PoseView:
                     with _RENDERER_LIFECYCLE_LOCK:
                         renderer.close()
                         renderer = None
-                    profile_id=new_profile;m=load_native_model(profile_id);d=mj.MjData(m)
+                    profile_id=new_profile;m=load_model(profile_id);d=mj.MjData(m)
                     finish = _prepare_display(m, profile_id)
                     with _RENDERER_LIFECYCLE_LOCK:
                         renderer=mj.Renderer(m,height=560,width=760)
@@ -588,6 +620,8 @@ class PoseView:
                         self.jpeg = jpeg
                         last_pixels = pixels
                     self.meta=meta
+                if once:
+                    return
                 period = .04 if target and meta.get('ready') else .05
                 time.sleep(max(0, period-(time.monotonic()-tick)))
         except Exception as error:
