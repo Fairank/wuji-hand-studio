@@ -5,11 +5,74 @@ from types import SimpleNamespace as N
 from unittest.mock import Mock,patch
 
 from console_server import Handler
+from demonstration_scope import DemonstrationScope,demonstration_state
 from pose_view import DemonstrationPoseSource,PoseView,VirtualPoseSource
 from device_profiles import PROFILES
 
 
 class DisplayRouteTests(unittest.TestCase):
+    def _finishing_demo(self,now):
+        profile='hand2_left'
+        scope=DemonstrationScope()
+        scope.command(dict(name='demo_start',display_profile=profile,action='dance_jellyfish',speed=4,cycles=1))
+        now.return_value=3.95
+        before=scope.snapshot(profile)
+        now.return_value=4.
+        current=demonstration_state({},profile,scope.snapshot(profile),'preview')
+        source=DemonstrationPoseSource(N(demonstration_snapshot=Mock(return_value=current)),profile,'preview')
+        with patch('pose_view.threading.Thread'):
+            view=PoseView(source)
+        view.jpeg=b'synthetic-running-frame'
+        view.meta=dict(ready=True,mode='demo',device_profile=profile,device_id=None,
+                       demonstration_profile=profile,demonstration_display='preview',view_source='preview',
+                       playback=before,rendered_monotonic=3.95)
+        return view,current
+
+    def test_only_signal_natural_finish_while_waiting_for_the_terminal_render(self):
+        with patch('demo_player.time.monotonic',return_value=0.) as now:
+            view,current=self._finishing_demo(now)
+            self.assertEqual(current['playback']['elapsed_s'],16.)
+            jpeg,meta=view.get()
+            self.assertIs(meta.get('demo_final_pending'),True)
+            self.assertFalse(meta['ready'])
+            self.assertEqual(meta['mode'],'loading')
+            self.assertEqual(jpeg,view.jpeg)
+            self.assertTrue(meta['playback']['running'])
+            self.assertAlmostEqual(meta['playback']['elapsed_s'],15.8)
+            self.assertNotIn('demo_final_pending',view.meta)
+            view.meta.update(playback=current['playback'],rendered_monotonic=4.)
+            _,final=view.get()
+            self.assertTrue(final['ready'])
+            self.assertNotIn('demo_final_pending',final)
+
+    def test_no_finish_marker_for_pause_stop_replacement_or_unusable_cache(self):
+        with patch('demo_player.time.monotonic',return_value=0.) as now:
+            view,current=self._finishing_demo(now)
+            for target,changes in (
+                (current['playback'],dict(elapsed_s=15.9)),  # explicit pause
+                (current['playback'],dict(active=False)),   # stop at the end
+                (current['playback'],dict(run_id='another-run')),
+                (current['playback'],dict(action='fist')),
+                (current['playback'],dict(display_profile='hand2_right')),
+                (current['playback'],dict(cycles=0)),
+                (current['playback'],dict(elapsed_s=float('inf'))),
+                (current,dict(device_profile=dict(id='hand1_left'))),
+                (current,dict(demonstration_display='feedback')),
+                (current,dict(view_source='feedback')),
+                (view.meta['playback'],dict(elapsed_s=16.)),
+                (view.meta,dict(mode='error')),
+                (view.meta,dict(ready=False)),
+                (view.meta,dict(rendered_monotonic=2.99)),
+                (view.meta,dict(rendered_monotonic=4.01)),
+                (view.meta,dict(rendered_monotonic=float('nan'))),
+            ):
+                with self.subTest(changes=changes),patch.dict(target,changes):
+                    self.assertNotIn('demo_final_pending',view.get()[1])
+            with patch.object(view,'jpeg',None):
+                self.assertNotIn('demo_final_pending',view.get()[1])
+            with patch.object(view.controller,'display',None):
+                self.assertNotIn('demo_final_pending',view.get()[1])
+
     def test_new_request_cannot_publish_previous_device_cached_frame(self):
         current=dict(device_profile={'id':'hand2_left'},device_id='WH_SYNTHETIC_B',
                      demonstration_display='feedback',view_source='feedback')

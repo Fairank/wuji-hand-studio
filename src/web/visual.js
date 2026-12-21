@@ -68,6 +68,33 @@
       proof.profile??null,proof.bridge_session_id??null,proof.glove_serial??null,proof.sdk_user_id??null,
       proof.source_context_sha256??null,meta?.feedback?.device_id??null]);
   }
+  // A finite demo can finish between the state read, render and image decode.
+  // Keep only the already painted preview while the two readers catch up.
+  function waitingForFinalPose(meta){
+    const shown=viewStatus.meta;
+    if(!hasImage||viewStatus.kind!=='ready'||shown?.mode!=='demo'||
+       !Number.isFinite(viewStatus.paintedAt)||performance.now()-viewStatus.paintedAt>=750)return false;
+    const profile=demonstrationProfile();
+    if(!profile||demonstrationMode()!=='preview'||lastImageScope!==imageScope(shown)||
+       meta.device_profile!==profile||meta.demonstration_profile!==profile||
+       meta.demonstration_display!=='preview'||meta.view_source!=='preview'||meta.device_id!=null)return false;
+    const last=shown.playback,run=state.demonstration_playback?.[profile],frame=meta.playback;
+    if(last?.running!==true||!last.run_id||!last.action||!Number.isSafeInteger(last.cycles)||last.cycles<1||
+       !Number.isFinite(last.duration_s)||last.duration_s<=0)return false;
+    const end=last.duration_s*last.cycles;
+    const same=p=>p?.active===true&&p.hardware_motion===false&&p.display_profile===profile&&
+      p.run_id===last.run_id&&p.action===last.action&&p.cycles===last.cycles&&p.duration_s===last.duration_s&&
+      Number.isFinite(p.elapsed_s)&&p.elapsed_s>=0&&(p.running===true?p.elapsed_s<end:p.running===false&&p.elapsed_s===end);
+    if(!same(last)||!same(run)||!same(frame))return false;
+    const pending=meta.mode==='loading'&&meta.ready===false&&meta.demo_final_pending===true&&frame.running;
+    const outOfStep=meta.mode==='demo'&&meta.ready===true&&frame.running!==run.running;
+    if(!pending&&!outOfStep)return false;
+    if(run.running&&!viewStatus.refreshRequested){
+      viewStatus.refreshRequested=true;
+      window.WujiConnection?.refresh?.().catch(()=>{});
+    }
+    return true;
+  }
   function discardImage(){hasImage=false;lastImageMode=null;lastImageScope=null;byId('pose-image').removeAttribute('src');}
   function syncSource(next){
     const key=stateScope(next),sameService=!serviceOffline&&state?.csrf===next?.csrf;
@@ -162,7 +189,9 @@
   async function showFrame(payload, current, started=performance.now(), deadline=started+2500, signal=null) {
     if(!current())return;
     const meta=payload?.meta||{},service=typeof state?.csrf==='string'&&state.csrf?state.csrf:null;
-    if(!service||payload?.service_token!==service||!payloadMatches(meta)){discardImage();clearVisual(text('设备已切换，等待新画面','Device changed; waiting for a new view'),'unavailable',meta);return;}
+    const trusted=service&&payload?.service_token===service,matched=trusted&&payloadMatches(meta);
+    if(trusted&&(!matched||meta.demo_final_pending===true)&&waitingForFinalPose(meta))return;
+    if(!matched){discardImage();clearVisual(text('设备已切换，等待新画面','Device changed; waiting for a new view'),'unavailable',meta);return;}
     const scope=imageScope(meta);
     if(hasImage&&lastImageScope!==scope){discardImage();viewStatus={kind:'loading',message:text('正在准备画面','Preparing view'),meta};renderStatus();}
     if(meta.mode==='glove_live'&&(meta.feedback?.stale!==false||meta.source_seq==null)){clearVisual(meta.message||'实机反馈已过期','stale',meta);return;}
@@ -177,10 +206,16 @@
       try{await decodeFrame(decoded,signal,expires);}catch(error){if(['AbortError','TimeoutError'].includes(error.name))throw error;throw new Error(text('画面图像无法解码：','View image could not be decoded: ')+String(error.message||error));}finally{if(decodedImage===decoded)decodedImage=null;}
     }
     if(!current())return;
-    if(state?.csrf!==service||!payloadMatches(meta)||scope!==imageScope(meta)){discardImage();clearVisual(text('设备已切换，等待新画面','Device changed; waiting for a new view'),'unavailable',meta);return;}
+    const inScope=state?.csrf===service&&scope===imageScope(meta);
+    if(!inScope||!payloadMatches(meta)){
+      if(inScope&&waitingForFinalPose(meta))return;
+      discardImage();clearVisual(text('设备已切换，等待新画面','Device changed; waiting for a new view'),'unavailable',meta);return;
+    }
     if(performance.now()>=expires)throw frameExpired();
     if(!reuse)image.src=payload.image;
-    hasImage=true;lastImageMode=meta.mode;lastImageScope=scope;viewStatus={kind:'ready',meta};renderStatus();
+    hasImage=true;lastImageMode=meta.mode;lastImageScope=scope;viewStatus={kind:'ready',meta};
+    if(meta.mode==='demo')viewStatus.paintedAt=performance.now();
+    renderStatus();
     // The dock hides both diagnostics. A floating panel still needs them.
     if(virtualTeleoperation()&&byId('joint-grid').closest?.('#page-glove'))return;
     const rates=new Map((meta.feedback?.joint_rates||[]).map(r=>[r.nid,r]));

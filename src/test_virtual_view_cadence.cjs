@@ -33,7 +33,18 @@ function fixture(mode='glove_preview'){
  const emit=(name,detail)=>listeners[name]({detail});
  const document={documentElement:{lang:'en'},body:{dataset:{page:'glove'}},hidden:false,getElementById:get,
   addEventListener:listen,createElement:()=>new Element()};
+ let refreshes=0;
  const window={addEventListener:listen};
+ if(mode==='demo'){
+  location.hash='#library';document.body.dataset.page='library';
+  get('mode-preview').setAttribute('aria-pressed','true');
+  window.WujiDemonstration={profile:()=>state.device_profile.id};
+  window.WujiConnection={refresh:async()=>{refreshes++;}};
+  response.run={active:true,running:true,run_id:'dance-1',action:'dance_jellyfish',elapsed_s:15.8,
+   duration_s:16,cycles:1,display_profile:'hand2_left',hardware_motion:false};
+  response.extra={};
+  state.demonstration_playback={hand2_left:{...response.run}};state.view_source='preview';
+ }
  const setTimer=(fn,ms=0)=>{timers.set(++id,{fn,at:now+ms});return id;};
  const wait=ms=>new Promise(resolve=>setTimer(resolve,ms));
  const context={document,window,location,performance:{now:()=>now},AbortController,AbortSignal,URLSearchParams,
@@ -44,7 +55,10 @@ function fixture(mode='glove_preview'){
    reads.push(now);
    const meta={ready:true,mode:response.mode,device_profile:state.device_profile.id,view_source:state.view_source,
     joints:Array.from({length:20},(_,index)=>({index,label:'J'+index,nid:index,status:'demo'})),feedback:{}};
-   if(meta.mode==='glove_preview'){
+   if(mode==='demo'){
+    Object.assign(meta,{demonstration_profile:'hand2_left',demonstration_display:'preview',
+     playback:{...response.run}},response.extra);
+   }else if(meta.mode==='glove_preview'){
     const g=state.glove;
     Object.assign(meta,{frame_age_ms:response.age,frame_timeout_ms:250,glove_seq:reads.length,
      target_frame:{source:'official_sdk',profile:g.profile,bridge_session_id:g.session_id,glove_serial:g.glove_serial,
@@ -71,8 +85,72 @@ function fixture(mode='glove_preview'){
  function publish(){emit('console-state',structuredClone(state));}
  if(mode==='virtual_idle')state.glove={busy:false,connection:'disconnected'};
  publish();
- return {reads,draws,decodes,state,response,advance,emit,get,location,document,publish,rows:()=>rows};
+ return {reads,draws,decodes,state,response,advance,emit,get,location,document,publish,rows:()=>rows,refreshes:()=>refreshes};
 }
+
+const completeRun={running:false,elapsed_s:16};
+function checkPose(f,src){
+ assert.equal(f.get('pose-image').src,src);
+ assert.equal(f.get('pose-image').hidden,false);
+ assert.equal(f.get('pose-unavailable').hidden,true);
+ assert.equal(f.get('screen').dataset.viewStatus,'ready');
+}
+
+test('natural end waits for a decoded final frame, including when the renderer leads the state',async()=>{
+ const f=fixture('demo');await f.advance(10);checkPose(f,'data:synthetic-A');
+ Object.assign(f.response.extra,{ready:false,mode:'loading',demo_final_pending:true});
+ f.response.image='data:obsolete';await f.advance(59);checkPose(f,'data:synthetic-A');
+ f.response.extra={};Object.assign(f.response.run,completeRun);f.response.image='data:final';
+ await f.advance(261);checkPose(f,'data:synthetic-A');
+ assert.deepEqual(f.decodes,['data:synthetic-A']);assert.equal(f.refreshes(),1);
+ Object.assign(f.state.demonstration_playback.hand2_left,completeRun);f.publish();
+ f.response.decode=23;await f.advance(310);checkPose(f,'data:synthetic-A');
+ await f.advance(327);checkPose(f,'data:final');
+ assert.deepEqual(f.draws.map(r=>r[1]),['data:synthetic-A','data:final']);
+});
+
+test('the state can finish before a reply or while the previous moving image decodes',async()=>{
+ for(const at of [12,58]){
+  const f=fixture('demo');await f.advance(10);
+  f.response.image='data:late';f.response.decode=17;await f.advance(at);
+  Object.assign(f.state.demonstration_playback.hand2_left,completeRun);f.publish();
+  await f.advance(87);checkPose(f,'data:synthetic-A');
+  Object.assign(f.response.run,completeRun);f.response.image='data:final';
+  await f.advance(120);checkPose(f,'data:final');
+  assert.deepEqual(f.draws.map(r=>r[1]),['data:synthetic-A','data:final']);
+ }
+});
+
+test('a missed state refresh cannot hide sustained disagreement or repeat the refresh',async()=>{
+ const f=fixture('demo');await f.advance(10);
+ Object.assign(f.response.run,completeRun);await f.advance(475);
+ checkPose(f,'data:synthetic-A');await f.advance(1060);
+ assert.equal(f.refreshes(),1);assert.equal(f.get('pose-image').hidden,true);
+ assert.equal(f.get('pose-unavailable').hidden,false);
+});
+
+test('pause, stop, replay, wrong source, failed rendering and offline events still retire the frame',async()=>{
+ for(const change of [
+  f=>Object.assign(f.response.run,{elapsed_s:9}),
+  f=>Object.assign(f.response.run,{cycles:0}),
+  f=>Object.assign(f.response.run,{run_id:'other'}),
+  f=>Object.assign(f.response.run,{action:'fist'}),
+  f=>Object.assign(f.response.run,{display_profile:'hand2_right'}),
+  f=>Object.assign(f.response.extra,{mode:'loading',ready:false}),
+  f=>Object.assign(f.response.extra,{mode:'error',ready:false}),
+  f=>Object.assign(f.response.extra,{demonstration_display:'feedback'}),
+  f=>{f.response.token='replacement';},
+  f=>{f.state.demonstration_playback.hand2_left.active=false;f.publish();},
+  f=>{f.state.demonstration_playback.hand2_left.run_id='replay';f.publish();},
+  f=>{f.get('mode-preview').setAttribute('aria-pressed','false');f.publish();},
+  f=>{f.emit('console-offline');}
+ ]){
+  const f=fixture('demo');await f.advance(10);checkPose(f,'data:synthetic-A');
+  Object.assign(f.response.run,completeRun);change(f);await f.advance(80);
+  assert.notEqual(f.get('screen').dataset.viewStatus,'ready',String(change));
+  assert.equal(f.get('pose-unavailable').hidden,false,String(change));
+ }
+});
 
 test('only the certified virtual source uses a 40ms request budget and avoids hidden joint work',async()=>{
  const f=fixture();await f.advance(8);const initial=f.rows();

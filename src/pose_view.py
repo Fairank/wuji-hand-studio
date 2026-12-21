@@ -259,6 +259,31 @@ class DemonstrationPoseSource:
                 else self.controller.demonstration_snapshot(self.profile_id,display=self.display))
 
 
+def _demo_final_pending(meta,current,profile):
+    """Only a finite local preview that reached its exact end, never a pause."""
+    before=meta.get('playback') or {}
+    after=current.get('playback') or {}
+    if not (meta.get('ready') is True and meta.get('mode')=='demo'
+            and meta.get('demonstration_profile')==current.get('demonstration_profile')==profile
+            and before.get('display_profile')==after.get('display_profile')==profile
+            and before.get('active') is after.get('active') is True
+            and before.get('running') is True and after.get('running') is False):
+        return False
+    for key in ('run_id','action'):
+        value=before.get(key)
+        if not isinstance(value,str) or not value or value!=after.get(key):return False
+    cycles=after.get('cycles')
+    duration=after.get('duration_s')
+    rendered=meta.get('rendered_monotonic')
+    elapsed=before.get('elapsed_s')
+    end=after.get('elapsed_s')
+    return (type(cycles) is int and cycles>0 and type(before.get('cycles')) is int and before['cycles']==cycles
+            and all(type(v) in (int,float) and math.isfinite(v)
+                    for v in (rendered,elapsed,end,duration,before.get('duration_s')))
+            and 0<=time.monotonic()-rendered<=1
+            and before['duration_s']==duration>0 and 0<=elapsed<end==duration*cycles)
+
+
 def _target_frame_meta(meta, now):
     """The displayed target keeps its own source deadline, even in the cache."""
     meta=dict(meta)
@@ -371,6 +396,12 @@ class PoseView:
                 rendered=(meta.get('device_profile'),meta.get('device_id'),
                           meta.get('demonstration_display'),meta.get('view_source'),playback_scope(meta))
                 if rendered!=expected:
+                    # A state read can finish the run before the next render.
+                    # Signal the handoff without publishing the cached JPEG as current.
+                    if (self.jpeg and self.controller.display=='preview'
+                            and rendered[:4]==expected[:4]==(self.controller.profile_id,None,'preview','preview')
+                            and _demo_final_pending(meta,current,self.controller.profile_id)):
+                        meta['demo_final_pending']=True
                     meta.update(ready=False,mode='loading',message='设备已切换，等待新画面 / Device changed; waiting for a new view')
             if meta.get('ready') and time.monotonic()-meta.get('rendered_monotonic', 0) > 1:
                 meta.update(ready=False, mode='stale', message='三维渲染已中断，画面不再代表当前姿态')
