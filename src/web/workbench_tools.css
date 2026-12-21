@@ -1,6 +1,7 @@
 /* Scoped to the opt-in tools and existing workbench sheet. */
 html body #wt-entry{display:flex;flex-wrap:wrap;margin-top:10px;gap:8px}
 html body #wt-entry button{width:100%;min-height:36px}
+html body #offline-tools .lab-actions{display:flex;gap:10px;flex-wrap:wrap}
 html body #offline-tools{display:grid;gap:10px;justify-items:start;padding:16px}
 html body #offline-tools p{margin:0;line-height:1.6;color:var(--dg-text-2,inherit)}
 html body #offline-tools h3{margin:0}

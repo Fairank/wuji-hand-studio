@@ -9,11 +9,15 @@
   if(tag==='button')node.type='button';parent.append(node);return node;
  }
  const area=el($('settings-devices'),'section','offline-tools');area.className='wb-card';
- const title=el(area,'h3'),copy=el(area,'p'),open=el(area,'button','offline-open'),reason=el(area,'p');
+ const title=el(area,'h3'),copy=el(area,'p'),buttons=el(area,'div');
+ buttons.className='lab-actions';
+ const open=el(buttons,'button','offline-open'),live=el(buttons,'button','physics-open'),reason=el(area,'p');
  const dock=el($('home-device-history'),'div','wt-entry');
  const check=el(dock,'button','health-open');
  const health=Sheet.create({id:'health-sheet',title:'Diagnostics'});
  const lab=Sheet.create({id:'offline-sheet',title:'Offline'});
+ const physics=Sheet.create({id:'physics-sheet',title:'MuJoCo'});
+ let stream=null;
  const bar=el(health.body,'div','health-bar'),again=el(bar,'button','health-refresh'),stamp=el(bar,'span');
  stamp.setAttribute('role','status');
  const summary=el(health.body,'div','health-summary'),actions=el(health.body,'div','health-actions');
@@ -30,33 +34,40 @@
    !inv.snapshot()?.devices?.some(d=>d.in_use);
  }
  function availability(){
-  if(!lab.element.open&&$('page-settings')?.hidden)return;
-  const allowed=idle();open.disabled=!allowed||held;
+  if(!lab.element.open&&!physics.element.open&&$('page-settings')?.hidden)return;
+  const allowed=idle();live.disabled=open.disabled=!allowed||held;
   reason.hidden=allowed;
   reason.textContent=allowed?'':t('服务就绪且实物会话结束后可用。','Available when the service is ready and physical sessions have ended.');
-  if(!allowed&&lab.element.open)lab.close();
+  if(!allowed){lab.close();physics.close()}
  }
  function labels(){
   title.textContent=t('离线实验室','Offline lab');
-  copy.textContent=t('模拟连接、掉线与恢复，回放 20 轴动作，或对比本地反馈记录。','Simulate connection and loss, replay 20 axes or compare a local log.');
-  open.textContent=t('打开离线实验室','Open offline lab');
+  copy.textContent=t('模拟连接与恢复、回放 20 轴动作、对比反馈记录，或在 MuJoCo 中测试按键动作。','Simulate connections, replay 20 axes, compare logs or test a key press in MuJoCo.');
+  open.textContent=t('连接与轨迹回放','Connection and replay');
+  live.textContent=t('实时仿真','Live simulation');
   check.textContent=t('一键诊断','Quick check');again.textContent=t('重新诊断','Refresh');
   network.textContent=t('检查网卡','Network');doctor.textContent=t('官方诊断','Official diagnostics');find.textContent=t('继续查找','Find more');
   const closeLabel=t('关闭','Close');
   health.setLabels({title:t('连接诊断','Connection diagnostics'),description:t('只读检查当前连接条件和上次固件记录。','Read-only checks of connectivity and last firmware records.'),closeLabel});
+  physics.setLabels({title:t('MuJoCo · 实时仿真','MuJoCo · Live simulation'),description:t('Hand 2 beta2 · 用食指按压弹簧键，仅在本机仿真。','Hand 2 beta2 · Simulate an index finger pressing a spring key locally.'),closeLabel});
   lab.setLabels({title:title.textContent,description:t('仅模拟，不连接或控制实物。关闭后清空本次数据。','Simulation only. No device control. Closing clears this session.'),closeLabel});
   availability();
  }
  function release(){
-  if(lab.element.open)return;
+  if(lab.element.open||physics.element.open)return;
+  stream?.destroy();stream=null;
+  physics.body.replaceChildren();
   lab.body.replaceChildren();
   if(held){held=false;inv.resumeDiscovery('offline-lab');availability()}
  }
  lab.element.addEventListener('close',release);
- open.onclick=async()=>{
-  if(!idle()||lab.element.open||held)return;
+ physics.element.addEventListener('close',release);
+ live.onclick=()=>enter(true);
+ open.onclick=()=>enter(false);
+ async function enter(simulate){
+  if(!idle()||lab.element.open||physics.element.open||held)return;
   const controller=state.csrf,networkId=state.official_viz?.network_revision,before=reads,at=view;
-  inv.pauseDiscovery('offline-lab');held=true;open.disabled=true;
+  inv.pauseDiscovery('offline-lab');held=true;live.disabled=open.disabled=true;
   try{
    await inv.refresh();
    if(at!==view||!idle()||state.csrf!==controller||state.official_viz?.network_revision!==networkId||
@@ -65,12 +76,17 @@
     release();reason.hidden=false;reason.textContent=t('暂时无法核对设备任务，请重新尝试。','Cannot verify active tasks. Try again.');return;
    }
 
+   if(simulate){
+    physics.open();
+    stream=window.WujiPhysicsBridge.start(physics.body,controller);
+    return;
+   }
    const frame=document.createElement('iframe');
    frame.title=title.textContent;frame.setAttribute('sandbox','allow-scripts allow-downloads');
    frame.src='/offline_lab.html?lang='+t('zh','en')+'&theme='+(document.documentElement.dataset.theme==='dark'?'dark':'light');
    lab.body.replaceChildren(frame);lab.open();
-  }catch{release();reason.hidden=false;reason.textContent=t('实验室未能打开，请重新尝试。','Unable to open. Try again.')}
- };
+  }catch{physics.close();release();reason.hidden=false;reason.textContent=t('实验室未能打开，请重新尝试。','Unable to open. Try again.')}
+ }
  function cancel(){
   epoch++;job?.abort();job=null;again.disabled=false;summary.replaceChildren();
   stamp.textContent=t('状态已变化，请重新诊断。','State changed. Refresh to check again.');
@@ -130,13 +146,13 @@
  find.onclick=()=>{health.close();inv.findMore()};
  window.addEventListener('console-state',e=>{
   const next=e.detail;
-  if(next?.csrf!==state?.csrf||next?.official_viz?.network_revision!==state?.official_viz?.network_revision)cancel();
+  if(next?.csrf!==state?.csrf||next?.official_viz?.network_revision!==state?.official_viz?.network_revision){cancel();physics.close();lab.close()}
   state=next;availability();
  });
  window.addEventListener('console-offline',()=>{state=null;cancel();availability()});
  window.addEventListener('device-inventory-update',()=>{reads++;availability()});
  for(const name of ['connection-switch-update','device-use-update'])window.addEventListener(name,availability);
  window.addEventListener('wuji-language',()=>{labels();if(health.element.open){cancel();diagnose()}});
- window.addEventListener('workspace-page',e=>{view++;if(e.detail==='settings'){if(inv.snapshot()?.devices?.some(d=>d.in_use))void inv.refresh();availability()}if(e.detail!=='settings'&&lab.element.open)lab.close();if(e.detail!=='home'&&health.element.open)health.close()});
+ window.addEventListener('workspace-page',e=>{view++;if(e.detail==='settings'){if(inv.snapshot()?.devices?.some(d=>d.in_use))void inv.refresh();availability()}if(e.detail!=='settings'){lab.close();physics.close()}if(e.detail!=='home'&&health.element.open)health.close()});
  labels();
 })();
