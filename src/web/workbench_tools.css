@@ -1,10 +1,108 @@
 /* Scoped to the opt-in tools and existing workbench sheet. */
-html body #wt-entry{display:flex;flex-wrap:wrap;margin-top:10px;gap:8px}
-html body #wt-entry button{width:100%;min-height:36px}
-html body #offline-tools .lab-actions{display:flex;gap:10px;flex-wrap:wrap}
-html body #offline-tools{display:grid;gap:10px;justify-items:start;padding:16px}
-html body #offline-tools p{margin:0;line-height:1.6;color:var(--dg-text-2,inherit)}
-html body #offline-tools h3{margin:0}
+/* The same device catalogue owns both discovery and diagnosis. */
+html body #page-home #device-inventory .di-scan-controls{flex-wrap:wrap;align-items:center;gap:8px}
+html body #page-home #health-open{white-space:nowrap;min-height:36px;padding:7px 12px;border:1px solid var(--ui-line);border-radius:9px;background:var(--ui-card);color:var(--ui-ink);font-size:12px}
+html body #page-home #health-open:hover{background:var(--ui-hover)}
+html body #page-home #device-inventory .di-description{max-width:48ch}
+html body #page-home #device-inventory .di-heading>div:first-child{min-width:0;flex:1 1 280px}
+html body #page-home #device-inventory .di-heading{flex-wrap:wrap;gap:14px}
+html body #page-home #device-inventory .di-heading .di-scan-controls{max-width:100%;margin-left:auto}
+html body :is(#page-records,#page-glove,#page-home) :is(#health-open,#offline-open):focus-visible{outline:2px solid var(--ui-blue);outline-offset:3px}
+
+/* Local history remains usable while playback is locked by a physical session. */
+html body #page-records>.page-body{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);align-items:start;gap:16px}
+html body #page-records>.page-body>:is(.hardware-controls,.panel,#offline-tools){
+ box-sizing:border-box;min-width:0;margin:0;padding:20px 22px;border:1px solid var(--ui-line);
+ border-radius:16px;background:var(--ui-card);box-shadow:none;color:var(--ui-ink);
+}
+html body #page-records>.page-body>:is(.hardware-controls,#offline-tools){grid-column:1/-1}
+html body #page-records>.page-body>.panel{align-self:stretch}
+html body #page-records>.page-body>:is(.hardware-controls,.panel,#offline-tools)>:is(h2,h3){
+ color:var(--ui-ink);font-size:16px;line-height:1.5;font-weight:600;margin:0;
+}
+html body #page-records :is(#motion-history-summary,.hint,#sessions,#activity){overflow-wrap:anywhere;color:var(--ui-sub)}
+html body #page-records #activity:empty::before{content:"暂无活动记录";font-size:13px}
+html[lang^=en] body #page-records #activity:empty::before{content:"No activity yet"}
+html body #page-records #offline-tools{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:5px 20px}
+html body #offline-tools p{margin:0;line-height:1.6;color:var(--ui-sub);grid-column:1;font-size:13px}
+html body #offline-tools #offline-reason{font-weight:500;color:var(--warning-ink)}
+html body #offline-tools #offline-open{
+ grid-column:2;grid-row:1/3;min-height:38px;padding:8px 16px;border:0;border-radius:10px;
+ background:var(--ui-blue);color:var(--ui-card);font-size:13px;font-weight:600;
+}
+html body #offline-tools #offline-open:disabled{background:var(--ui-fill);color:var(--ui-sub);opacity:1}
+html body #offline-tools #offline-open:enabled:hover{filter:brightness(.92)}
+@media(max-width:900px){
+ html body #page-records>.page-body{grid-template-columns:minmax(0,1fr)}
+}
+@media(max-width:600px){
+ html body #page-records #offline-tools{grid-template-columns:minmax(0,1fr)}
+ html body #offline-tools #offline-open{grid-column:1;grid-row:auto;margin-top:8px}
+}
+
+/* Put the model and its controls in the first viewport. Manual resizing wins. */
+html body #page-glove .glove-mode-bar{margin-bottom:0}
+html body #page-glove[data-teleop-mode=virtual][data-teleop-phase=idle]:has(#glove-start:not([hidden]):enabled) .device-use-context button[data-choose-only=true]{display:none}
+html body #page-glove[data-teleop-mode=virtual] .glove-display,
+html body #page-glove[data-teleop-mode=virtual] .glove-controls,
+html body #page-glove[data-teleop-mode=virtual] .glove-actionbar:not([data-quiet=true]){background:var(--ui-card);border-color:var(--ui-line)}
+html body #page-glove[data-teleop-mode=virtual] .device-use-context{border-color:var(--ui-line)}
+html body #page-glove[data-teleop-mode=virtual] #pose-console .camera-lens{
+ background:#101b2cdb;border:1px solid #ffffff33;box-shadow:none;gap:2px
+}
+html body #page-glove[data-teleop-mode=virtual] #pose-console .camera-lens button{
+ background:transparent;color:#eff5ff;border:0;box-shadow:none;padding:4px 11px;font-size:12px;min-height:30px
+}
+html body #page-glove[data-teleop-mode=virtual] #pose-console .camera-lens button:hover{background:#ffffff24}
+html body #page-glove[data-teleop-mode=virtual] #pose-console .pose-screen{background:linear-gradient(#243348,#162133)}
+html body #page-glove[data-teleop-mode=virtual] #pose-frame{background:#0e182dcc;font-size:11px}
+html body #page-glove[data-teleop-mode=virtual] .glove-display .vp-resize{background:var(--ui-card);color:var(--ui-sub)}
+html body #page-records>.page-body>.panel>h2{margin:0 0 10px}
+@media(min-width:701px) and (max-width:960px){
+ html body .app>.directory{align-items:center;gap:3px;padding:6px 8px}
+ html body .app>.directory>a[data-page]{min-height:36px;gap:5px;padding:7px 9px;font-size:12px}
+ html body .app>.directory .nav-advanced{margin:0;padding:0;border:0}
+ html body .app>.directory .experience-switcher{margin:0 0 0 auto;padding:0}
+ html body .app>.directory .experience-mode{margin:0}
+}
+@media(max-width:850px){
+ html body .app>.directory>a[data-page] svg{display:none}
+}
+@media(max-width:979px){
+ html body #page-glove[data-teleop-mode=virtual] #pose-console .pose-screen:not([data-vp-sized]){max-height:clamp(240px,calc(100dvh - 360px),530px)}
+}
+html body #page-glove[data-teleop-mode=virtual] .glove-source-fields{grid-template-columns:minmax(0,1fr)}
+html body #page-glove[data-teleop-mode=virtual] #pose-console .pose-screen:not([data-vp-sized]){
+ aspect-ratio:760/560;height:auto;min-height:235px;max-height:calc(100dvh - 225px);
+}
+html body #page-glove[data-teleop-mode=virtual] .glove-display{align-self:start;min-width:0}
+@media(min-width:980px){
+ html body #page-glove[data-teleop-mode=virtual] .glove-layout{
+  display:grid;grid-template-columns:minmax(0,1fr) clamp(294px,26vw,360px);
+  grid-template-rows:auto 1fr;gap:14px 18px;align-items:start;
+ }
+ html body #page-glove[data-teleop-mode=virtual] .glove-display{grid-column:1;grid-row:1/3}
+ html body #page-glove[data-teleop-mode=virtual] .glove-controls{grid-column:2;grid-row:1}
+ html body #page-glove[data-teleop-mode=virtual] .glove-actionbar{grid-column:2;grid-row:2;display:flex;flex-direction:column;align-items:stretch;gap:12px}
+ html body #page-glove[data-teleop-mode=virtual] .glove-source-heading{display:grid;gap:11px}
+ html body #page-glove[data-teleop-mode=virtual] .glove-model-field{display:grid;gap:5px}
+ html body #page-glove[data-teleop-mode=virtual] .glove-model-field select{width:100%;min-height:36px;font-size:13px}
+ html body #page-glove[data-teleop-mode=virtual] .glove-status-copy{flex:0 0 auto}
+ html body #page-glove[data-teleop-mode=virtual] .glove-main-actions{margin:0;flex-wrap:wrap;min-width:0}
+ html body #page-glove[data-teleop-mode=virtual] .glove-main-actions button{flex:1 1 105px;overflow-wrap:anywhere;white-space:normal}
+ html body #page-glove[data-teleop-mode=virtual] .device-use-context{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 8px;align-items:center}
+ html body #page-glove[data-teleop-mode=virtual] .device-use-context button{grid-area:1/2/3/3;white-space:normal;max-width:112px}
+ html body #page-glove[data-teleop-mode=virtual] .device-use-context a{grid-column:1/-1}
+ html body #page-glove[data-teleop-mode=virtual] .device-use-context :is(span,strong){grid-column:1;min-width:0;overflow-wrap:anywhere}
+}
+@media(max-width:979px){
+ html body #page-glove[data-teleop-mode=virtual] .glove-display{grid-row:1}
+ html body #page-glove[data-teleop-mode=virtual] .glove-controls{grid-row:2}
+ html body #page-glove[data-teleop-mode=virtual] .glove-actionbar{grid-row:3}
+ html body #page-glove[data-teleop-mode=virtual] .glove-layout[data-action-first=true] .glove-actionbar{grid-row:1}
+ html body #page-glove[data-teleop-mode=virtual] .glove-layout[data-action-first=true] .glove-display{grid-row:2}
+ html body #page-glove[data-teleop-mode=virtual] .glove-layout[data-action-first=true] .glove-controls{grid-row:3}
+}
 html body #offline-sheet.hws-sheet{width:min(890px,calc(100% - 32px));height:min(790px,calc(100% - 36px));max-height:calc(100% - 36px)}
 #offline-sheet .hws-body{display:flex;overflow:hidden;padding:0}
 #offline-sheet iframe{width:100%;height:100%;border:0;flex:1;min-width:0;min-height:0}

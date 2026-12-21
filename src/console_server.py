@@ -2098,10 +2098,9 @@ class Handler(BaseHTTPRequestHandler):
         assets['/task_window.css']=('task_window.css','text/css; charset=utf-8')
         for name in ('task_workspace.css','calibration_continuation.css','viewport_resize.css','workbench_visual.css'):assets['/'+name]=(name,'text/css; charset=utf-8')
         for name in ('connection_progress.js','health_snapshot.js','workbench_tools.js',
-                     'live_physics_view.js','live_physics_bridge.js',
                      'offline_lab.js','offline_traces.js','offline_model.js'):
             assets['/'+name]=(name,'text/javascript; charset=utf-8')
-        for name in ('connection_progress.css','workbench_tools.css','offline_lab.css','live_physics.css'):
+        for name in ('connection_progress.css','workbench_tools.css','offline_lab.css'):
             assets['/'+name]=(name,'text/css; charset=utf-8')
         assets['/offline_lab.html']=('offline_lab.html','text/html; charset=utf-8')
         assets['/favicon.ico']=('favicon.ico','image/x-icon')
@@ -2166,7 +2165,7 @@ class Handler(BaseHTTPRequestHandler):
         if (not self.allowed_host() or origin not in {None, ORIGIN, f'http://localhost:{PORT}'}
                 or not secrets.compare_digest(self.headers.get('X-Console-Token', ''), self.server.controller.csrf)):
             return self.reply(403, dict(ok=False, error='本机控制会话校验失败，请刷新页面'))
-        if self.path not in ('/api/action','/api/desktop','/api/live-physics'):
+        if self.path not in ('/api/action','/api/desktop'):
             return self.reply(404, dict(ok=False, error='Unsupported endpoint'))
         try:
             length = int(self.headers.get('Content-Length', '0'))
@@ -2179,11 +2178,6 @@ class Handler(BaseHTTPRequestHandler):
             payload=json.loads(self.rfile.read(length))
             if not isinstance(payload,dict):raise ValueError('JSON object required')
             task_scope=self._task_view_headers()
-            if self.path=='/api/live-physics':
-                if (task_scope is not None or os.environ.get('WUJI_FLEET_PARENT')
-                        or payload.get('action') not in ('open','frame','ping','close')):
-                    raise ValueError('Main window simulation only')
-                return self.reply(200,self.server.physics_request(payload))
             if (self.path=='/api/action' and task_scope is None
                     and payload.get('name') in ('glove_open','glove_follow','glove_stop','glove_disconnect')):
                 from glove_bridge import session_intent
@@ -2273,19 +2267,6 @@ class ConsoleHTTPServer(ThreadingHTTPServer):
     allow_reuse_port = False
     # A cold WebView loads many local assets before the accept loop catches up.
     request_queue_size = 128
-    _physics_lock=threading.Lock()
-
-    def physics_request(self,payload):
-        # Do not wait for model loading or rendering under a controller lock.
-        with self._physics_lock:
-            if (getattr(self,'_physics_stopped',False)
-                    or (getattr(self.controller,'desktop_closing',False) and payload['action']!='close')):
-                raise ValueError('Workbench is closing')
-            service=getattr(self,'_live_physics',None)
-            if service is None:
-                from live_physics_service import LivePhysicsService
-                service=self._live_physics=LivePhysicsService()
-        return service.request(payload)
 
     @property
     def firmware_catalog(self):
@@ -2831,15 +2812,9 @@ class ConsoleHTTPServer(ThreadingHTTPServer):
         super().server_bind()
 
     def server_close(self):
-        with self._physics_lock:
-            self._physics_stopped=True
-            service=getattr(self,'_live_physics',None)
-        try:
-            if service:service.shutdown()
-        finally:
-            monitor=getattr(self,'_update_notifications',None)
-            if monitor:monitor.close()
-            super().server_close()
+        monitor=getattr(self,'_update_notifications',None)
+        if monitor:monitor.close()
+        super().server_close()
 
 
 def main():

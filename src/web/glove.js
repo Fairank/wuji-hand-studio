@@ -38,7 +38,7 @@
   }finally{terminalButton.disabled=false;}
  }
  terminalButton.addEventListener('click',()=>void openSystemTerminal());
- const link=document.createElement('a');link.href='#glove';link.dataset.page='glove';link.innerHTML='<svg viewBox="0 0 26 24" aria-hidden="true"><path d="M4 8h4l3 4-3 4H4M22 8h-4l-3 4 3 4h4M11 4h4M11 20h4"/></svg><span></span>';document.querySelector('.directory').insertBefore(link,document.querySelector('[data-page="feedback"]'));
+ const link=document.createElement('a');link.href='#virtual-glove';link.dataset.page='glove';link.innerHTML='<svg viewBox="0 0 26 24" aria-hidden="true"><path d="M4 8h4l3 4-3 4H4M22 8h-4l-3 4 3 4h4M11 4h4M11 20h4"/></svg><span></span>';document.querySelector('.directory').insertBefore(link,document.querySelector('[data-page="feedback"]'));
  const virtualMode=()=>location.hash==='#virtual-glove';
  const modeTabs=page.querySelector('.glove-modes');
  const appliedModel=document.createElement('p');appliedModel.id='glove-applied-model';appliedModel.className='glove-applied-model';appliedModel.hidden=true;page.querySelector('.glove-source-fields').after(appliedModel);
@@ -121,14 +121,23 @@
   const shared=window.WujiDeviceUse,button=$('glove-start'),selected=shared?.selected?.('teleoperation'),selectedSerial=selected?.serial||selected?.sn,calibration=state?.calibration||{},run=calibration.run||calibration,g=state?.glove||{},hw=g.hardware||{},feedback=g.feedback||{},identity=feedback.identified_device||{},owner=shared?.current?.();
    const noHand=!feedback.device_id&&Object.keys(hw).length===0,inactive=noHand||hw.active===false&&(hw.stop_confirmed===true||g.feedback_release_allowed===true),knownHand=!feedback.device_id||identity.source==='sdk_identity'&&identity.serial===feedback.device_id&&identity.profile===g.profile;
   const retry=online&&controllerBusy&&!transferBusy&&!pending&&g.connection==='receiving'&&g.stream?.fresh===false&&owner?.mode==='teleoperation'&&owner.kind==='glove'&&owner.serial===g.glove_serial&&owner.session===g.session_id&&Number.isSafeInteger(g.session_id)&&g.session_id>0&&typeof g.user?.user_id==='string'&&owner.user_id===g.user.user_id&&owner.profile===g.profile&&g.profile===state?.device_profile?.id&&/^hand[12]_(left|right)$/.test(g.profile||'')&&state?.connection_switch?.can_switch===true&&/^[a-f0-9]{64}$/.test(state.connection_switch.expected_owner||'')&&inactive&&knownHand&&lease===null&&!g.follow_pending&&!g.follow_unconfirmed&&!(state.unconfirmed_devices||[]).length;
-  button._retry=retry?{owner:{...owner},context:state.connection_switch.expected_owner,hand:feedback.device_id||null}:null;
+  button._retry=retry?{owner:{...owner},context:state.connection_switch.expected_owner,virtual:virtualMode(),hand:feedback.device_id||null}:null;
   button.hidden=!shared||controllerBusy&&!retry||transferBusy;
   button.disabled=!online||pending||run.running===true||run.cleanup_required===true||calibration.cleanup_required===true||!!selectedSerial&&state?.connection_switch?.can_switch!==true;
   button.textContent=!selectedSerial?t('选择手套','Choose glove'):retry||shared?.snapshot()?.error?t('重新接入','Retry teleoperation'):t('开始遥操作','Start teleoperation');
  }
  function beginSharedTeleoperation(event){
   const button=$('glove-start');if(event?.detail>1||button.hidden||button.disabled||!window.WujiDeviceUse)return;
-  const retry=button._retry;if(retry){const owner=window.WujiDeviceUse.current?.();if(!owner||['mode','kind','serial','session','user_id','profile'].some(key=>owner[key]!==retry.owner[key]))return;const target={mode:'teleoperation',kind:'glove',serial:owner.serial,user_id:owner.user_id,profile:owner.profile,...retry.hand?{hand_serial:retry.hand}:{}};window.WujiDeviceUse.open('teleoperation',target,{navigate:false,retryOwner:retry.owner,expectedContext:retry.context}).catch(()=>{});return;}
+  const retry=button._retry;
+  if(retry){
+   const owner=window.WujiDeviceUse.current?.();
+   if(retry.virtual!==virtualMode()||!owner||['mode','kind','serial','session','user_id','profile'].some(key=>owner[key]!==retry.owner[key]))return;
+   const target={mode:'teleoperation',kind:'glove',serial:owner.serial,user_id:owner.user_id,profile:owner.profile};
+   // Requesting a hand serial also opens physical feedback. Preview only retries the glove.
+   if(!retry.virtual&&retry.hand)target.hand_serial=retry.hand;
+   window.WujiDeviceUse.open('teleoperation',target,{navigate:false,retryOwner:retry.owner,expectedContext:retry.context}).catch(()=>{});
+   return;
+  }
   window.WujiDeviceUse.open('teleoperation',null,{navigate:false}).catch(()=>{});
  }
  function visibleStopWarnings(rows,glove){
@@ -156,7 +165,21 @@
   terminalFollow=null;
   void openSystemTerminal(true);
  }
+ // Sidebar navigation must never select a device, open a session or take over a glove.
+ // Keep the physical controls within reach during preparation, following and recovery.
+ function teleoperationRoute(){
+  const g=state?.glove,active=g?.hardware?.active,sw=state?.connection_switch;
+  const pairing=sw?.busy===true&&sw.target?.mode==='teleoperation'&&sw.target.hand_serial;
+  const physical=lease||pairing||g?.feedback?.device_id||active===true||active===null||
+   g?.follow_pending||g?.follow_unconfirmed||g?.hand_unpairing||
+   (g?.hardware?.stop_confirmed===false&&!g?.session_cleanup?.readonly_hand_released)||
+   state?.unconfirmed_devices?.some(row=>row.source==='glove')||
+   ['glove_prepare','glove_follow','glove_stop'].includes(pendingName);
+  return physical?'#glove':'#virtual-glove';
+ }
  function render(){
+  const route=teleoperationRoute();
+  if(link.getAttribute('href')!==route)link.href=route;
   const virtual=virtualMode();page.dataset.teleopMode=virtual?'virtual':'real';
   $('glove-title').textContent=t('遥操作','Teleoperation');for(const [mode,id] of [['virtual','glove-mode-virtual'],['real','glove-mode-real']]){const selected=virtual===(mode==='virtual');$(id).setAttribute('aria-selected',String(selected));$(id).tabIndex=selected?0:-1;}$('glove-mode-panel').setAttribute('aria-labelledby',virtual?'glove-mode-virtual':'glove-mode-real');
   if(document.body.dataset.page==='glove')document.title=$('glove-title').textContent+' · Hand Workbench';

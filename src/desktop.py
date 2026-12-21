@@ -94,24 +94,6 @@ def self_check():
         with mj.Renderer(m,height=160,width=160) as r:
             r.update_scene(d);pic=r.render();assert pic.shape==(160,160,3) and np.isfinite(pic).all()
         data['render']=True
-    if '--physics-check' in sys.argv:
-        import base64,secrets
-        from live_physics_service import LivePhysicsService
-        service=LivePhysicsService()
-        try:
-            for side in ('right','left'):
-                session=secrets.token_hex(16)
-                service.request(dict(action='open',session=session,side=side))
-                frame=dict(action='frame',session=session,amount=1,mode='manual',
-                           azimuth=0,elevation=0,zoom=1,reset=False)
-                result=service.request(frame)
-                paused=service.request(dict(frame,mode='paused'))
-                assert len(result['position'])==20 and result['time']==paused['time']
-                assert base64.b64decode(result['jpeg'],validate=True).startswith(b'\xff\xd8')
-                service.request(dict(action='close',session=session))
-            data['live_physics']=True
-        finally:
-            service.shutdown()
     encoded=json.dumps(data)
     if '--self-check-output' in sys.argv:
         destination=Path(sys.argv[sys.argv.index('--self-check-output')+1])

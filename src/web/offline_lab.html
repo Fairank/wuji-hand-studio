@@ -6,16 +6,17 @@
  <meta name="viewport" content="width=device-width,initial-scale=1">
  <title>Wuji · Offline</title>
  <link rel="stylesheet" href="/offline_lab.css">
+ <script defer src="/offline_lab.js"></script>
  <script defer src="/offline_traces.js"></script>
  <script defer src="/offline_model.js"></script>
- <script defer src="/offline_lab.js"></script>
 </head>
 <body>
- <main>
+ <p id="startup" role="status">正在准备轨迹回放… / Preparing replay…</p>
+ <main id="replay" inert aria-busy="true">
   <div class="top">
    <label><span id="modelLabel"></span><select id="model"></select></label>
-   <button id="link" type="button"></button>
-   <button id="drop" type="button"></button>
+   <button id="link" type="button" disabled></button>
+   <button id="drop" type="button" disabled></button>
   </div>
   <p id="status" role="status"></p>
   <div class="visual">
@@ -28,8 +29,8 @@
    </div>
   </div>
   <div class="controls">
-   <button id="play" type="button"></button>
-   <input type="range" id="seek" min="0" max="199" value="0" step="1">
+   <button id="play" type="button" disabled></button>
+   <input type="range" id="seek" min="0" max="199" value="0" step="1" disabled>
    <output for="seek" id="time"></output>
   </div>
   <details>

@@ -28,6 +28,18 @@ def load_left_model():
     return load_native_model('hand2_left')
 
 
+def _prepare_display(model, profile_id):
+    from preview_finish import PreviewFinish
+    # Hand 2 points toward -Z; retain the original upright display transform.
+    if profile_id.startswith('hand2'):
+        model.body_quat[1] = [0, 1, 0, 0]
+    model.vis.global_.offwidth = 760
+    model.vis.global_.offheight = 560
+    model.vis.global_.fovy = 44 if profile_id.startswith('hand1') else 41
+    if getattr(model, 'nmesh', 0):
+        return PreviewFinish(model)
+
+
 def apply_measured_pose(model, data, state):
     """Map one feedback snapshot to qpos; never infer missing angles."""
     latest = state.get('latest')
@@ -337,13 +349,7 @@ class PoseView:
             profile_id=self.controller.snapshot().get('device_profile',{}).get('id','hand2_left')
             m = load_native_model(profile_id)
             d = mj.MjData(m)
-            # Native model fingers point toward -Z; turn the entire display
-            # upright without changing joint axes or native left meshes.
-            if profile_id.startswith("hand2"):m.body_quat[1] = [0, 1, 0, 0]
-            m.vis.global_.offwidth = 760
-            m.vis.global_.offheight = 560
-            m.vis.headlight.ambient[:] = [.65]*3
-            m.vis.headlight.diffuse[:] = [.65]*3
+            finish = _prepare_display(m, profile_id)
             with _RENDERER_LIFECYCLE_LOCK:
                 renderer = mj.Renderer(m, height=560, width=760)
             render_times=deque(maxlen=60)
@@ -353,7 +359,9 @@ class PoseView:
             camera.azimuth = 90
             camera.elevation = -5
             option = mj.MjvOption()
-            option.geomgroup[2] = 0
+            option.geomgroup[0] = option.geomgroup[2] = 0
+            if finish:
+                option.sitegroup[:] = 0
             ids = m.actuator_trnid[:, 0].astype(int)
             if len(ids)!=20 or not all(m.joint(int(j)).name for j in ids):
                 raise ValueError('Expected native 20-axis left model')
@@ -370,10 +378,7 @@ class PoseView:
                     with _RENDERER_LIFECYCLE_LOCK:
                         renderer.close()
                     profile_id=new_profile;m=load_native_model(profile_id);d=mj.MjData(m)
-                    
-                    if profile_id.startswith("hand2"):m.body_quat[1]=[0,1,0,0]
-                    m.vis.global_.offwidth=760;m.vis.global_.offheight=560
-                    m.vis.headlight.ambient[:]=[.65]*3;m.vis.headlight.diffuse[:]=[.65]*3
+                    finish = _prepare_display(m, profile_id)
                     with _RENDERER_LIFECYCLE_LOCK:
                         renderer=mj.Renderer(m,height=560,width=760)
                     ids=m.actuator_trnid[:,0].astype(int)
@@ -383,6 +388,10 @@ class PoseView:
                 camera.elevation = view['elevation']
                 camera.distance = view['distance']
                 camera.lookat[:] = view['lookat']
+                if finish:
+                    # Recenter the visible hand plus stand while preserving pan
+                    # deltas and all existing front, back and orbit directions.
+                    camera.lookat[2] -= .048 if profile_id.startswith('hand2') else .036
                 latest = state.get('latest')
                 active, markers = apply_measured_pose(m, d, state)
                 playback=state.get('playback', {})
@@ -438,9 +447,14 @@ class PoseView:
                     if state.get('display_selected') == index:
                         geom.label = f'{index+1}: {hz:.0f} Hz' if hz is not None else f'{index+1}: --'
                     renderer.scene.ngeom += 1
+                if finish:
+                    finish.decorate(mj, renderer.scene)
                 rgb = renderer.render()
                 output = io.BytesIO()
-                Image.fromarray(rgb).save(output, format='JPEG', quality=85)
+                image = Image.fromarray(rgb)
+                if finish:
+                    finish.backdrop(image)
+                image.save(output, format='JPEG', quality=85)
                 frames += 1
                 rendered_at=time.monotonic();render_times.append(rendered_at)
                 while render_times and render_times[0]<rendered_at-2.:render_times.popleft()

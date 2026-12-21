@@ -35,6 +35,62 @@ test('measured overlay requires explicit nid, monotonic host times and finite un
   assert.throws(()=>m.parse(values.join('\n')));
  }
 });
+// Exercise the production deferred scripts in markup order, with no host or network.
+function replay({lang='en',missing='',canvas=true}={}){
+ const html=file('offline_lab.html'),nodes={},listeners={},draws=[];
+ let raf;
+ for(const [,tag,attrs,id,content] of html.matchAll(/<(\w+)\b([^>]*\bid="([^"]+)"[^>]*)>([^<]*)/g)){
+  nodes[id]={textContent:content,disabled:/\bdisabled\b/.test(attrs),inert:/\binert\b/.test(attrs),
+   dataset:{},selectedIndex:0,value:tag==='input'?'0':'',clientHeight:180,clientWidth:300,
+   setAttribute(k,v){this[k]=v;},removeAttribute(k){delete this[k];},
+   add(){},replaceChildren(){},get valueAsNumber(){return Number(this.value);},
+   click(detail=1){if(!this.disabled)this.onclick?.({detail});},
+   getContext(){
+    draws.push({id,locked:nodes.link.disabled,handler:typeof nodes.link.onclick});
+    return canvas?new Proxy({},{get:()=>()=>{}}):null;
+   }};
+ }
+ const document={getElementById:id=>nodes[id],documentElement:{dataset:{}},
+  addEventListener(type,cb){listeners[type]=cb;}};
+ const ctx=vm.createContext({document,location:{search:'?theme=dark&lang='+lang},URLSearchParams,
+  Option:class{},ResizeObserver:class{observe(){}},devicePixelRatio:1,getComputedStyle:()=>({getPropertyValue:()=>''}),
+  performance:{now:()=>0},requestAnimationFrame(cb){raf=cb;return 1;},cancelAnimationFrame(){raf=null;}});
+ return {nodes,draws,document,advance:ms=>raf?.(ms),load(){
+  for(const [,src] of html.matchAll(/<script defer src="\/([^"]+)"/g)){
+   if(src!==missing)vm.runInContext(file(src),ctx,{filename:src});
+  }
+  listeners.DOMContentLoaded?.();
+ }};
+}
+test('replay is visibly loading and locked until both canvases and the handlers are ready',()=>{
+ const f=replay(),{link,play,seek,drop,startup}=f.nodes;
+ for(const button of [link,play,seek,drop])assert.equal(button.disabled,true);
+ assert.match(startup.textContent,/准备/);assert.match(startup.textContent,/Preparing/);
+ link.click();play.click();f.load();
+ assert.deepEqual(f.draws.map(d=>d.id),['hand','plot']);
+ assert.ok(f.draws.every(d=>d.locked&&d.handler==='function'));
+ assert.equal(startup.hidden,true);assert.equal(f.document.documentElement.dataset.theme,'dark');
+ assert.equal(link.disabled,false);assert.equal(play.disabled,true);
+ link.click();assert.equal(play.disabled,false);play.click();f.advance(120);
+ assert.ok(seek.valueAsNumber>0);
+ drop.click();f.advance(180);assert.equal(play.disabled,true);
+ link.click();assert.equal(play.disabled,false);assert.equal(seek.valueAsNumber,0);
+ f.advance(240);assert.equal(seek.valueAsNumber,0);
+});
+test('a repeated click on the initial connection button cannot immediately undo the connection',()=>{
+ const f=replay({lang:'zh'});f.load();
+ const {link,play}=f.nodes;
+ link.click(1);link.click(2);assert.equal(play.disabled,false);assert.equal(link.textContent,'断开模拟');
+ link.click(0);assert.equal(play.disabled,true);assert.equal(link.textContent,'模拟连接');
+});
+test('missing data, model or canvas keeps the controls locked and gives a localized recovery hint',()=>{
+ for(const failure of [{missing:'offline_traces.js'},{missing:'offline_model.js'},{canvas:false,lang:'zh'}]){
+  const f=replay(failure);f.load();
+  const {link,play,seek,startup}=f.nodes;
+  link.click();assert.ok(link.disabled&&play.disabled&&seek.disabled);assert.ok(!startup.hidden);
+  assert.match(startup.textContent,failure.lang==='zh'?/重新打开/:/reopen/i);
+ }
+});
 test('health snapshot never combines device identity or reuses a stale firmware result',()=>{
  const ctx={};vm.runInNewContext(file('health_snapshot.js'),ctx);
  const device={sn:'testA',kind:'hand',generation:'hand2',selectable:true,last_seen:56,hardware_revision:'2.3'};

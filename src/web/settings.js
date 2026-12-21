@@ -55,8 +55,6 @@
  const connections=el('details',undefined,undefined,'settings-workflow');connections.append(el('summary','标定与映射','Calibration & mapping'));discovery.append(connections);
  route(connections,'手型标定','Hand-model calibration','SDK 用户、左右手标定与状态','SDK profiles, hand side and calibration status',()=>window.WujiConnectionHub.show('calibration'));
  route(connections,'手套 → 手映射','Glove → hand mapping','各关节幅度、偏移与平滑','Per-joint gain, offset and smoothing',()=>window.WujiConnectionHub.show('retarget'));
- const controls=card(sections.tools,'记录','Records');
- route(controls,'运行记录','Session records','查看记录与导出数据','Review records and export data',()=>openPage('records'));
  const research=el('details',undefined,undefined,'settings-research');
  research.append(el('summary','触碰实验','Touch research'));
  research.append(el('p','用于采集和离线识别。自动轻扣仍待实机验证。','Data capture and offline recognition. Automatic grasp response still requires hardware validation.','settings-footnote'));

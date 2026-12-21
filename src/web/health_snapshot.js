@@ -18,7 +18,7 @@
    const version=match&&!fw.busy&&!fw.error&&['verified','checked','up_to_date','available'].includes(fw.phase)&&
     when>0&&when<=now&&/^\d+\.\d+\.\d+$/.test(fw.current_version)?fw.current_version:null;
    rows.push({serial,conflict:!!conflict,fresh,version,when:version?when:null,kind:d.kind,generation:d.generation,
-    selectable:fresh&&d.selectable===true,side:d.side,revision:d.hardware_revision});
+    selectable:fresh&&d.selectable===true&&(inv.scanning!==true||inv.discovery_interruptible===true),side:d.side,revision:d.hardware_revision});
   }
   return {rows,issue:inv?.error||inv?.network_notice||inv?.blocked_reason||'',scanning:inv?.scanning===true};
  }

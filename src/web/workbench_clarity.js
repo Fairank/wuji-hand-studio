@@ -50,12 +50,11 @@
   for(const key of ['feedback','parameters','doctor']){
    const link=nav.querySelector(`[data-page="${key}"]`);if(link)advanced.append(link);
   }
-  // Logs belong with local data. Unvalidated touch experiments are available
-  // from the research disclosure in Settings, rather than the daily sidebar.
-  for(const key of ['interaction','capture','records']){
+  // Keep experimental tasks in Settings. Daily logs and playback share one route.
+  for(const key of ['interaction','capture']){
    const link=nav.querySelector(`[data-page="${key}"]`);if(link)link.hidden=true;
   }
-  for(const key of ['library','devices','virtual-glove','glove','connection']){
+  for(const key of ['connection','library','devices','virtual-glove','glove','records']){
    const link=nav.querySelector(`[data-page="${key}"]`);if(link)nav.insertBefore(link,nav.querySelector('.nav-advanced'));
   }
   // Keep secondary tools below every primary destination, including Settings.

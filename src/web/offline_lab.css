@@ -3,6 +3,10 @@
 :root[data-theme=dark]{color-scheme:dark;--bg:#1b222b;--paper:#252e39;--ink:#e3effa;--dim:#b7c7db;--line:#435061;--blue:#80beff;--coral:#ffad78;--mint:#71dcc3;--wash:#2a405b}
 body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.55 "Segoe UI","Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums}
 main{display:grid;padding:16px;gap:12px}
+/* Keep the first draw at the final dimensions, with no empty click targets. */
+main[inert]{visibility:hidden}
+#startup:not([hidden]){position:fixed;inset:0;display:grid;place-items:center;padding:24px;text-align:center;color:var(--dim)}
+#startup[data-error=true]{color:var(--coral)}
 .top,.controls,.tools,.end,#values{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 .top,.tools{align-items:end}
 label{min-width:0;display:grid;gap:5px;font-size:13px;color:var(--dim)}

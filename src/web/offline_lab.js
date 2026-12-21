@@ -4,6 +4,22 @@
  const t=(zh,en)=>q.get('lang')==='en'?en:zh, text=(id,zh,en)=>{$(id).textContent=t(zh,en)};
  document.documentElement.lang=t('zh-CN','en');
  document.documentElement.dataset.theme=q.get('theme')==='dark'?'dark':'light';
+ text('startup','正在准备轨迹回放…','Preparing replay…');
+ // This script sets the language and theme before the larger deferred traces.
+ // DOMContentLoaded runs once all deferred scripts have finished or failed.
+ document.addEventListener('DOMContentLoaded',()=>{
+  try{
+   initialize();
+   $('startup').hidden=true;
+   $('link').disabled=false;
+   $('replay').removeAttribute('inert');
+  }catch{
+   $('startup').dataset.error='true';
+   text('startup','轨迹回放未能加载，请关闭后重新打开。','Replay could not load. Close and reopen this window.');
+  }
+  $('replay').setAttribute('aria-busy','false');
+ },{once:true});
+ function initialize(){
  const {traces,parse,at}=WujiOffline,model=$('model'),joint=$('joint'),range=$('seek'),nid=$('nid');
  const names=t(['拇指','食指','中指','无名指','小指'],['Thumb','Index','Middle','Ring','Little']);
  for(const [i,trace] of traces.entries()){
@@ -90,7 +106,10 @@
  }
  function stop(){running=false;cancelAnimationFrame(raf)}
  function transition(next){stop();state=next;if(next!=='lost')range.value=0;controls();render()}
- $('link').onclick=()=>transition(state==='connected'?'idle':'connected');
+ $('link').onclick=event=>{
+  if(event.detail>1)return;
+  transition(state==='connected'?'idle':'connected');
+ };
  $('drop').onclick=()=>transition('lost');
  function next(now){
   if(!running||state!=='connected')return;
@@ -130,6 +149,7 @@
   const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(payload)],{type:'application/json'}));
   a.download='simulation-'+src.profile+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),30000);
  };
- document.addEventListener('visibilitychange',()=>{if(document.hidden){stop();controls()}});
  reset();controls();prepare();new ResizeObserver(render).observe($('hand'));
+ document.addEventListener('visibilitychange',()=>{if(document.hidden){stop();controls()}});
+ }
 })();
