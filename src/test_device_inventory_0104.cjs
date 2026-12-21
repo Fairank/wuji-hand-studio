@@ -4,7 +4,7 @@ const fs = require('node:fs'), path = require('node:path'), vm = require('node:v
 const test = require('node:test'), assert = require('node:assert/strict');
 const source = fs.readFileSync(path.join(__dirname, 'web/device_inventory.js'), 'utf8');
 const tick = () => new Promise(resolve => setImmediate(resolve));
-function fixture({firmware=false, firmwareState={}}={}) {
+function fixture({firmware=false, firmwareState={}, startCsrf='A'}={}) {
   const elements = [], listeners = {}, reads = [], writes = [], events = [];
   function node() {
     const element = {
@@ -28,7 +28,7 @@ function fixture({firmware=false, firmwareState={}}={}) {
     return element;
   }
   const host = node(), find = key => elements.find(el => el.id === key || el.className === key);
-  const state = {csrf: 'A', official_viz: {network_revision: 1}, connection: 'disconnected'};
+  const state = {csrf: startCsrf, official_viz: {network_revision: 1}, connection: 'disconnected'};
   const document = {createElement: node, createComment: node, getElementById: id => id === 'hub-device' ? host : find(id), addEventListener() {}};
   const window = {
     WujiConnection: {state: () => state},
@@ -49,8 +49,9 @@ function fixture({firmware=false, firmwareState={}}={}) {
     }
     else writes.push({url,body: JSON.parse(options.body),finish});
   });
+  let timer = null;
   const sandbox = {
-    document, window, fetch, AbortSignal, URLSearchParams, location:{search:''}, setTimeout() {}, clearTimeout() {},
+    document, window, fetch, AbortSignal, URLSearchParams, location:{search:''}, setTimeout(fn, delay) { timer={fn,delay}; return timer; }, clearTimeout(id) { if(id===timer)timer=null; },
     MutationObserver: class {observe() {}}, getComputedStyle: () => ({visibility: 'visible'}),
     CustomEvent: class { constructor(type, {detail}) { this.type = type;this.detail = detail; } }
   };
@@ -73,7 +74,7 @@ function fixture({firmware=false, firmwareState={}}={}) {
     await pending;
   }
   const publish = (csrf, revision) => listeners['console-state']({detail:{...state,csrf,official_viz:{network_revision:revision}}});
-  return {find, api, feed, publish, reads, writes, events, listeners, elements, window, firmwareReads};
+  return {find, api, feed, publish, reads, writes, events, listeners, elements, window, firmwareReads, document, timer:()=>timer};
 }
 const hand = sn => ({sn,kind:'hand',generation:'hand2',selectable:true,last_seen:Date.now()/1000});
 
@@ -225,4 +226,103 @@ test('late scan rejection cannot unlock a replacement scan or restore a prior se
   f.writes[1].finish({ok:true});await tick();
   f.reads.at(-1)({devices:[],scan_allowed:true});await next;
   assert.equal(f.find('di-scan').disabled,false);
+});
+
+function signal(f, fields, glove={}, revision=1, csrf='A') {
+  f.listeners['console-state']({detail:{csrf,official_viz:{network_revision:revision,...fields},glove,connection:'disconnected'}});
+}
+test('first service state wakes a waiting device page and sends discovery only once',async()=>{
+  const f=fixture({startCsrf:null});
+  const first=f.timer().fn();
+  f.reads[0]({devices:[],scan_allowed:true,scanning:false});
+  await first;
+  assert.equal(f.writes.length,0);
+  assert.equal(f.timer().delay,1000);
+  signal(f,{});
+  assert.equal(f.timer().delay,0);
+  const wake=f.timer().fn();
+  assert.deepEqual(f.writes.map(w=>w.body),[{name:'device_inventory_scan'}]);
+  signal(f,{});
+  f.writes[0].finish({ok:true});await tick();
+  f.reads.at(-1)({devices:[],scanning:true,scan_allowed:false});await wake;
+  assert.equal(f.writes.length,1);
+});
+test('native results and completion each wake one authoritative list read without any connection',async()=>{
+  const f=fixture();
+  await f.feed([], {scanned_at:1,scanning:true,scan_allowed:false});
+  const status={scanned_at:2,scanning:true,devices:[hand('UNVERIFIED')]};
+  signal(f,status);signal(f,status);
+  assert.equal(f.reads.length,2);assert.equal(f.api.selection(),null);
+  assert.equal(f.api.select('UNVERIFIED'),false);
+  f.reads[1]({devices:[hand('H2')],scanned_at:2,scan_allowed:false,scanning:true,discovery_interruptible:true});await tick();
+  signal(f,status);assert.equal(f.reads.length,2);
+  assert.equal(f.api.selection(),null);assert.equal(f.api.select('H2'),true);
+  signal(f,{...status,scanning:false,scan_completed_at:3});
+  assert.equal(f.reads.length,3);
+  f.reads[2]({devices:[hand('H2')],scanned_at:2,scan_completed_at:3,scan_allowed:true,scanning:false});await tick();
+  assert.equal(f.api.selection().sn,'H2');assert.equal(f.writes.length,0);
+});
+test('glove discovery ignores hidden and old status, wakes on a newer report, and retires late reads',async()=>{
+  const f=fixture();await f.feed([], {scanning:true,scanned_at:5,scan_allowed:false});
+  f.document.hidden=true;signal(f,{}, {hands_at:6,hand_scanning:true});
+  f.document.hidden=false;signal(f,{}, {hands_at:4,hand_scanning:true});
+  assert.equal(f.reads.length,1);
+  signal(f,{}, {hands_at:7,hand_scanning:false});
+  assert.equal(f.reads.length,2);
+  f.listeners['console-offline']();
+  f.reads[1]({devices:[hand('OLD')],scan_allowed:true});await tick();
+  assert.equal(f.api.snapshot(),null);assert.equal(f.writes.length,0);
+});
+test('choosing a device reveals controls, filtering its kind out retires its active actions',async()=>{
+  const f=fixture({firmware:true});
+  await f.feed([{...hand('H1'),official_available:true},{...hand('G1'),kind:'glove'}]);
+  const area=f.find('di-selected');let shown=0;
+  area.scrollIntoView=opts=>{assert.equal(opts.block,'nearest');shown++};
+  f.elements.find(x=>x.value==='H1').onchange();
+  assert.equal(shown,1);assert.equal(f.api.selection().sn,'H1');
+  f.elements.find(x=>x.dataset.filter==='glove').onclick();
+  assert.equal(f.api.selection(),null);assert.equal(area.hidden,true);
+  assert.equal(f.api.selection('hand').sn,'H1');
+  assert.equal(f.writes.length,0);
+});
+
+test('one completion arriving during a GET triggers only a single catch-up read, even on repeated frames',async()=>{
+  const f=fixture();await f.feed([],{scanned_at:1,scanning:true,scan_allowed:false});
+  signal(f,{scanned_at:2});signal(f,{scanned_at:2,scan_completed_at:3});
+  signal(f,{scanned_at:2,scan_completed_at:3});assert.equal(f.reads.length,2);
+  f.reads[1]({devices:[],scanned_at:2,scanning:true,scan_allowed:false});await tick();
+  assert.equal(f.reads.length,3);
+  f.reads[2]({devices:[hand('FRESH')],scanned_at:2,scan_completed_at:3,scanning:false,scan_allowed:true});await tick();
+  assert.equal(f.api.snapshot().devices[0].sn,'FRESH');
+  assert.equal(f.writes.length,0);assert.equal(f.api.selection(),null);
+});
+test('progress overtaken by a completed list, offline, hidden page or replacement service never repeats a read',async()=>{
+  for (const why of ['completed','offline','hidden','replacement']){
+    const f=fixture();await f.feed([],{scanned_at:1,scanning:true,scan_allowed:false});
+    signal(f,{scanned_at:2});signal(f,{scanned_at:2,scan_completed_at:3});
+    if(why==='offline')f.listeners['console-offline']();
+    if(why==='hidden')f.document.hidden=true;
+    if(why==='replacement')f.publish('B',2);
+    f.reads[1]({devices:[],scanned_at:2,scanning:why!=='completed',scan_allowed:false});await tick();
+    assert.equal(f.reads.length,2,why);assert.equal(f.writes.length,0);
+  }
+});
+test('a serial reported as another kind retires the prior choice, even if it later comes back',async()=>{
+  const f=fixture({firmware:true});await f.feed([hand('SAME')]);
+  f.elements.find(x=>x.dataset.filter==='hand').onclick();f.api.select('SAME');
+  await f.feed([{...hand('SAME'),kind:'glove',generation:'glove1'}]);
+  assert.equal(f.api.selection('hand'),null);assert.equal(f.api.selection(),null);
+  assert.equal(f.find('di-selected').hidden,true);await f.feed([hand('SAME')]);
+  assert.equal(f.api.selection(),null);assert.equal(f.writes.length,0);
+});
+
+test('missing identity can be filled, but a change to known generation or confirmed side needs a fresh selection',async()=>{
+  for(const different of [{generation:'hand1'},{side:'left'}]){
+    const f=fixture(),row={...hand('SAME'),side:'right',side_source:'device'};
+    await f.feed([{...row,generation:null,side:'left',side_source:'serial_hint'}]);f.api.select('SAME');
+    await f.feed([row]);assert.equal(f.api.selection().sn,'SAME');
+    await f.feed([]);await f.feed([{...row,...different}]);
+    assert.equal(f.api.selection(),null);assert.equal(f.api.selection('hand'),null);
+    assert.equal(f.find('di-selected').hidden,true);assert.equal(f.writes.length,0);
+  }
 });

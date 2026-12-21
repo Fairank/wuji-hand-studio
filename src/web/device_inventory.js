@@ -12,7 +12,7 @@
  const scanIcon=make('span','di-refresh-icon',scanButton);scanIcon.setAttribute('aria-hidden','true');scanIcon.innerHTML='<svg viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M15.9 6.9A6.25 6.25 0 1 0 16.1 12M15.9 6.9V2.8M15.9 6.9h-4.1" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round"/></svg>';const scanText=make('span','di-refresh-text',scanButton);
  const stats=make('dl','di-stats',root),statRows=[['hand','left'],['hand','right'],['glove','left'],['glove','right']].map(([kind,side])=>{const row=make('div','',stats),value=make('dd','',row),label=make('dt','',row);return{kind,side,value,label};});
  const toolbar=make('div','di-list-toolbar',root),filters=make('div','di-filters',toolbar);filters.setAttribute('role','group');
- const filterButtons=['all','hand','glove'].map(kind=>{const button=make('button','',filters);button.type='button';button.dataset.filter=kind;button.onclick=()=>{filter=kind;render();};return button;});
+ const filterButtons=['all','hand','glove'].map(kind=>{const button=make('button','',filters);button.type='button';button.dataset.filter=kind;button.onclick=()=>setFilter(kind);return button;});
  const networkCheck=make('button','di-network-check',scanControls);networkCheck.id='di-network-check';networkCheck.type='button';networkCheck.hidden=true;networkCheck.onclick=()=>{if(!scanning&&inventory?.scanning!==true)window.WujiNetwork?.inspect().catch(()=>{});};
  const list=make('div','di-list',root);list.id='di-devices';list.setAttribute('role','radiogroup');
  const empty=make('div','di-empty',root),emptyTitle=make('strong','',empty),emptyNote=make('p','',empty);
@@ -62,7 +62,17 @@
  function rememberDiscovery(value){const found=Array.isArray(value.devices)?value.devices:[];if(value.error||!found.length&&value.scanning!==true){previousDisplayRows=[];return;}previousDisplayRows=(found.length?found:previousDisplayRows).filter(row=>row&&typeof(row.sn||row.serial)==='string'&&recentDiscovery(row,value.ttl_s)).map(row=>found.length?{...row,review_ttl_s:Math.min(Number.isFinite(Number(value.ttl_s))&&Number(value.ttl_s)>0?Number(value.ttl_s):30,30)}:row);}
  const usable=row=>(!scanning&&inventory?.scanning!==true||inventory?.discovery_interruptible===true)&&!!row&&row.pending_review!==true&&['hand','glove'].includes(row.kind)&&(row.conflict!==true&&row.selectable===true&&fresh(row)||row.view_only===true&&isOwned(row)||row.cleanup_only===true&&retainedHand()?.serial===(row.sn||row.serial));
  const visible=()=>!document.hidden&&!root.closest('[hidden]')&&root.getClientRects().length>0&&getComputedStyle(root).visibility!=='hidden';
- const selected=()=>rows().find(row=>sn(row)===activeSerial)||null;
+ function identity(row){
+  return {serial:sn(row),kind:row.kind,generation:row.generation||null,
+   side:row.side_source!=='serial_hint'&&['left','right'].includes(row.side)?row.side:null};
+ }
+ function compatible(row,choice){
+  if(!choice||sn(row)!==choice.serial||row.kind!==choice.kind)return false;
+  const id=identity(row);
+  return !(choice.generation&&id.generation&&choice.generation!==id.generation||
+           choice.side&&id.side&&choice.side!==id.side);
+ }
+ const selected=()=>rows().find(row=>sn(row)===activeSerial&&compatible(row,selectedByKind.get(row.kind))&&(filter==='all'||filter===row.kind))||null;
  const clone=row=>row?JSON.parse(JSON.stringify(row)):null;
  const setText=(element,value)=>{if(element.textContent!==value)element.textContent=value;};
  const addressConflict=row=>Array.isArray(row?.address_conflicts)&&row.address_conflicts.length>0;
@@ -77,7 +87,28 @@
   return row.in_use===true?t('会话占用','Session in use'):'';
  }
  function informSelection(){const row=selected();window.dispatchEvent(new CustomEvent('device-inventory-selection',{detail:{device:clone(row),serial:sn(row),kind:row?.kind||null}}));}
- function select(serial){if(!serial){const changed=!!activeSerial;activeSerial='';selectedByKind.clear();consumerError='';render();if(changed)informSelection();return true;}const row=rows().find(d=>sn(d)===serial);if(!usable(row))return false;const changed=activeSerial!==serial;activeSerial=serial;selectedByKind.set(row.kind,serial);consumerError='';render();if(changed)informSelection();return true;}
+ function setFilter(kind){
+  filter=kind;
+  // Keep the per-purpose choices, but never offer actions for a hidden serial.
+  if(activeSerial&&filter!=='all'&&selected()?.kind!==filter){
+   activeSerial='';consumerError='';render();informSelection();
+  }else render();
+ }
+ function select(serial){
+  if(!serial){
+   const changed=!!activeSerial;
+   activeSerial='';selectedByKind.clear();consumerError='';render();
+   if(changed)informSelection();
+   return true;
+  }
+  const row=rows().find(d=>sn(d)===serial);
+  if(!usable(row))return false;
+  const changed=activeSerial!==serial;
+  if(filter!=='all'&&filter!==row.kind)filter='all';
+  activeSerial=serial;selectedByKind.set(row.kind,identity(row));consumerError='';render();
+  if(changed)informSelection();
+  return true;
+ }
  async function use(mode){
   const row=selected();if(using||!usable(row)||buttons[mode]?.disabled)return false;
   const own=serviceRevision;
@@ -116,7 +147,9 @@
   window.WujiConnectionHub?.show('calibration');
  }
  function createCard(serial){
-  const card=make('label','di-device'),radio=make('input','',card);radio.type='radio';radio.name='inventory-device';radio.value=serial;radio.onchange=()=>select(serial);
+  const card=make('label','di-device'),radio=make('input','',card);radio.type='radio';radio.name='inventory-device';radio.value=serial;radio.onchange=()=>{
+   if(select(serial)&&!selectedArea.hidden&&activeSerial===serial)selectedArea.scrollIntoView?.({block:'nearest',inline:'nearest'});
+  };
   const icon=make('span','di-device-icon',card);icon.setAttribute('aria-hidden','true');
   const copy=make('span','di-device-copy',card),name=make('strong','',copy),meta=make('span','di-device-meta',copy),identity=make('span','di-device-serial',copy),status=make('span','di-device-state',card);
   const calibrationLink=make('a','di-calibration-link',copy);calibrationLink.href='#connection';calibrationLink.hidden=true;calibrationLink.onclick=event=>openCalibrationSession(serial,event);
@@ -184,6 +217,19 @@
  function render(){
   syncDiscoveryIntent();
   const all=rows().slice().sort((a,b)=>(a.kind||'').localeCompare(b.kind||'')||(a.side||'').localeCompare(b.side||'')||sn(a).localeCompare(sn(b)));
+  // Fill missing details on a later report, but never rebind to a different
+  // kind, generation or confirmed side just because a serial happens to match.
+  for(const [kind,choice] of selectedByKind){
+   const row=all.find(item=>sn(item)===choice.serial);
+   if(!row)continue;
+   if(compatible(row,choice)){
+    const id=identity(row);
+    choice.generation??=id.generation;choice.side??=id.side;
+   }else{
+    selectedByKind.delete(kind);
+    if(activeSerial===choice.serial){activeSerial='';consumerError='';informSelection();}
+   }
+  }
   const busy=scanning||inventory?.scanning===true,blockingDiscovery=busy&&inventory?.discovery_interruptible!==true,globalBusy=window.WujiConnectionSwitch?.busy()===true,hasSelection=!!selected(),row=selected(),canUse=usable(row)&&!using&&!blockingDiscovery&&!globalBusy,canConnect=canUse&&row?.view_only!==true&&row?.pending_review!==true&&fresh(row)&&row?.selectable===true;
   if(busy&&document.activeElement?.name==='inventory-device'&&!scanFocus)scanFocus=document.activeElement.value;
   const multiple=filter!=='glove'&&all.filter(item=>item.kind==='hand'&&fresh(item)&&item.pending_review!==true).length>1;
@@ -309,6 +355,23 @@
  const observer=new MutationObserver(visibilityChanged);for(let element=host;element;element=element.parentElement)observer.observe(element,{attributes:true,attributeFilter:['hidden','class','style','data-page','data-hub-tab']});
  window.addEventListener('workspace-page',visibilityChanged);window.addEventListener('hashchange',visibilityChanged);document.addEventListener('visibilitychange',visibilityChanged);window.addEventListener('wuji-language',render);
  window.addEventListener('pywebviewready',()=>{render();visibilityChanged();});
+ // A status frame is only a wake-up. Only the inventory API may publish rows.
+ function wakeOnDiscoveryProgress(previous,next){
+  const viz=next.official_viz,old=previous.official_viz;
+  const advanced=(value,prior,read)=>getTime(value)>Math.max(getTime(prior),getTime(read));
+  const newer=()=>advanced(viz?.scanned_at,old?.scanned_at,inventory.scanned_at)||
+   advanced(viz?.scan_completed_at,old?.scan_completed_at,inventory.scan_completed_at)||
+   advanced(next.glove?.hands_at,previous.glove?.hands_at,inventory.scanned_at);
+  if(!newer())return;
+  if(!loading){void refresh();return;}
+  // A completion can overtake an older GET. Recheck ownership and the returned
+  // timestamps before starting a single follow-up. Never send another scan.
+  const own=serviceRevision,network=networkReadRevision;
+  loading.then(()=>{
+   if(!loading&&!destroyed&&online&&own===serviceRevision&&network===networkReadRevision&&
+      inventory?.scanning===true&&visible()&&newer())void refresh();
+  });
+ }
  function retireInventory(){
   serviceRevision++;previousDisplayRows=[];inventory=null;online=false;lastScanError='';
   loading=ending=null;using=scanning=manualScan=false;backoffUntil=lastRead=0;
@@ -318,6 +381,7 @@
  }
  window.addEventListener('console-state',event=>{
   const previous=consoleState,next=event.detail;
+  if(!previous?.csrf&&next?.csrf&&!destroyed&&visible())schedule(0);
   if(previous?.csrf&&next?.csrf&&previous.csrf!==next.csrf){
    retireInventory();
   }
@@ -328,6 +392,8 @@
     // Retain verified session ownership, but never offer an old port's advertisement.
     if(inventory)inventory={...inventory,devices:inventory.devices.map(row=>({...row,stale:true,selectable:false})),network_notice:null};
     schedule(0);
+   }else if(!destroyed&&online&&inventory?.scanning===true&&visible()){
+    wakeOnDiscoveryProgress(previous,next);
    }
   }
   consoleState=next;
@@ -336,12 +402,15 @@
  });window.addEventListener('device-use-update',render);
  window.addEventListener('console-offline',()=>{consoleState=null;retireInventory();localError=t('工作台服务已离线，连接状态未核对。','Workbench service offline. Connection state is unverified.');render();});
  window.WujiDeviceInventory={
-  selection(kind){const serial=kind?selectedByKind.get(kind):activeSerial;const row=rows().find(item=>sn(item)===serial);return usable(row)?clone(row):null;},
+  selection(kind){
+   const row=kind?rows().find(item=>item.kind===kind&&compatible(item,selectedByKind.get(kind))):selected();
+   return usable(row)?clone(row):null;
+  },
   mount(target){if(target){if(root.parentElement!==target)target.append(root);}else if(root.previousSibling!==anchor)anchor.after(root);render();visibilityChanged();},
   select,refresh,findMore,scan:()=>scan(true),snapshot:()=>inventory?JSON.parse(JSON.stringify(inventory)):null,
   pauseDiscovery(reason){if(typeof reason!=='string'||!reason)return;const changed=!discoveryHolds.has(reason);discoveryHolds.add(reason);if(changed)render();},
   resumeDiscovery(reason){if(discoveryHolds.delete(reason)){render();schedule(0);}},
-  show(kind='all'){filter=['hand','glove'].includes(kind)?kind:'all';location.hash='#home';window.WujiWorkspace.showPage();render();schedule(0);scanButton.focus();},
+  show(kind='all'){setFilter(['hand','glove'].includes(kind)?kind:'all');location.hash='#home';window.WujiWorkspace.showPage();render();schedule(0);scanButton.focus();},
   setUseHandler(handler){if(typeof handler!=='function')throw TypeError('Device inventory requires a use handler');useHandler=handler;},
   showSettings(kind){location.hash='#settings';window.WujiWorkspace?.showPage();document.getElementById('settings-tab-devices')?.click();if(kind==='glove'){location.hash='#glove';window.WujiWorkspace?.showPage();document.getElementById('glove-device')?.focus({preventScroll:true});return;}advanced.open=true;advancedBody.querySelector('#connect')?.focus();advanced.scrollIntoView({block:'nearest'});},
   destroy(){destroyed=true;clearTimeout(timer);observer.disconnect();root.remove();}
