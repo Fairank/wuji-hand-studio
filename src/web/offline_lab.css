@@ -1,0 +1,30 @@
+*{box-sizing:border-box}
+:root{color-scheme:light;--bg:#f6f8fa;--paper:#fff;--ink:#183147;--dim:#4f6377;--line:#dbe2ea;--blue:#1264c7;--coral:#ac500e;--mint:#008568;--wash:#e2effd}
+:root[data-theme=dark]{color-scheme:dark;--bg:#1b222b;--paper:#252e39;--ink:#e3effa;--dim:#b7c7db;--line:#435061;--blue:#80beff;--coral:#ffad78;--mint:#71dcc3;--wash:#2a405b}
+body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.55 "Segoe UI","Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums}
+main{display:grid;padding:16px;gap:12px}
+.top,.controls,.tools,.end,#values{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.top,.tools{align-items:end}
+label{min-width:0;display:grid;gap:5px;font-size:13px;color:var(--dim)}
+.top label,.tools label:first-child,.controls input,.end p{flex:1 1 170px}
+p{font-size:13px;margin:0;color:var(--dim);overflow-wrap:anywhere}
+#status{font-weight:500;color:var(--blue)}
+#status[data-lost=true]{color:var(--coral)}
+button,select,input{font:inherit;color:var(--ink);max-width:100%;min-width:0;accent-color:var(--blue)}
+button,select{padding:7px 11px;border:1px solid var(--line);background:var(--paper);border-radius:9px;cursor:pointer;min-height:36px}
+button:hover:enabled,summary:hover{color:var(--blue)}
+#play,#link{background:var(--wash);color:var(--blue);font-weight:600;border-color:transparent;min-width:76px}
+button:disabled{opacity:.52;cursor:default}
+.visual{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.16fr);align-items:center;gap:14px;padding:14px;background:var(--paper);border-radius:16px;border:1px solid var(--line)}
+.chart{display:grid;gap:8px;min-width:0}
+canvas{display:block;width:100%;height:260px}
+#plot{height:146px}
+#values{font-size:12px;font-weight:600}
+#target{color:var(--coral)}
+#sim{color:var(--blue)}
+#measured{color:var(--mint)}
+details{padding:12px 14px;background:var(--paper);border:1px solid var(--line);border-radius:12px}
+details[open]>*+*{margin-top:10px}
+summary{cursor:pointer;font-weight:600}
+output{font-size:13px;min-width:98px;text-align:right}
+@media(max-width:590px){.visual{grid-template-columns:minmax(0,1fr)}#hand{height:176px}#plot{height:125px}main{padding:10px}.controls input{flex-basis:80px}}

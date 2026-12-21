@@ -68,6 +68,8 @@
  }
  function writerMarker(){return JSON.stringify([sn(state?.device),state?.mode??null,state?.finished_at??null,state?.run?.id??null,state?.result?.verdict??null]);}
  function useOfficialCatalog(){
+  // A history-only serial allows a catalogue lookup, never an online check.
+  if(state?.online_firmware_only&&!selected?.history_only)return false;
   if(selected?.kind!=='glove'||!object(state?.official_catalog)||state.busy===true||busyPhases.has(state.phase)||state.locked===true||state.recovery_required===true||recoveryPhases.has(state.phase)||preview())return false;
   const value=officialCatalog(),finished=clock(state.finished_at),hasOutcome=same()&&state.operation==='upgrade'&&(object(state.result)||Number.isFinite(finished)&&['failed','completed','verified'].includes(state.phase));
   // A preceding catalogue response must never replace the result of a writer.
@@ -148,6 +150,10 @@
    caption=downloadable?t('下载官方更新包','Download official package'):t('重新检查','Check again');
   }
   else if(phase!=='idle'){message=t('更新记录尚未确认，请重新检查。','The update record is unverified. Check again.');caption=t('重新检查','Check again');}
+  if(state.online_firmware_only&&!busy&&!other&&!problem&&(downloadable||pkg)){
+   message=t('CLI 2026.12.7 使用在线检查。本地包需要 CLI 2026.11.23。','CLI 2026.12.7 uses the online check. Local packages require CLI 2026.11.23.');
+   caption=t('重新检查目录','Check catalog again');
+  }
   text(status,message);status.classList.toggle('dm-status-error',problem);error.hidden=true;
   sheet.element.dataset.catalogPhase=phase;sheet.element.setAttribute('aria-busy',String(busy||other));progress.hidden=!(busy||other);
   controls.hidden=false;check.hidden=true;text(primary,caption);primary.hidden=false;primary.disabled=busy||other;
@@ -210,6 +216,14 @@
   const lines=[];if(problem)lines.push(problem);if(same()){for(const [key,title] of [['check_report',t('官方设备检查','Official device check')],['verification_report',t('更新后的版本核对','Version check after update')],['catalog_report',t('官方固件列表','Official firmware list')]]){const report=state[key];if(object(report)){lines.push(title);if(typeof report.stdout==='string')lines.push(report.stdout);if(typeof report.stderr==='string')lines.push(report.stderr);}}
    for(const event of (state.events||[]).slice(-40)){if(typeof event==='string')lines.push(event);else if(object(event)){const value=event.message||event.text||event.event||event.phase;if(typeof value==='string')lines.push(value);}}}text(records,lines.map(line=>String(line).slice(0,12000)).join('\n'));details.hidden=!lines.length&&!archivedTTY;text(summary,t('详细记录','Details'));
   if(useOfficialCatalog())renderOfficialCatalog();
+  if(same()&&fresh&&!busy&&!recover&&!state.locked&&!state.recovery_required&&state.compatibility_issue){
+   const issue=state.compatibility_issue;
+   if(['hand2_legacy_firmware','legacy_file_required','hand1_legacy_firmware'].includes(issue)){
+    const subject=issue==='legacy_file_required'?t('本地固件包','Local firmware packages'):issue==='hand1_legacy_firmware'?'Hand 1':'Hand 2 ≤ 2.6.0';
+    text(status,subject+t(' 需要 CLI 2026.11.23。若上一版是该版本，可在设置 → 更新中回退。',' requires CLI 2026.11.23. Use Settings → Updates to roll back if that version is available.'));
+    status.classList.add('dm-status-error');
+   }
+  }
  }
  async function load(){
   if(pending||loading)return loading;const version=epoch;
@@ -250,9 +264,10 @@
  primary.onclick=()=>{
   if(!fresh||uncertain||transportError||actionError){actionError='';load();return;}
   if(same()&&(recoveryPhases.has(state.phase)||state.locked===true||state.recovery_required===true)){request({name:'firmware_recovery_check'});return;}
-  if(selected?.kind==='glove'&&same()&&state.mode==='official_file_confirmation'&&!state.busy&&!busyPhases.has(state.phase)&&!useOfficialCatalog()){request({name:'firmware_catalog_check',serial:sn(selected)});return;}
+  if(!state?.online_firmware_only&&selected?.kind==='glove'&&same()&&state.mode==='official_file_confirmation'&&!state.busy&&!busyPhases.has(state.phase)&&!useOfficialCatalog()){request({name:'firmware_catalog_check',serial:sn(selected)});return;}
   if(useOfficialCatalog()){
    const value=officialCatalog(),metadata=listedMetadata(value),pkg=preparedPackage(value),token=catalogToken(value);
+   if(state.online_firmware_only){request({name:'firmware_catalog_check',serial:sn(selected)});return;}
    if(pkg)request({name:'firmware_package_upgrade',serial:sn(selected),package_token:pkg.token,confirmed:true});
    else if(value?.phase==='listed'&&metadata?.latest_listed&&token&&(value.current_version===null||metadata.higher_listed===true))request({name:'firmware_package_prepare',serial:sn(selected),catalog_token:token});
    else request({name:'firmware_catalog_check',serial:sn(selected)});

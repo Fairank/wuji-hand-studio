@@ -531,6 +531,15 @@ class FirmwareHost:
                 from firmware_service import FirmwareNotStarted
                 raise FirmwareNotStarted('Official CLI preparation failed') from None
             raise
+        # Translate only after validating the existing exact-SN operation.
+        # The official interactive prompt owns confirmation on both versions.
+        from firmware_service import uses_firmware_commands
+        if uses_firmware_commands(component):
+            if file_mode:
+                from firmware_service import FirmwareNotStarted
+                raise FirmwareNotStarted('Use CLI 2026.11.23 for local firmware packages')
+            options = ['--json'] if not interactive and '--json' in argv else []
+            argv = ['firmware', 'update' if interactive else 'check', '--sn', serial, *options]
         command = [component['binary'], *argv]
         env = firmware_environment()
         if not interactive:

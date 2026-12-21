@@ -18,7 +18,7 @@ HASH=re.compile('[0-9a-f]{64}\\Z')
 SERIAL=re.compile('[A-Za-z0-9][A-Za-z0-9_-]{0,79}\\Z')
 
 def supports_copy_restore(cli_version):
-    return cli_version == '2026.11.23'
+    return cli_version in ('2026.11.23', '2026.12.7')
 
 
 def restore_copy_name(profile, backup_id):

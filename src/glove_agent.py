@@ -377,8 +377,8 @@ def worker_glove(requests,events,continuation=None,sdk_requirement=None,selected
                                         glove=candidate;glove_sn=c['serial'];opened_user_id=user_id
                                     raise
                         glove=candidate;glove_sn=c['serial'];opened_user_id=user_id;source=GloveSource(c['timeout_ms'])
-                        from device_versions import read_handle_version
-                        device_version=read_handle_version(glove,glove_sn)
+                        from glove_discovery import read_glove_version
+                        device_version=read_glove_version(glove,glove_sn)
                         mapping=OutputMapping(c.get('retarget',defaults()));last_source_seq=None
                         state='receiving';message='已连接手套，灵巧手未启用 / Glove connected; hand not enabled'
                     elif name=='glove_solver':

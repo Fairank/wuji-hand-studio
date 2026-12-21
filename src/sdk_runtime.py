@@ -21,6 +21,28 @@ def interpreter_facts():
                 machine=platform.machine().lower(),libc=list(platform.libc_ver()))
 
 
+def _missing_api(sdk, version):
+    required = _APIS
+    # Older image proofs remain usable during an upgrade and rollback. Modern
+    # packages must provide the typed API used for Glove 1.3 identification.
+    if re.fullmatch(r'20[0-9]{2}\.[0-9]{1,2}\.[0-9]{1,2}', version) and tuple(map(int, version.split('.'))) >= (2026, 12, 7):
+        required = dict(_APIS, WujiGlove=(*_APIS['WujiGlove'], 'hw_version'), HwVersionResource=('get',))
+    missing = []
+    for owner, members in required.items():
+        cls = getattr(sdk, owner, None)
+        if cls is None:
+            missing.append(owner)
+            continue
+        if owner == 'WujiException':
+            if not isinstance(cls, type) or not issubclass(cls, Exception):
+                missing.append(owner)
+            continue
+        # Class descriptors only. Never construct or call a manager or device.
+        missing.extend(owner + '.' + name for name in members if not hasattr(cls, name)
+                       or owner not in ('HandModel', 'Handedness') and not callable(getattr(cls, name)))
+    return missing
+
+
 def probe_runtime():
     """Import only. Do not construct retargeters, managers, subscribers or devices."""
     result=dict(proof_version=PROOF_VERSION,**interpreter_facts(),available=False,api_compatible=False)
@@ -30,18 +52,7 @@ def probe_runtime():
         # Existing controller transport also requires zenoh; import verifies ABI,
         # but opening a zenoh session is expressly outside this probe.
         importlib.import_module('zenoh')
-        missing=[]
-        for owner,members in _APIS.items():
-            cls=getattr(sdk,owner,None)
-            if cls is None:missing.append(owner);continue
-            if owner=='WujiException':
-                if not isinstance(cls,type) or not issubclass(cls,Exception):missing.append(owner)
-                continue
-            # Read class descriptors only; probing must never construct a
-            # manager, model resource or retargeter. Enum values are data;
-            # every other required member is an actual callable operation.
-            missing.extend(owner+'.'+name for name in members if not hasattr(cls,name)
-                or owner not in ('HandModel','Handedness') and not callable(getattr(cls,name)))
+        missing = _missing_api(sdk, distribution.version)
         filename=Path(sdk.__file__).resolve()
         if not filename.is_file():raise ValueError('SDK module has no importable file')
         if filename.parent!=Path(distribution.locate_file('wuji_sdk')).resolve():

@@ -1,0 +1,17 @@
+/* Scoped to the opt-in tools and existing workbench sheet. */
+html body #wt-entry{display:flex;flex-wrap:wrap;margin-top:10px;gap:8px}
+html body #wt-entry button{width:100%;min-height:36px}
+html body #offline-tools{display:grid;gap:10px;justify-items:start;padding:16px}
+html body #offline-tools p{margin:0;line-height:1.6;color:var(--dg-text-2,inherit)}
+html body #offline-tools h3{margin:0}
+html body #offline-sheet.hws-sheet{width:min(890px,calc(100% - 32px));height:min(790px,calc(100% - 36px));max-height:calc(100% - 36px)}
+#offline-sheet .hws-body{display:flex;overflow:hidden;padding:0}
+#offline-sheet iframe{width:100%;height:100%;border:0;flex:1;min-width:0;min-height:0}
+#health-bar,#health-actions{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+#health-bar span{font-size:13px;color:var(--hws-fg2)}
+#health-summary{margin:14px 0;max-width:100%}
+#health-summary>div{display:flex;flex-wrap:wrap;align-items:center;gap:8px 16px;padding:12px 0;border-bottom:1px solid var(--hws-line);font-size:13px;line-height:1.6;overflow-wrap:anywhere}
+#health-summary strong{font-weight:600;flex:0 1 155px}
+#health-summary span{flex:1 1 205px;color:var(--hws-fg2)}
+#health-sheet button:not(.hws-close){height:auto;min-height:34px;padding:6px 12px;color:var(--hws-fg);background:var(--hws-fill);border:1px solid var(--hws-line);border-radius:9px}
+#health-sheet button:not(.hws-close):hover{background:var(--hws-fill-2)}

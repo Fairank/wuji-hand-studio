@@ -124,6 +124,11 @@ def official_failure_detail(output,sn):
     return found[0] if not inside and target_rows==1 and len(found)==1 and _text(found[0],700) else None
 
 
+def uses_firmware_commands(component):
+    """12.7 retired the legacy file option and split online check/update."""
+    return isinstance(component, dict) and component.get('version') == '2026.12.7'
+
+
 def _identity(value):
     # Host identity should include strict binary digest, version and controller.
     if isinstance(value, str) and _text(value, 4096) and value:
@@ -188,7 +193,7 @@ class FirmwareService:
         self._reservation = None
         self._preview = None
         self._cancelled = False
-        self.state = dict(busy=False, locked=False, phase='idle', device=None,
+        self.state = dict(busy=False, locked=False, phase='idle', device=None, compatibility_issue=None,
                           preview=None, check_report=None, catalog_report=None,
                           result=None, error=None, events=[], checked_at=None, verification_report=None,
                           finished_at=None, recovery_required=False,
@@ -262,7 +267,7 @@ class FirmwareService:
                 raise ValueError('固件操作尚未结束 / Firmware operation has not finished')
             self.state.update(busy=True, phase=phase, error=None, result=None, verification_report=None,
                               events=[], finished_at=None, recovery_required=False,
-                              operation_generation=self.state.get('operation_generation', 0)+1)
+                              operation_generation=self.state.get('operation_generation', 0)+1, compatibility_issue=None)
 
     def _reserve(self, kind='firmware'):
         self.idle_check()
@@ -339,7 +344,11 @@ class FirmwareService:
                               check_observation=None,catalog_error=None,
                               operation='check',automatic=notification_only,mode='official_confirmation')
         try:
-            device, cli = self._device(sn), _identity(self.cli_identity())
+            device, component = self._device(sn), self.cli_identity()
+            cli = _identity(component)
+            if uses_firmware_commands(component) and device.get('generation') == 'hand1':
+                with self.lock:self.state.update(device=copy.deepcopy(device), compatibility_issue='hand1_legacy_firmware')
+                raise ValueError('CLI 2026.12.7 不支持 Hand 1 固件更新 / CLI 2026.12.7 cannot update Hand 1')
             # Acquire can retain a never-started read reservation if its final
             # idle check and release both fail. Recovery still needs the exact
             # server-observed device in that case.
@@ -383,10 +392,22 @@ class FirmwareService:
             check = self._query(['upgrade', '--sn', sn, '--check', '--json'], automatic=notification_only)
             with self.lock:
                 self.state['check_report'] = check
-            if _identity(self.cli_identity()) != cli:
+            component = self.cli_identity()
+            if _identity(component) != cli:
                 raise ValueError('官方 CLI 已变化，请重新检查 / Official CLI changed; check again')
+            modern = uses_firmware_commands(component)
             expected_type='wuji_glove' if device.get('kind')=='glove' else 'wuji_hand_2' if device.get('generation')=='hand2' else 'wuji_hand' if device.get('generation')=='hand1' else None
             failed = observe_official_check_failure(check['stdout'],sn,expected_type) if expected_type else None
+            report = parse_official_check_report(check['stdout'],sn,expected_type) if expected_type else None
+            # CLI 12.7 cannot update Hand 2 firmware through 2.6.0. A
+            # successful check must not be mistaken for permission to launch.
+            observed = failed or (report if not check['returncode'] else None)
+            current = observed and observed['current']
+            if modern and expected_type == 'wuji_hand_2' and current and tuple(map(int,current.split('.'))) <= (2,6,0):
+                with self.lock:
+                    self.state.update(compatibility_issue='hand2_legacy_firmware', current_version=current,
+                                      checked_at=self._now(), check_observation=failed)
+                raise ValueError('Hand 2 固件 2.6.0 及以下请使用 CLI 2026.11.23 更新 / Use CLI 2026.11.23 for Hand 2 firmware through 2.6.0')
             if failed is not None:
                 with self.lock:
                     self.state.update(check_observation=failed,catalog_error=failed['error'],
@@ -395,9 +416,8 @@ class FirmwareService:
                 return
             if check['returncode']:
                 raise ValueError((_official_check_error(check) or check['stderr'] or check['stdout'] or '暂时无法检查设备更新 / Device update check is unavailable')[:800])
-            report = parse_official_check_report(check['stdout'],sn,expected_type) if expected_type else None
             # A contradictory structured reply is never an opaque legacy prompt.
-            if report is None and (check['stdout'].lstrip().startswith(('{', '[')) or '┆' in check['stdout']):
+            if report is None and (modern or check['stdout'].lstrip().startswith(('{', '[')) or '┆' in check['stdout']):
                 raise ValueError('无法核对所选设备的固件报告，请重新检查 / Unverified firmware report for the selected device')
             now, token = self._now(), secrets.token_urlsafe(24)
             public = dict(token=token, sn=sn, device=copy.deepcopy(device),
@@ -476,8 +496,12 @@ class FirmwareService:
                 device=None, preview=None, notification=None, check_report=None, catalog_report=None,
                 check_observation=None, catalog_error=None, current_version=None, target_version=None, checked_at=None)
         try:
-            device, cli = self._device(sn), _identity(self.cli_identity())
+            device, component = self._device(sn), self.cli_identity()
+            cli = _identity(component)
             if device.get('kind') != 'glove':raise ValueError('Official package mode is available for Glove 1 only')
+            if uses_firmware_commands(component):
+                with self.lock:self.state.update(device=copy.deepcopy(device), compatibility_issue='legacy_file_required')
+                raise ValueError('本地固件包请使用 CLI 2026.11.23 / Use CLI 2026.11.23 for local firmware packages')
             with self.lock:self.state['device'] = copy.deepcopy(device)
             self._reserve('firmware')
             archive = self.claim_package(package_token, sn, reservation_token=self._reservation)

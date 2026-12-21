@@ -36,6 +36,14 @@ class FirmwareTransferTests(unittest.TestCase):
         h.host.package_releaser = h.catalog.release_owner
         h.service.claim_package = h.catalog.claim_package
 
+    def test_unsupported_file_cli_preserves_viewer_and_does_not_begin_transfer(self):
+        self.h.service.cli_identity = lambda: dict(version='2026.12.7')
+        with patch.object(self.h.catalog, 'begin_transfer') as begin:
+            with self.assertRaisesRegex(ValueError, '2026.11.23'):
+                self.server.start_firmware_package_upgrade(SN, 'unused', True)
+            begin.assert_not_called()
+        self.h.controller.official_viz.stop_owned.assert_not_called()
+
     def competing(self, command):
         result = {}
         def request():

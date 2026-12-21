@@ -172,6 +172,9 @@ class NativeCLIStore(CLIReleaseStore):
         evidence = {}
         checks=(('version',['--version']),('help',['--help']),('viz',['viz','--help']))
         if calibration:checks+=(('calibration',['calib','hand-model','--help']),)
+        if version == '2026.12.7':
+            checks += (('firmware_check', ['firmware', 'check', '--help']),
+                       ('firmware_update', ['firmware', 'update', '--help']))
         for label, arguments in checks:
             self._check_cancel()
             result = self.runner([str(binary), *arguments], capture_output=True, text=True,
@@ -190,6 +193,10 @@ class NativeCLIStore(CLIReleaseStore):
             raise ReleaseStoreError('Native CLI version or required interfaces do not match')
         if calibration and ('--sn' not in evidence['calibration'] or '--timeout-s' not in evidence['calibration']):
             raise ReleaseStoreError('Native CLI calibration interface is incompatible')
+        if version == '2026.12.7':
+            for key, flags in (('firmware_check', ('--sn', '--json')), ('firmware_update', ('--sn', '--yes'))):
+                if not all(flag in evidence[key].split() for flag in flags):
+                    raise ReleaseStoreError('Native CLI firmware interface is incompatible')
         shutil.rmtree(home)
         return evidence
 

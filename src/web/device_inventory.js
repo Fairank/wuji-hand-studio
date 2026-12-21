@@ -77,7 +77,10 @@
  const setText=(element,value)=>{if(element.textContent!==value)element.textContent=value;};
  const addressConflict=row=>Array.isArray(row?.address_conflicts)&&row.address_conflicts.length>0;
  const sideLabel=row=>row.conflict===true&&(!addressConflict(row)||row.conflicts?.length)?t('身份冲突','Identity conflict'):row.side==='left'?t('左','Left'):row.side==='right'?t('右','Right'):row.in_use===true||isOwned(row)?t('左右待确认','Side unknown'):t('连接后识别左右','Detected after connection');
- function deviceName(row){const kind=row.kind==='glove'?'Wuji Glove':row.kind==='hand'?'Wuji Hand':t('待识别设备','Unidentified device');const generation=row.generation==='hand2'?' 2':row.generation==='hand1'?' 1':row.generation==='glove1'?' 1':'';return kind+generation;}
+ function deviceName(row){const kind=row.kind==='glove'?'Wuji Glove':row.kind==='hand'?'Wuji Hand':t('待识别设备','Unidentified device');const generation=row.generation==='hand2'?' 2':row.generation==='hand1'?' 1':row.generation==='glove1'?' 1':'';const revision=row.hardware_revision;
+  const known=row.generation==='hand2'&&['2.1','2.2','2.3'].includes(revision)||row.generation==='glove1'&&revision==='1.3';
+  if(!known||!['serial_hint','sdk_hw_version'].includes(row.hardware_revision_source))return kind+generation;
+  return kind+' '+revision+(row.generation==='hand2'?' Beta':'')+(row.hardware_revision_source==='serial_hint'?t('（待核对）',' (unconfirmed)'):'');}
  function brief(row){return deviceName(row)+' · '+sideLabel(row);}
  function ownerLabel(row){
   if(!online||!row)return '';const owner=sessionOwner();if(owner?.serial===sn(row))return owner.purpose==='teleoperation'?t('遥操作','Teleoperation'):owner.purpose==='cli_view'?'CLI':t('灵巧手反馈','Hand feedback');const serial=sn(row),state=consoleState||{},run=calibrationOwner();

@@ -1,0 +1,38 @@
+/* Keep observation data visually separate from device and motion controls. */
+.cp-track[hidden], .cp-note[hidden] { display:none; }
+.cp-track {
+ box-sizing:border-box;
+ min-width:0;
+ grid-column:1 / -1;
+ margin-top:12px;
+ padding:10px 14px;
+ border-radius:12px;
+ background:var(--ui-fill);
+ color:var(--ui-ink);
+ font-size:12px;
+ line-height:1.45;
+ font-variant-numeric:tabular-nums;
+ overflow-wrap:anywhere;
+}
+#device-inventory > .cp-track { margin-top:0; }
+.cp-heading { display:flex; align-items:baseline; justify-content:space-between; flex-wrap:wrap; gap:3px 12px; }
+.cp-name { font-weight:600; }
+.cp-status { color:var(--ui-sub); font-weight:550; }
+.cp-track[data-state=fresh] .cp-status { color:var(--positive-ink); }
+.cp-track[data-state=stale] .cp-status { color:var(--warning-ink); }
+.cp-track[data-state=pending] .cp-status { color:var(--ui-blue); }
+.cp-steps { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); margin:8px 0 0; }
+.cp-step { min-width:0; padding-inline-end:8px; }
+.cp-step + .cp-step { border-inline-start:1px solid var(--ui-line); padding-inline-start:clamp(8px,1.5vw,18px); }
+.cp-step:last-child { padding-inline-end:0; }
+.cp-label,.cp-note { color:var(--ui-sub); }
+.cp-value { margin:2px 0 0; font-weight:600; font-size:13px; }
+.cp-note { margin-top:7px; }
+@media(max-width:520px) {
+ .cp-track { padding:9px 10px; }
+ .cp-step { padding-inline-end:4px; }
+}
+@media(forced-colors:active) {
+ .cp-track { border:1px solid CanvasText; }
+ .cp-step + .cp-step { border-color:CanvasText; }
+}

@@ -52,7 +52,7 @@ class WebAssetsTests(unittest.TestCase):
                 self.assertEqual(responses[0][0],200)
 
     def test_every_entrypoint_script_and_stylesheet_is_served(self):
-        for page in ('index.html', 'viewer.html'):
+        for page in ('index.html', 'viewer.html', 'offline_lab.html'):
             parser=Links();parser.feed((console_server.HERE/'web'/page).read_text(encoding='utf-8'))
             for path in parser.paths:
                 with self.subTest(page=page,path=path):

@@ -78,6 +78,7 @@
    if(selected.mode==='teleoperation'&&!hasUser(selected)&&!verifiedCalibration&&context.saved_profile_supported!==true)selected=await chooseProfile(before,selected,checkCurrent);checkCurrent();
    const requestId=requestID(),command={name:'connection_switch',request_id:requestId,expected_owner:context.expected_owner,target:selected};let response,value,recovered=false,readingProgress=false,progressActive=true;const progressAbort=new AbortController();
    ticket.request_id=requestId;
+   window.dispatchEvent(new CustomEvent('connection-progress-start',{detail:{requestId,serial:selected.serial,mode:selected.mode}}));
    const progressTimer=setInterval(async()=>{if(readingProgress||!progressActive)return;readingProgress=true;try{checkCurrent();const r=await fetch('/api/connection-switch?request_id='+encodeURIComponent(requestId),{cache:'no-store',signal:AbortSignal.any([progressAbort.signal,AbortSignal.timeout(6000)])});if(r.ok){const body=await r.json(),progress=body.connection_switch||body;checkCurrent();if(progressActive&&progress.request_id===requestId)emit(progress);}}catch{}finally{readingProgress=false;}},350);
    try{
     try{response=await fetch('/api/action',{method:'POST',headers:{'Content-Type':'application/json','X-Console-Token':before.csrf},body:JSON.stringify(command),signal:AbortSignal.timeout(90000)});value=await response.json();checkCurrent();}

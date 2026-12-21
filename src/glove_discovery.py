@@ -17,6 +17,31 @@ class GloveCleanupUnconfirmed(ValueError):
         super().__init__(str(identity_error)+'; 手套退出尚未确认 / Glove cleanup is unconfirmed: '+str(cleanup_error))
 
 
+def read_glove_version(glove, expected_sn):
+    """One optional version query on the already identified preview handle.
+
+    Glove firmware before 1.0.4 has no hardware-version resource. Firmware is
+    shared between revisions, so it can only gate this read, never identify 1.3.
+    """
+    from device_versions import read_handle_version
+    metadata = read_handle_version(glove, expected_sn)
+    if not metadata:
+        return None
+    firmware = metadata['firmware_version']
+    if (not re.fullmatch(r'v?[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}', firmware)
+            or tuple(map(int, firmware.removeprefix('v').split('.'))) < (1, 0, 4)):
+        return metadata
+    try:
+        version = glove.hw_version().get()
+        parts = (version.major, version.minor, version.patch)
+    except Exception:
+        return metadata
+    # An unprovisioned (0.0.0) or older glove needs physical identification.
+    if all(type(v) is int and 0 <= v <= 65535 for v in parts) and parts[:2] == (1, 3):
+        metadata.update(hardware_revision='1.3', hardware_revision_source='sdk_hw_version')
+    return metadata
+
+
 def scan_gloves(manager,sdk,discovered,allow_direct=False):
     found={str(d.sn):dict(serial=str(d.sn),address=str(d.address),source='sdk_scan')
            for d in discovered if d.device_type==sdk.DeviceType.WujiGlove}

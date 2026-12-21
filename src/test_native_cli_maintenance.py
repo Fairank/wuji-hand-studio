@@ -196,7 +196,7 @@ class MaintenanceTests(unittest.TestCase):
             self.assertEqual(self.owner.state['phase'],'requires_workbench')
 
     def test_unverified_newer_release_waits_without_changing_cli(self):
-        future='2026.11.24'
+        future='2026.12.8'
         self.store.fetch_release.return_value={'tag_name':'v'+future}
         self.enable()
         for check_only,automatic in ((True,False),(False,True),(False,False)):

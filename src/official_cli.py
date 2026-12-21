@@ -17,7 +17,7 @@ from cli_release_store import CLIReleaseStore
 
 # A CLI release can change device, calibration or update output without
 # changing any of the command-line help used by the installation probe.
-LATEST_COMPATIBLE_CLI='2026.11.23'
+LATEST_COMPATIBLE_CLI='2026.12.7'
 
 
 def selected(folder=None):

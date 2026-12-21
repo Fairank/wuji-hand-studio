@@ -14,6 +14,7 @@ from zenoh_route import strip_udp_prefix
 
 _SERIAL = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,99}\Z')
 _HAND2_HINT = re.compile(r'WH2([JK])[A-Z][0-9]{11}\Z')
+_HAND2_REVISIONS = {'A00': '2.1', 'A01': '2.2', 'E16': '2.3'}
 _IPV4_ENDPOINT = re.compile(r'([0-9.]+)(?::([1-9][0-9]{0,4}))?\Z')
 _NETWORK_DISCOVERY = {'official_cli', 'controller_discovery', 'glove_discovery', 'glove_hand_discovery'}
 _KNOWN_TYPES = {
@@ -125,6 +126,9 @@ def _one(row, source, observed_at, now, ttl):
                  addresses=addresses, transport=transport or None, conflict=False,
                  _explicit=explicit, _official_fresh=source.startswith('official_') and not stale,
                  _reported_address_conflict=source == 'official_cli' and row.get('status') == 'conflict')
+    if (verified and not stale and source == 'glove_session_identity' and kind == 'glove'
+            and row.get('hardware_revision_source') == 'sdk_hw_version' and row.get('hardware_revision') == '1.3'):
+        value['_glove_revision'] = '1.3'
     return value, None
 
 
@@ -224,7 +228,8 @@ def _merge(rows):
             for observation in row.get('_observations', [row]):
                 key = tuple(observation.get(field) for field in (
                     'serial', 'source', 'kind', 'kind_source', 'generation', 'generation_source', 'side', 'side_source',
-                    'identity_verified', 'observed_at', 'stale', 'in_use', 'official_available', 'address', 'transport'))
+                    'identity_verified', 'observed_at', 'stale', 'in_use', 'official_available', 'address', 'transport',
+                    '_glove_revision'))
                 key += (tuple(observation['addresses']), tuple(observation.get('address_conflicts', [])))
                 distinct.setdefault(key, observation)
         chosen['_observations'] = list(distinct.values())
@@ -234,6 +239,14 @@ def _merge(rows):
 
 def _public(row, include_observations=True):
     value = {key: item for key, item in row.items() if not key.startswith('_')}
+    # Display metadata only. A revision never changes selection, side, owner
+    # verification or the generic Hand 2 controller profile.
+    if row['kind'] == 'hand' and row['generation'] == 'hand2' and _HAND2_HINT.fullmatch(row['serial']):
+        revision = _HAND2_REVISIONS.get(row['serial'][4:7])
+        if revision:
+            value.update(hardware_revision=revision, hardware_revision_source='serial_hint')
+    elif row['kind'] == 'glove' and row.get('_glove_revision') and not row['stale']:
+        value.update(hardware_revision=row['_glove_revision'], hardware_revision_source='sdk_hw_version')
     if include_observations:
         value['observations'] = [_public(item, False) for item in row.get('_observations', [row])]
     return value
@@ -332,8 +345,13 @@ def build_inventory(viz=None, controller=None, glove=None, *, now=None, ttl=30):
     glove_profile = glove.get('profile')
     if (glove.get('busy') is True and glove.get('connection')=='receiving' and glove_serial
             and isinstance(glove_profile, str) and re.fullmatch(r'hand[12]_(left|right)', glove_profile)):
-        add([dict(serial=glove_serial, device_type='wuji_glove', handedness=glove_profile.rsplit('_', 1)[1], identity_verified=True)],
-            'glove_session_identity', now if (glove.get('stream') or {}).get('fresh') is True else None, owned=True)
+        identity = dict(serial=glove_serial, device_type='wuji_glove', handedness=glove_profile.rsplit('_', 1)[1],
+                        identity_verified=True)
+        version = glove.get('device_version')
+        if isinstance(version, dict) and version.get('serial') == glove_serial and version.get('source') == 'sdk_handle_info':
+            identity.update(hardware_revision=version.get('hardware_revision'),
+                            hardware_revision_source=version.get('hardware_revision_source'))
+        add([identity], 'glove_session_identity', now if (glove.get('stream') or {}).get('fresh') is True else None, owned=True)
     feedback=glove.get('feedback') or {}
     hand_identity=feedback.get('identified_device') or {}
     hand_profile=hand_identity.get('profile')
@@ -424,6 +442,8 @@ def merge_inventories(inventories, *, now=None, ttl=30):
                 # never parsed again as new device-reported identity fields.
                 raw = dict(serial=leaf.get('serial'), sn=leaf.get('sn'),
                            address=leaf.get('address'), transport=leaf.get('transport'),
+                           hardware_revision=leaf.get('hardware_revision'),
+                           hardware_revision_source=leaf.get('hardware_revision_source'),
                            identity_verified=leaf.get('identity_verified'))
                 kind_source = leaf.get('kind_source')
                 if kind_source == 'device' or (kind_source is None and leaf.get('identity_source') == source):

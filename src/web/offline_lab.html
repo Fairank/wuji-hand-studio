@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+ <meta charset="utf-8">
+ <meta http-equiv="Content-Security-Policy" content="connect-src 'none'; frame-src 'none'; form-action 'none'; object-src 'none'; base-uri 'none'">
+ <meta name="viewport" content="width=device-width,initial-scale=1">
+ <title>Wuji · Offline</title>
+ <link rel="stylesheet" href="/offline_lab.css">
+ <script defer src="/offline_traces.js"></script>
+ <script defer src="/offline_model.js"></script>
+ <script defer src="/offline_lab.js"></script>
+</head>
+<body>
+ <main>
+  <div class="top">
+   <label><span id="modelLabel"></span><select id="model"></select></label>
+   <button id="link" type="button"></button>
+   <button id="drop" type="button"></button>
+  </div>
+  <p id="status" role="status"></p>
+  <div class="visual">
+   <canvas id="hand" role="img"></canvas>
+   <div class="chart">
+    <label><span id="jointLabel"></span><select id="joint"></select></label>
+    <div id="values"><span id="target"></span><span id="sim"></span><span id="measured"></span></div>
+    <canvas id="plot" role="img"></canvas>
+    <p id="difference"></p>
+   </div>
+  </div>
+  <div class="controls">
+   <button id="play" type="button"></button>
+   <input type="range" id="seek" min="0" max="199" value="0" step="1">
+   <output for="seek" id="time"></output>
+  </div>
+  <details>
+   <summary id="importTitle"></summary>
+   <p id="instructions"></p>
+   <div class="tools">
+    <label><span id="localFile"></span><input type="file" id="file" accept=".jsonl"></label>
+    <label><span id="nodeLabel"></span><select id="nid" disabled></select></label>
+    <button id="clear" type="button"></button>
+   </div>
+   <p id="message" role="status"></p>
+  </details>
+  <div class="end"><p id="source"></p><button type="button" id="export"></button></div>
+ </main>
+</body>
+</html>

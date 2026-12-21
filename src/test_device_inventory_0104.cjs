@@ -131,6 +131,30 @@ test('Hand 1 retains feedback and omits the unsupported original view',async()=>
   assert.equal(f.elements.find(el=>el.dataset.use==='hand').hidden,false);
   assert.match(f.find('di-selection-copy').children[1].textContent,/反馈/);
 });
+test('new CLI limitation belongs only to the matching hand, with no automatic firmware operation', async () => {
+  const d={...hand('HLEGACY'),source:'official_cli',official_available:true};
+  const f=fixture({firmware:true,firmwareState:{device:d,phase:'failed',compatibility_issue:'hand2_legacy_firmware'}});
+  await f.feed([d,{...d,sn:'HOTHER'}]); f.api.select(d.sn);
+  f.find('dm-open').onclick({stopImmediatePropagation(){assert.fail('blocked')}});await tick();
+  assert.match(f.find('dm-status').textContent,/2026\.11\.23/);
+  f.api.select('HOTHER');f.find('dm-open').onclick({stopImmediatePropagation(){assert.fail('blocked')}});await tick();
+  assert.doesNotMatch(f.find('dm-status').textContent,/2026\.11\.23/);
+  assert.deepEqual(f.writes,[]);
+});
+
+test('online CLI uses exact preview handoff and does not hide a failed check behind an old catalog', async () => {
+  const d={...hand('GSN'),kind:'glove',generation:'glove1',source:'official_cli',official_available:true};
+  const state={device:d,phase:'failed',operation:'check',online_firmware_only:true,official_catalog:{phase:'idle'},error:'test'};
+  for(const active of [false,true]){
+    const f=fixture({firmware:true,firmwareState:{...state,viewer:{active,serial:d.sn,phase:'running',session_id:'a'.repeat(32)}}});
+    await f.feed([d]);f.api.select(d.sn);
+    f.find('dm-open').onclick({stopImmediatePropagation(){assert.fail('blocked')}});await tick();
+    assert.equal(f.find('device-maintenance').dataset.catalogPhase,undefined);
+    if(active)assert.match(f.find('dm-start').textContent,/结束预览/);
+    assert.equal(f.writes.length,0);
+  }
+});
+
 test('an interrupted firmware task retains its exact recovery entry without discovery',async()=>{
   const f = fixture({firmware:true, firmwareState:{
     phase:'recovery_required', locked:true, recovery_required:true, device:hand('RETAINED')

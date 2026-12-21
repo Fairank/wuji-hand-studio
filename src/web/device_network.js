@@ -101,7 +101,8 @@
   function retire(){revision++;slot=null;manual=null;busy=false;current=null;currentScope=null;choice.replaceChildren();choice.value='';errorText='';lastObservation='';render();}
   function relevant(){const root=document.getElementById('device-inventory');return !document.hidden&&['home','connection'].includes(document.body.dataset.page)&&root&&root.getClientRects().length>0&&!root.closest('[hidden]')&&getComputedStyle(root).visibility!=='hidden';}
   async function refresh(diagnostic=false,setupOwner=null){
-    if(!available()||manual&&manual!==setupOwner)return null;
+    // A status-only inspection must never retire the read preparing a connection.
+    if(!available()||manual&&manual!==setupOwner||diagnostic&&slot&&!slot.diagnostic)return null;
     const scope=context();if(diagnostic&&!scope)return null;
     if(slot&&slot.scope===scope&&slot.diagnostic===diagnostic)return slot.promise;
     const args=networkArgs(),own={scope,diagnostic,revision};slot=own;const owns=()=>slot===own&&revision===own.revision&&context()===scope;
@@ -146,7 +147,7 @@
       if(owns())await refresh(readOnly,own);
     }catch(e){if(owns()){errorText=e.message;current=null;choice.value='';confirmAdapter=true;}}finally{if(owns()){manual=null;busy=false;render();}}
   };
-  window.WujiNetwork={available,inspect,observe,summary(){
+  window.WujiNetwork={available,inspect,observe,diagnose:()=>refresh(true),summary(){
     if(!current||!currentScope||currentScope!==context()||selectedTarget!=='hand'||errorText)return null;
     return {code:current.code,setup:current.setup?.state};
   },async prepare(value){

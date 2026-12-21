@@ -46,7 +46,8 @@ def parse_official_check_json(text, expected_sn, expected_type=None):
     """Recognize the pinned CLI's captured exact-SN read-only check envelope.
 
     The ``devices``/``current_version`` contract was verified against the real
-    2026.10.12 native CLI report. This produces a reminder, never a flash plan.
+    2026.10.12 native CLI report. CLI 2026.12.7 documents snake_case
+    status values. This produces a reminder, never a flash plan.
     Catalog/download/manifests are intentionally not interpreted here.
     """
     if (not _plain(expected_sn, 128) or type(text) is not str or len(text) > 262144
@@ -79,12 +80,17 @@ def parse_official_check_json(text, expected_sn, expected_type=None):
     if (serial != expected_sn or type(kind) is not str or kind not in _DEVICE_TYPES
             or (expected_type is not None and kind != expected_type)
             or type(current) is not str or type(latest) is not str
-            or _VERSION.fullmatch(current) is None or _VERSION.fullmatch(latest) is None
-            or status not in ('update available', 'up to date')):
+            or _VERSION.fullmatch(current) is None or _VERSION.fullmatch(latest) is None):
         return None
     before, after = tuple(map(int,current.split('.'))), tuple(map(int,latest.split('.')))
-    available = status == 'update available'
-    if (available and after <= before) or (not available and after > before):
+    available = status in ('update available', 'update_available')
+    if available:
+        if after <= before:return None
+    elif status == 'ahead':
+        if before <= after:return None
+    elif status in ('up_to_date', 'unchanged'):
+        if before != after:return None
+    elif status != 'up to date' or before < after:
         return None
     return dict(serial=serial, device_type=kind, current=current, latest=latest,
                 update_available=available)

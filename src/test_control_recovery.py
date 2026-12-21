@@ -26,7 +26,7 @@ sys.path.insert(0, str(ROOT/'src'))
 from device_termination import TerminationJournal, unconfirmed
 from glove_bridge import GloveBridge
 from glove_agent import prepare_permission
-from glove_discovery import GloveCleanupUnconfirmed
+from glove_discovery import GloveCleanupUnconfirmed, read_glove_version
 from desktop_lifecycle import close_sessions
 from calibration_handover import CalibrationHandover
 
@@ -408,7 +408,8 @@ def glove_worker_fixture(disconnect_error=False, solver_close_error=False, wrong
         'retarget_settings': module(OutputMapping=Mapping, defaults=lambda: {}),
         'device_discovery': module(candidates=lambda items: []),
         'glove_discovery': module(scan_gloves=lambda *args, **kwargs: [dict(serial='SYNTHETIC')],
-                                  connect_glove=connect,GloveCleanupUnconfirmed=GloveCleanupUnconfirmed),
+                                  connect_glove=connect,read_glove_version=read_glove_version,
+                                  GloveCleanupUnconfirmed=GloveCleanupUnconfirmed),
         'zenoh_route': module(managed_wsl=lambda: False),
         'sdk_session': module(ProfileLease=Lease),
         'device_ownership': module(DeviceOwnership=lambda *args: NS(close=lambda: None)),

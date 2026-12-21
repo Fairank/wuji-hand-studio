@@ -1772,7 +1772,7 @@ class Handler(BaseHTTPRequestHandler):
         ancestor=parent if re.fullmatch(r'http://127\.0\.0\.1:[0-9]{4,5}',parent) else "'none'"
         studio_view=urlsplit(self.path).path=='/official_studio_viewer.html'
         connect="'self' ws://127.0.0.1:*" if studio_view else "'self'"
-        if studio_view:ancestor="'self'"
+        if studio_view or urlsplit(self.path).path=='/offline_lab.html':ancestor="'self'"
         task_query=parse_qs(urlsplit(self.path).query)
         if (urlsplit(self.path).path=='/' and task_query.get('task_view')==['1']
                 and task_query.get('embedded')==['1'] and not parent
@@ -2097,6 +2097,12 @@ class Handler(BaseHTTPRequestHandler):
         for name in ('task_frame_host.js','task_window.js'):assets['/'+name]=(name,'text/javascript; charset=utf-8')
         assets['/task_window.css']=('task_window.css','text/css; charset=utf-8')
         for name in ('task_workspace.css','calibration_continuation.css','viewport_resize.css','workbench_visual.css'):assets['/'+name]=(name,'text/css; charset=utf-8')
+        for name in ('connection_progress.js','health_snapshot.js','workbench_tools.js',
+                     'offline_lab.js','offline_traces.js','offline_model.js'):
+            assets['/'+name]=(name,'text/javascript; charset=utf-8')
+        for name in ('connection_progress.css','workbench_tools.css','offline_lab.css'):
+            assets['/'+name]=(name,'text/css; charset=utf-8')
+        assets['/offline_lab.html']=('offline_lab.html','text/html; charset=utf-8')
         assets['/favicon.ico']=('favicon.ico','image/x-icon')
         assets['/app-icon.png']=('app-icon.png','image/png')
         assets['/wuji-logo.png']=('wuji-logo.png','image/png')
@@ -2345,6 +2351,18 @@ class ConsoleHTTPServer(ThreadingHTTPServer):
             and run.get('serial')==(device.get('sn') or device.get('serial'))) else None
         result['supported']=use_native(load_config())
         result['official_catalog'] = self.firmware_catalog.snapshot()
+        # Presentation hint only. The firmware workflow revalidates the binary.
+        if result['supported']:
+            from firmware_service import uses_firmware_commands
+            from native_cli_update import selection, ReleaseStoreError
+            manager = getattr(self.controller, 'official_cli', None)
+            store = getattr(manager, 'native_store', None)
+            if store is not None:
+                try:
+                    result['online_firmware_only'] = uses_firmware_commands(
+                        selection(store.folder).get('current'))
+                except (OSError, ValueError, ReleaseStoreError):
+                    result['online_firmware_only'] = None
         viewer=self.controller.official_viz.snapshot()
         result['viewer']=dict(active=viewer.get('active') is True,phase=viewer.get('phase'),
             serial=(viewer.get('reported_device') or {}).get('sn'),session_id=viewer.get('session_id'))
@@ -2396,6 +2414,11 @@ class ConsoleHTTPServer(ThreadingHTTPServer):
         transfer = None
         try:
             if getattr(self.controller, 'desktop_closing', False):raise ValueError('Workbench is closing')
+            # A leftover package token must not stop the viewer when the
+            # selected CLI only supports the online workflow.
+            from firmware_service import uses_firmware_commands
+            if uses_firmware_commands(self.firmware.cli_identity()):
+                raise ValueError('本地固件包请使用 CLI 2026.11.23 / Local firmware packages require CLI 2026.11.23')
             transfer = catalog.begin_transfer(package_token, serial)
             catalog.guard()
             viewer = self.controller.official_viz
