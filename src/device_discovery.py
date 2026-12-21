@@ -2,6 +2,7 @@
 import re
 import time
 from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
 from device_profiles import profile
 from zenoh_route import DeviceRoute, endpoint, managed_wsl, strip_udp_prefix
 
@@ -24,23 +25,66 @@ class HandRouteCleanupUnconfirmed(RuntimeError):
         super().__init__('灵巧手查找通路退出未确认，请断开原会话后重试 / Hand search route cleanup is unconfirmed; disconnect the owning session')
 
 
-def candidates(devices):
+_SDK_TYPES = {'devicetype.wujihand', 'devicetype.wujihand2', 'devicetype.wujiglove'}
+
+
+def _collect(found, devices, *, typed_only=False):
+    """Keep each explicit type for the entire scan, coalescing only its routes."""
+    for device in devices:
+        sn = getattr(device, 'sn', None)
+        device_type = getattr(device, 'device_type', None)
+        address = getattr(device, 'address', None)
+        if not sn or device_type is None or address is None:
+            continue
+        sn, address = str(sn), str(address)
+        kind = str(device_type).lower().replace('_', '')
+        if kind not in _SDK_TYPES:
+            if typed_only or sn in found:
+                continue
+            # Legacy routed hand lookup accepts an Unknown advertisement
+            # with an exact Zenoh serial. It never beats an explicit type.
+            kind = None
+        if address.startswith('zenoh://') and address != 'zenoh://' + sn:
+            continue
+        group = found.setdefault(sn, {})
+        group.pop(None, None)
+        group[kind] = SimpleNamespace(sn=sn, address=address, device_type=device_type)
+
+
+def unambiguous_advertisements(devices, *, seen=None):
+    """A direct SDK selector must not open either side of a collision."""
     found = {}
+    _collect(found, devices)
+    result = []
+    for sn, group in found.items():
+        if seen is not None:
+            # Retain type evidence across the read window, never old addresses.
+            kinds = seen.setdefault(sn, set())
+            kinds.update(kind for kind in group if kind is not None)
+            if len(kinds) > 1 or (None in group and kinds and 'devicetype.wujihand2' not in kinds):
+                continue
+        if len(group) == 1:
+            result.append(next(iter(group.values())))
+    return result
+
+
+def _hand_rows(devices):
     for device in devices:
         sn, address = str(device.sn), str(device.address)
         kind = str(device.device_type).lower().replace('_', '')
         match = HAND2_SERIAL.fullmatch(sn)
-        if 'wujihand2' in kind or (kind == 'devicetype.unknown' and match and address == 'zenoh://' + sn):
+        if kind == 'devicetype.wujihand2' or (kind == 'devicetype.unknown' and match and address == 'zenoh://' + sn):
             generation = 'hand2'
         elif kind == 'devicetype.wujihand':
             generation = 'hand1'
         else:
             continue
-        if address.startswith('zenoh://') and address != 'zenoh://' + sn:
-            continue
-        found[sn] = dict(serial=sn, address=address, generation=generation,
-                         side_hint=('left' if match[1] == 'J' else 'right') if match else None)
-    return sorted(found.values(), key=lambda x:x['serial'])
+        yield dict(serial=sn, address=address, generation=generation,
+                   side_hint=('left' if match[1] == 'J' else 'right') if match else None)
+
+
+def candidates(devices, *, seen=None):
+    return sorted(_hand_rows(unambiguous_advertisements(devices, seen=seen)), key=lambda x:x['serial'])
 
 
 class Routes:
@@ -85,20 +129,22 @@ def scan_only(manager,address='',*,include_gloves=False,cancelled=None):
             check()
             advertisements=list(manager.scan())
             check()
-            if include_gloves:
-                # This directory is typed metadata only. Legacy hand-only
-                # callers retain their existing routed Unknown-SN behavior.
-                advertisements=[d for d in advertisements if str(d.device_type).lower().replace('_','')
-                    in ('devicetype.wujihand','devicetype.wujihand2','devicetype.wujiglove')]
-            for item in candidates(advertisements):found[item['serial']]=item
-            if include_gloves:
-                import wuji_sdk as sdk
-                from glove_discovery import scan_gloves
-                for item in scan_gloves(manager,sdk,advertisements,allow_direct=False):
-                    found[item['serial']]={**item,'device_type':'wuji_glove'}
+            _collect(found, advertisements, typed_only=include_gloves)
             time.sleep(.1)
         check()
-        return sorted(found.values(),key=lambda r:r['serial'])
+        ads = [d for group in found.values() if include_gloves or len(group) == 1 for d in group.values()]
+        rows = list(_hand_rows(ads))
+        if include_gloves:
+            import wuji_sdk as sdk
+            from glove_discovery import scan_gloves
+            rows.extend(dict(item, device_type='wuji_glove')
+                        for item in scan_gloves(manager, sdk, ads, allow_direct=False))
+            # Preserve the evidence for the shared inventory's conflict check,
+            # including when the native CLI reports the same serial.
+            for row in rows:
+                if len(found[row['serial']]) > 1:
+                    row['sdk_identity_conflict'] = True
+        return sorted(rows, key=lambda r:r['serial'])
     finally:bundle.close()
 
 
@@ -110,10 +156,11 @@ def connect_discovered(manager, address='', serial='', use_routes=None):
         target = endpoint(address, 'left') if address else ''
         match = HAND2_SERIAL.fullmatch(serial or '')
         usb = None
+        seen = {}
         if routed and not target and serial and not match:
             # Only an explicit serial with a typed, current USB observation
             # can skip the otherwise necessary Ethernet discovery routes.
-            usb = next((d for d in candidates(manager.scan()) if d['serial']==serial
+            usb = next((d for d in candidates(manager.scan(), seen=seen) if d['serial']==serial
                         and d['generation']=='hand1' and d['address'].startswith('usb://')),None)
         opened_routes=0
         if routed and usb is None:
@@ -134,7 +181,7 @@ def connect_discovered(manager, address='', serial='', use_routes=None):
         else:
             deadline = time.monotonic() + 3
             while True:
-                devices = candidates(manager.scan())
+                devices = candidates(manager.scan(), seen=seen)
                 if target:
                     devices = [d for d in devices if strip_udp_prefix(d['address']) == target or
                                (routed and opened_routes and d['address'] == 'zenoh://' + d['serial'])]
@@ -148,7 +195,9 @@ def connect_discovered(manager, address='', serial='', use_routes=None):
         if serial:
             selected = next((d for d in devices if d['serial'] == serial), None)
             if selected is None:raise HandUnavailableBeforeConnect('所选设备已离线，请重新发现 / Selected device is no longer available')
-        elif len(devices) == 1:selected = devices[0]
+        # Excluding a conflicting serial must not turn an ambiguous scan
+        # into permission to open the only remaining hand automatically.
+        elif len(devices) == 1 and not any(len(kinds) > 1 for kinds in seen.values()):selected = devices[0]
         else:raise SelectionRequired(devices)
         hand = manager.connect(sn=selected['serial'], device_name='wuji_hand_2' if selected['generation']=='hand2' else 'wuji_hand')
         actual = str(hand.handedness().get() if selected['generation']=='hand2' else hand.handedness_name()).lower().removeprefix('handedness.')

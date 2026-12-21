@@ -244,8 +244,8 @@ def worker_glove(requests,events,continuation=None,sdk_requirement=None,selected
             return sdk.RetargetSession.for_hand(model,side=side)
         def scan():
             nonlocal hands,hands_at
-            from device_discovery import candidates
-            all_devices=list(manager.scan());found_hands=candidates(all_devices)
+            from device_discovery import candidates,unambiguous_advertisements
+            all_devices=unambiguous_advertisements(manager.scan());found_hands=candidates(all_devices)
             from glove_discovery import scan_gloves
             from zenoh_route import managed_wsl
             # Discovery must never open even a temporary device handle. A

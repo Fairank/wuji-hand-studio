@@ -276,6 +276,24 @@ def _target_frame_meta(meta, now):
     return meta
 
 
+def _idle_key(state):
+    if not state.get('virtual_preview_idle'):
+        return None
+    view = state.get('camera', DEFAULT_CAMERA)
+    return (state.get('csrf'), state.get('display_selected'), view['azimuth'],
+            view['elevation'], view['distance'], tuple(view['lookat']))
+
+
+def _idle_meta(state, profile_id, markers):
+    return dict(ready=True, mode='virtual_idle', device_profile=profile_id,
+                message='虚拟手 · 等待手套数据 / Virtual hand; waiting for glove data',
+                device_id=state.get('device_id'), view_source='glove', render_hz=None,
+                camera=state.get('camera', DEFAULT_CAMERA), camera_revision=state.get('camera_revision', 0),
+                rendered_monotonic=time.monotonic(), joints=markers, active_joints=0, source_seq=None,
+                feedback=dict(latest=None, joint_rates=[], stale=True, metrics={}),
+                preview_only=True, no_physics_step=True, no_motion_commands=True)
+
+
 class PoseView:
     def __init__(self, controller):
         self.controller = controller
@@ -365,24 +383,54 @@ class PoseView:
             ids = m.actuator_trnid[:, 0].astype(int)
             if len(ids)!=20 or not all(m.joint(int(j)).name for j in ids):
                 raise ValueError('Expected native 20-axis left model')
-            from demo_player import PoseLibrary
-            library = FirstGenerationPreview(m) if profile_id.startswith('hand1') else PoseLibrary(m,profile_id.split('_')[1])
-            starts = time.monotonic()
-            frames = 0
+            # One display worker owns one context. Don't build a gesture solver
+            # (including SciPy's four opposition fits) to view a glove.
+            virtual = isinstance(self.controller, VirtualPoseSource)
+            library = None
+            last_pixels = None
+            # One neutral JPEG per native profile, no extra models, GL contexts
+            # or device frames. Moving the camera or receiving a glove bypasses it.
+            idle_frames = {}
+            marker_size = np.array([.003]*3)
+            marker_rotation = np.eye(3).ravel()
+            marker_colors = tuple(np.array(c) for c in (
+                [0.04, .72, .66, 1], [.95, .55, .15, 1], [.6, .65, .7, 1]))
             while True:
                 self.wait_for_demand()
                 tick = time.monotonic()
                 state = self.controller.snapshot()
                 new_profile=state.get('device_profile',{}).get('id','hand2_left')
+                if virtual and new_profile in idle_frames:
+                    key, still, labels = idle_frames[new_profile]
+                    if key == _idle_key(state):
+                        last_pixels = None
+                        with self.lock:
+                            self.jpeg = still
+                            self.meta = _idle_meta(state, new_profile, labels)
+                        time.sleep(max(0, .05-(time.monotonic()-tick)))
+                        continue
                 if new_profile!=profile_id:
+                    with self.lock:
+                        self.jpeg = None
+                        self.meta = dict(ready=False, mode='loading', joints=[], render_hz=0,
+                                         message='正在切换模型 / Switching model')
+                    last_pixels = library = None
+                    render_times.clear()
                     with _RENDERER_LIFECYCLE_LOCK:
                         renderer.close()
+                        renderer = None
                     profile_id=new_profile;m=load_native_model(profile_id);d=mj.MjData(m)
                     finish = _prepare_display(m, profile_id)
                     with _RENDERER_LIFECYCLE_LOCK:
                         renderer=mj.Renderer(m,height=560,width=760)
                     ids=m.actuator_trnid[:,0].astype(int)
-                    library=FirstGenerationPreview(m) if profile_id.startswith('hand1') else PoseLibrary(m,profile_id.split('_')[1])
+                    if virtual:
+                        # Loading can outlast a glove sample or a second selection.
+                        # Take a new snapshot, never extend the original frame's TTL.
+                        tick = time.monotonic()
+                        state = self.controller.snapshot()
+                        if state.get('device_profile',{}).get('id','hand2_left') != profile_id:
+                            continue
                 view = state.get('camera', DEFAULT_CAMERA)
                 camera.azimuth = view['azimuth']-(90 if profile_id.startswith('hand1') else 0)
                 camera.elevation = view['elevation']
@@ -397,6 +445,12 @@ class PoseView:
                 playback=state.get('playback', {})
                 show_preview = preview_selected(state)
                 if show_preview:
+                    if library is None:
+                        from demo_player import PoseLibrary
+                        library = (FirstGenerationPreview(m) if profile_id.startswith('hand1')
+                                   else PoseLibrary(m,profile_id.split('_')[1]))
+                        # The action may have been stopped or replaced while fitting.
+                        continue
                     d.qpos[:20]=library.pose(playback['action'],playback.get('pose_elapsed_s',playback['elapsed_s']),playback.get('clock_at'),playback.get('text') or 'WUJI TECH')
                     amplitude=playback.get('amplitude',1.)
                     if amplitude!=1.:d.qpos[:20]=library.open+amplitude*(d.qpos[:20]-library.open)
@@ -434,29 +488,44 @@ class PoseView:
                         marker.update(status='live' if active else 'demo' if gq is not None else 'unmapped',
                                       hz=rates.get(glove_channels[i],{}).get('host_hz') if active and glove_channels else None)
                     glove_display=(gq,gmode,gfeedback)
-                mj.mj_forward(m, d)
-                renderer.update_scene(d, camera=camera, scene_option=option)
-                for index, jid in enumerate(ids):
-                    if renderer.scene.ngeom >= renderer.scene.maxgeom:
-                        break
-                    geom = renderer.scene.geoms[renderer.scene.ngeom]
-                    status = markers[index]['status']
-                    color = [0.04, .72, .66, 1] if status=='live' else ([.95, .55, .15, 1] if status in {'out_of_range','provisional'} else [.6, .65, .7, 1])
-                    mj.mjv_initGeom(geom, mj.mjtGeom.mjGEOM_SPHERE, np.array([.003]*3), d.xanchor[jid], np.eye(3).ravel(), np.array(color))
-                    hz = markers[index]['hz']
-                    if state.get('display_selected') == index:
-                        geom.label = f'{index+1}: {hz:.0f} Hz' if hz is not None else f'{index+1}: --'
-                    renderer.scene.ngeom += 1
-                if finish:
-                    finish.decorate(mj, renderer.scene)
-                rgb = renderer.render()
-                output = io.BytesIO()
-                image = Image.fromarray(rgb)
-                if finish:
-                    finish.backdrop(image)
-                image.save(output, format='JPEG', quality=85)
-                frames += 1
-                rendered_at=time.monotonic();render_times.append(rendered_at)
+                # Only cache pixels, never the SDK sample, identity checks or age.
+                # VirtualPoseSource excludes physical feedback and scripted motion.
+                pixels = None
+                target = None
+                if virtual:
+                    if glove_display is not None and glove_display[1]=='glove_preview':
+                        target = glove_display[2]['target_frame']
+                    if target:
+                        pixels = (profile_id, state.get('csrf'), state.get('display_selected'),
+                                  view['azimuth'], view['elevation'], view['distance'], tuple(view['lookat']),
+                                  target['source_context_sha256'], target['source_target_sha256'])
+                if pixels is not None and pixels == last_pixels:
+                    jpeg = self.jpeg
+                else:
+                    mj.mj_forward(m, d)
+                    renderer.update_scene(d, camera=camera, scene_option=option)
+                    for index, jid in enumerate(ids):
+                        if renderer.scene.ngeom >= renderer.scene.maxgeom:
+                            break
+                        geom = renderer.scene.geoms[renderer.scene.ngeom]
+                        status = markers[index]['status']
+                        color = marker_colors[0 if status=='live' else 1 if status in {'out_of_range','provisional'} else 2]
+                        mj.mjv_initGeom(geom, mj.mjtGeom.mjGEOM_SPHERE, marker_size, d.xanchor[jid], marker_rotation, color)
+                        hz = markers[index]['hz']
+                        if state.get('display_selected') == index:
+                            geom.label = f'{index+1}: {hz:.0f} Hz' if hz is not None else f'{index+1}: --'
+                        renderer.scene.ngeom += 1
+                    if finish:
+                        finish.decorate(mj, renderer.scene)
+                    rgb = renderer.render()
+                    output = io.BytesIO()
+                    image = Image.fromarray(rgb)
+                    if finish:
+                        finish.backdrop(image, fast=target is not None)
+                    image.save(output, format='JPEG', quality=85)
+                    jpeg = output.getvalue()
+                    render_times.append(time.monotonic())
+                rendered_at=time.monotonic()
                 while render_times and render_times[0]<rendered_at-2.:render_times.popleft()
                 meta = dict(ready=True, mode='live' if active else 'preview',
                     message=(f'{active}/20关节由实测反馈驱动' if state.get('mapping_verified') else f'{active}/20实机角度预览 · 关节对应待核对') if active else '模型预览 · 等待连接与关节对应核对',
@@ -508,17 +577,19 @@ class PoseView:
                                     no_physics_step=True,source_seq=None,active_joints=0,
                                     _frame_source_monotonic=tick-age/1000,
                                     frame_timeout_ms=min(500,timeout))
-                if state.get('virtual_preview_idle'):
-                    meta.update(mode='virtual_idle',message='虚拟手 · 等待手套数据 / Virtual hand; waiting for glove data',
-                        preview_only=True,source_seq=None,active_joints=0,
-                        feedback=dict(latest=None,joint_rates=[],stale=True,metrics={}))
+                if virtual and state.get('virtual_preview_idle'):
+                    idle_frames[profile_id] = (_idle_key(state), jpeg, markers)
+                    meta = _idle_meta(state, profile_id, markers)
                 with self.lock:
                     # The image lock can also wait. Keep an expired image as
                     # stale history, never publish it as a newly ready target.
                     meta=_target_frame_meta(meta,time.monotonic())
-                    if meta.get('ready'):self.jpeg=output.getvalue()
+                    if meta.get('ready'):
+                        self.jpeg = jpeg
+                        last_pixels = pixels
                     self.meta=meta
-                time.sleep(max(0, .05-(time.monotonic()-tick)))
+                period = .04 if target and meta.get('ready') else .05
+                time.sleep(max(0, period-(time.monotonic()-tick)))
         except Exception as error:
             with self.lock:
                 self.meta = dict(ready=False, mode='error', message='三维模型加载失败：'+str(error), joints=[], render_hz=0)

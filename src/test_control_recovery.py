@@ -350,6 +350,7 @@ class ShutdownCrosscheck(unittest.TestCase):
 
 
 def glove_worker_fixture(disconnect_error=False, solver_close_error=False, wrong_side=False, subscribe_error=False):
+    import device_discovery  # Run the production identity filter on the empty synthetic scan.
     calls = []
     leases = []
     manager = NS(active='A', connected=False)
@@ -406,7 +407,7 @@ def glove_worker_fixture(disconnect_error=False, solver_close_error=False, wrong
                            HandModel=NS(WujiHand2='hand2', WujiHand='hand1'), Handedness=NS(Right='right', Left='left')),
         'device_profiles': module(controller_profile=lambda: dict(id='hand2_right', generation='hand2', side='right')),
         'retarget_settings': module(OutputMapping=Mapping, defaults=lambda: {}),
-        'device_discovery': module(candidates=lambda items: []),
+        'device_discovery': device_discovery,
         'glove_discovery': module(scan_gloves=lambda *args, **kwargs: [dict(serial='SYNTHETIC')],
                                   connect_glove=connect,read_glove_version=read_glove_version,
                                   GloveCleanupUnconfirmed=GloveCleanupUnconfirmed),

@@ -9,7 +9,7 @@
     <div class="pose-screen" data-view-empty="true"><img id="pose-image" hidden alt="原生手部 MuJoCo 模型预览"><div id="pose-unavailable" role="status">正在载入原生手部模型</div><span id="pose-frame">正在准备画面</span></div>
     <div class="joint-legend"><strong>20个关节 · 点击定位</strong><span>灰：无反馈　橙：角度预览待核对　青：已核对同步</span></div>
     <div id="joint-grid"></div>
-    <p class="rate-note">回报率按每个关节实际收到的数据统计。三维渲染目标20帧/秒，与设备反馈频率分开显示。</p>
+    <p id="pose-rate-note" class="rate-note"></p>
     <details id="joint-detail" open><summary>每关节反馈与完整性</summary><p class="rate-note">缺项：收到整帧却没有该关节；序号缺口：包括传输中缺失的整帧。统计窗口为最近1秒。</p><div class="joint-table-scroll"><table><thead><tr><th>设备关节</th><th>收到 Hz</th><th>时间戳 Hz</th><th>新鲜度 ms</th><th>缺项 / 缺口</th><th>位置 rad</th><th>速度 rad/s</th><th>电流 A</th></tr></thead><tbody id="joint-detail-body"></tbody></table></div></details>
     <details id="mapping-editor"><summary>核对三维关节对应 · 只影响画面</summary><p>首次连接后，逐个核对设备编号对应哪个模型关节、运动方向和零位，再勾选保存。橙色为尚待核对的角度预览，灰色为缺少对应或反馈。此设置不向灵巧手发送动作。</p><p id="mapping-device">连接设备后可配置，映射按设备分别保存。</p><div class="joint-table-scroll"><table><thead><tr><th>模型关节</th><th>设备编号</th><th>方向</th><th>偏移 rad</th><th>已核对</th></tr></thead><tbody id="mapping-rows"></tbody></table></div><button id="save-mapping" type="button" disabled>保存显示映射</button><p id="mapping-notice" role="status"></p></details>`;
   const slot = document.getElementById('visual-slot') || document.querySelector('main') || document.body;
@@ -24,7 +24,7 @@
   function stateScope(value){
     if(!value)return null;const g=value.glove||{},feedback=g.feedback||{};
     const desired=demonstrationProfile();if(desired){const mode=demonstrationMode(),run=value.demonstration_playback?.[desired];return JSON.stringify(['demonstration',desired,mode,run?.run_id,mode==='feedback'?[window.WujiDemonstration?.selectedHand?.(),value.device_id,value.device_profile?.id,value.connection]:null]);}
-    return JSON.stringify([virtualTeleoperation(),value.view_source||'feedback',value.teleoperation_view_mode||'automatic',value.device_profile?.id||null,
+    return JSON.stringify([virtualTeleoperation(),virtualTeleoperation()&&idleGlove(g),value.view_source||'feedback',value.teleoperation_view_mode||'automatic',value.device_profile?.id||null,
       value.device_id||null,g.profile||null,g.session_id??null,g.glove_serial||null,g.user?.user_id??null,
       feedback.device_id||null,feedback.connection==='disconnected',g.model_provenance?.model_sha256||null,
       value.view_source==='glove'?g.connection==='disconnected':value.view_source!=='preview'&&value.connection==='disconnected']);
@@ -51,6 +51,7 @@
       return mode!=='feedback'||kind!=='demo';
     }
     if(virtualTeleoperation()&&['glove_live','live','demo'].includes(kind))return false;
+    if(kind==='virtual_idle'&&(!virtualTeleoperation()||!idleGlove(g)||meta.view_source!=='glove'||meta.device_profile!==state.device_profile?.id))return false;
     if(kind?.startsWith('glove_')&&g.connection==='disconnected')return false;
     if(kind==='glove_live'&&(g.feedback?.connection==='disconnected'||meta.feedback?.connection==='disconnected'))return false;
     if(kind==='live'&&state.connection==='disconnected')return false;
@@ -59,6 +60,8 @@
       &&matches(proof.profile,g.profile)&&matches(proof.bridge_session_id,g.session_id)&&matches(proof.glove_serial,g.glove_serial)
       &&matches(meta.feedback?.device_id,kind==='glove_live'?g.feedback?.device_id:state.device_id);
   }
+  // Match VirtualPoseSource even when a stopped session retains its identity.
+  function idleGlove(g){return !g.busy&&(g.connection==null||g.connection==='disconnected'||g.connection==='error');}
   function imageScope(meta){
     const proof=meta?.target_frame||meta?.collision_preview||{};
     return JSON.stringify([sourceScope,sourceKind(meta?.mode),meta?.device_profile??null,meta?.view_source??null,
@@ -67,9 +70,12 @@
   }
   function discardImage(){hasImage=false;lastImageMode=null;lastImageScope=null;byId('pose-image').removeAttribute('src');}
   function syncSource(next){
-    const key=stateScope(next);state=next;serviceOffline=false;if(key===sourceScope)return;
+    const key=stateScope(next),sameService=!serviceOffline&&state?.csrf===next?.csrf;
+    state=next;serviceOffline=false;if(key===sourceScope&&sameService)return;
     sourceScope=key;viewRevision++;viewRequest?.abort();if(decodedImage)decodedImage.src='';
-    discardImage();viewStatus={kind:'loading',message:text('正在准备画面','Preparing view'),meta:null};renderStatus();
+    discardImage();clearJoints();viewStatus={kind:'loading',message:text('正在准备画面','Preparing view'),meta:null};renderStatus();
+    // An in-flight read wakes its replacement in finally. An idle lane can start now.
+    if(viewVisible)scheduleView();
   }
   const cells = [];
   for (let f=0;f<5;f++) {
@@ -129,7 +135,10 @@
     const nextMeta=meta||viewStatus.meta;
     if(!nextMeta||!payloadMatches(nextMeta)||lastImageScope!==imageScope(nextMeta))discardImage();
     viewStatus={kind,message,meta:nextMeta};renderStatus();
-    for(const c of cells){c.value.textContent='—';c.status.textContent=text('无新反馈','No fresh feedback');c.bar.hidden=true;c.button.classList.remove('live','provisional');}
+    clearJoints();
+  }
+  function clearJoints(){
+    for(const c of cells){c.value.textContent='—';c.status.textContent=text('无新反馈','No fresh feedback');c.bar.hidden=true;c.button.title='';c.button.classList.remove('live','provisional');}
     byId('joint-detail-body').replaceChildren();
   }
   function frameDeadline(meta,started,deadline){
@@ -159,13 +168,21 @@
     if(meta.mode==='glove_live'&&(meta.feedback?.stale!==false||meta.source_seq==null)){clearVisual(meta.message||'实机反馈已过期','stale',meta);return;}
     if(meta.ready!==true||typeof payload.image!=='string'||!payload.image){clearVisual(meta.message||'画面尚未就绪',meta.mode==='loading'?'loading':meta.mode==='error'?'error':meta.mode==='stale'?'stale':'unavailable',meta);return;}
     const expires=frameDeadline(meta,started,deadline);if(performance.now()>=expires)throw frameExpired();
-    const decoded=new Image();decodedImage=decoded;decoded.src=payload.image;
-    try{await decodeFrame(decoded,signal,expires);}catch(error){if(['AbortError','TimeoutError'].includes(error.name))throw error;throw new Error(text('画面图像无法解码：','View image could not be decoded: ')+String(error.message||error));}finally{if(decodedImage===decoded)decodedImage=null;}
+    const image=byId('pose-image');
+    // Only skip pixel work. A new camera angle can change the JPEG even at rest.
+    const reuse=virtualTeleoperation()&&meta.mode==='virtual_idle'&&hasImage&&lastImageScope===scope&&
+      viewStatus.kind==='ready'&&image.complete&&image.naturalWidth>0&&image.getAttribute('src')===payload.image;
+    if(!reuse){
+      const decoded=new Image();decodedImage=decoded;decoded.src=payload.image;
+      try{await decodeFrame(decoded,signal,expires);}catch(error){if(['AbortError','TimeoutError'].includes(error.name))throw error;throw new Error(text('画面图像无法解码：','View image could not be decoded: ')+String(error.message||error));}finally{if(decodedImage===decoded)decodedImage=null;}
+    }
     if(!current())return;
     if(state?.csrf!==service||!payloadMatches(meta)||scope!==imageScope(meta)){discardImage();clearVisual(text('设备已切换，等待新画面','Device changed; waiting for a new view'),'unavailable',meta);return;}
     if(performance.now()>=expires)throw frameExpired();
-    byId('pose-image').src=payload.image;
+    if(!reuse)image.src=payload.image;
     hasImage=true;lastImageMode=meta.mode;lastImageScope=scope;viewStatus={kind:'ready',meta};renderStatus();
+    // The dock hides both diagnostics. A floating panel still needs them.
+    if(virtualTeleoperation()&&byId('joint-grid').closest?.('#page-glove'))return;
     const rates=new Map((meta.feedback?.joint_rates||[]).map(r=>[r.nid,r]));
     const readings=new Map((meta.feedback?.latest?.joints||[]).map(r=>[r.nid,r]));
     for(const j of meta.joints||[]) {
@@ -233,8 +250,13 @@
   });
   window.addEventListener('console-state',event=>{syncSource(event.detail);mappingForm(state);});
   window.addEventListener('console-offline',()=>{serviceOffline=true;mappingPending=false;byId('mapping-notice').textContent='';viewRevision++;viewRequest?.abort();if(decodedImage)decodedImage.src='';byId('save-mapping').disabled=true;clearVisual('本机服务连接中断');});
-  window.addEventListener('wuji-language',renderStatus);
-  renderStatus();
+  function updateLabels(){
+    byId('pose-rate-note').textContent=text('回报率按每个关节实际收到的数据统计。虚拟手套映射预览目标为每秒 25 帧，其他画面为每秒 20 帧。',
+      'Joint rates reflect received data. Rendering targets 25 fps for virtual glove mapping and 20 fps for other views.');
+    renderStatus();
+  }
+  window.addEventListener('wuji-language',updateLabels);
+  updateLabels();
   // Display work only. Device feedback and all control keepalives use separate lanes.
   const embedded=new URLSearchParams(location.search).get('embedded')==='1';
   let parentVisible=true,viewVisible=false,viewTimer=0,viewRequest=null,viewPolling=false,viewRevision=0;
@@ -252,9 +274,14 @@
     const timeout=setTimeout(()=>controller.abort(),2500),current=()=>!serviceOffline&&revision===viewRevision&&scope===sourceScope&&visible();
     try{const desired=demonstrationProfile(),url=desired?'/api/view?profile='+encodeURIComponent(desired)+'&display='+demonstrationMode():virtualTeleoperation()?'/api/view?teleoperation=preview':'/api/view';const r=await fetch(url,{cache:'no-store',signal:controller.signal});if(!r.ok){let detail='';try{detail=(await r.json()).error||'';}catch{}throw Error('HTTP '+r.status+(detail?' · '+detail:''));}const payload=await r.json();if(current())await showFrame(payload,current,started,started+2500,controller.signal);}
     catch(error){if(current())clearVisual(error.name==='AbortError'?'画面请求超时，请检查本机控制服务':String(error.message||'画面连接中断，请检查本机控制服务'),error.name==='TimeoutError'?'stale':'error');}
-    finally{clearTimeout(timeout);if(viewRequest===controller)viewRequest=null;viewPolling=false;if(visible())scheduleView(revision===viewRevision?Math.max(0,50-(performance.now()-started)):0);else syncView();}
+    finally{
+      clearTimeout(timeout);if(viewRequest===controller)viewRequest=null;viewPolling=false;
+      const budget=virtualTeleoperation()&&viewStatus.kind==='ready'&&viewStatus.meta?.mode==='glove_preview'?40:50;
+      if(visible())scheduleView(revision===viewRevision?Math.max(0,budget-(performance.now()-started)):0);
+      else syncView();
+    }
   }
-  const updateVisibility=()=>queueMicrotask(()=>{syncSource(state);syncView();});
+  const updateVisibility=()=>queueMicrotask(()=>{if(!serviceOffline)syncSource(state);syncView();});
   window.addEventListener('workspace-page',updateVisibility);window.addEventListener('workbench-session-visibility',updateVisibility);
   for(const event of ['demonstration-profile','demonstration-target','demonstration-mode'])window.addEventListener(event,updateVisibility);
   window.addEventListener('hashchange',updateVisibility);window.addEventListener('resize',updateVisibility);document.addEventListener('visibilitychange',syncView);

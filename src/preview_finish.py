@@ -2,6 +2,9 @@
 from functools import lru_cache
 
 
+_CLEAR_MASK = (255,) * 8 + (0,) * 248
+
+
 @lru_cache(maxsize=1)
 def _background(size):
     """Share the read-only studio backdrop between concurrent preview windows."""
@@ -67,6 +70,10 @@ class PreviewFinish:
             light.castshadow = shadow
             scene.nlight += 1
 
-    def backdrop(self, image):
-        # Blend the black offscreen clear color and antialias its darkest edges.
-        image.paste(_background(image.size), mask=image.getchannel('B').point(lambda b: 255 - 16*b))
+    def backdrop(self, image, *, fast=False):
+        # Keep multisampling on the hand. A binary clear-color mask avoids a
+        # second full-frame alpha blend for the high-rate glove target.
+        blue = image.getchannel('B')
+        mask = (blue.point(_CLEAR_MASK, mode='1') if fast
+                else blue.point(lambda b: 255 - 16*b))
+        image.paste(_background(image.size), mask=mask)

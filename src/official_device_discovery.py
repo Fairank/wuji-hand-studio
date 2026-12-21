@@ -32,7 +32,25 @@ def _sdk_rows(rows):
     from device_inventory import normalize_devices
     if not isinstance(rows,list) or len(rows)>512:raise ValueError('Invalid SDK discovery list')
     result=normalize_devices(rows,source='controller_discovery',observed_at=time.time())
-    if (result['rejected'] or result['conflicts'] or len(result['devices'])!=len(rows)
+    # A shared scan can carry distinct, explicitly typed claims for one
+    # serial. Forward only complete conflicting groups the inventory itself
+    # excludes. An ordinary duplicate or an uncorroborated flag stays invalid.
+    conflicts={item['serial'] for item in result['conflicts']}
+    claims=set()
+    for row in rows:
+        if not isinstance(row,dict) or 'sdk_identity_conflict' not in row:continue
+        serial=row.get('serial')
+        if (row['sdk_identity_conflict'] is not True or not isinstance(serial,str) or serial not in conflicts
+                or not isinstance(row.get('address'),str)):
+            raise ValueError('Invalid SDK discovery conflict')
+        if (set(row)=={'serial','generation','address','side_hint','sdk_identity_conflict'}
+                and row['generation'] in ('hand1','hand2') and row['side_hint'] in (None,'left','right')):
+            claims.add((serial,row['generation']))
+        elif (set(row)=={'serial','device_type','address','source','sdk_identity_conflict'}
+              and row['device_type']=='wuji_glove' and row['source']=='sdk_scan'):
+            claims.add((serial,'glove'))
+        else:raise ValueError('Invalid SDK discovery conflict')
+    if (result['rejected'] or len(result['devices'])+len(claims)!=len(rows)
             or any(row['kind_source']!='device' or row.get('conflict')
                    or row['kind'] not in ('hand','glove')
                    or row['kind']=='hand' and row['generation'] not in ('hand1','hand2')

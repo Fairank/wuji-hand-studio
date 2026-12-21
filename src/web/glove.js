@@ -338,7 +338,11 @@
     await window.WujiConnection.refresh();
     return;
    }
-   if(result.device_profile){state={...state,device_profile:result.device_profile};wantedGlove='';$('glove-device').value='';$('glove-hand-device').value='';$('glove-user').value=userNone;optionsKey='';}
+   if(result.device_profile){
+    state={...state,device_profile:result.device_profile};wantedGlove='';$('glove-device').value='';$('glove-hand-device').value='';$('glove-user').value=userNone;optionsKey='';
+    // Wake the shared state reader so the view can retire the old profile immediately.
+    if(command.name==='device_profile_select'){await window.WujiConnection?.refresh?.();return;}
+   }
    if(command.name==='glove_open'&&state?.glove?.session_id===result.session_id){const opening=result.open_pending===true&&state.glove.connection==='ready'&&state.glove.action_revision===command.expected_revision;state={...state,glove:{...state.glove,action_revision:result.action_revision,...(opening?{connection:'connecting',open_pending:true}:{})}};}if(result.glove)state={...state,glove:result.glove};if(switchCancel&&result.connection_switch)state={...state,connection_switch:result.connection_switch};if(result.teleoperation_connection)state={...state,teleoperation_connection:result.teleoperation_connection};
    if(result.lease&&validSession(sdkSession)&&state?.glove?.session_id===sdkSession){
     state={...state,glove:{...state.glove,action_revision:result.lease_revision}};lease=result.lease;leaseSession=result.lease_session;leaseRevision=result.lease_revision;leaseEpoch++;leaseAt=Date.now();seen=false;
