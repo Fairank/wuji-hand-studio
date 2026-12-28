@@ -33,6 +33,27 @@ class ProgramRunIdentityTests(unittest.TestCase):
         self.calls.append(value)
         if self.fail and value['name']=='demo_start':raise ValueError('Synthetic playback failed')
 
+    def test_hardware_playlist_rechecks_selected_controller_before_each_entry(self):
+        state=dict(hardware=dict(active=False,gesture_library_version=4,control_mode='MitV2',
+                                 trial_ready=True),session_generation=6,device_id='HAND123',
+                   connection='connected',stale=False,device_profile=dict(generation='hand2',id='hand2_left'))
+        self.controller.snapshot=lambda:state
+        command=dict(self.command,mode='hardware',expected_serial='HAND123',expected_profile='hand2_left',
+                     expected_control_mode='MitV2',workspace_clear=True)
+        with patch('program_runner.threading.Thread',HeldThread):
+            for change in [dict(expected_serial='OTHER'),dict(expected_profile='hand2_right'),
+                           dict(expected_control_mode='Mit'),dict(expected_generation=5),dict(expected_generation=True)]:
+                with self.assertRaises(ValueError):
+                    self.runner.start(dict(command,**change))
+            self.runner.start(command)
+        self.runner.require_target(state,6)
+        for update,session in [({},7),(dict(device_id='OTHER'),6),
+                             (dict(hardware=dict(state['hardware'],control_mode='Mit')),6)]:
+            with self.assertRaises(ValueError):self.runner.require_target(dict(state,**update),session)
+        self.runner.stop()
+        self.runner.thread.finish()
+        self.assertEqual(self.calls[-1],dict(name='program_stop',expected_run=self.runner.snapshot()['run_id']))
+
     def test_immediate_completion_returns_the_same_public_id_and_original_lease(self):
         with patch('program_runner.threading.Thread',ImmediateThread):reply=self.runner.start(self.command)
         state=self.runner.snapshot()

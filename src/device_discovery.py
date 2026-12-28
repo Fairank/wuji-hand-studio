@@ -4,7 +4,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 from device_profiles import profile
-from zenoh_route import DeviceRoute, endpoint, managed_wsl, strip_udp_prefix
+from zenoh_route import DeviceRoute, endpoint, managed_wsl, route_endpoints, strip_udp_prefix
 
 HAND2_SERIAL = re.compile(r'WH2([JK])[A-Z][0-9]{11}')
 
@@ -89,6 +89,28 @@ def candidates(devices, *, seen=None):
 
 class Routes:
     def __init__(self): self.routes = []
+
+    def open(self, address, serial='', check=lambda: None):
+        """Set up only protocol routes in parallel. SDK operations stay on the owner."""
+        match = HAND2_SERIAL.fullmatch(serial)
+        side = 'right' if match and match[1] == 'K' else 'left'
+        for selected in ([side] if address or match else ['left', 'right']):
+            for value in route_endpoints(address, selected, serial):
+                check()
+                self.routes.append(DeviceRoute(value, selected))
+
+        def open_route(route):
+            check()
+            try:
+                route.open()
+                return True
+            except RuntimeError:
+                return False  # Retain even partially opened routes for confirmed cleanup.
+        if len(self.routes) == 1:
+            return int(open_route(self.routes[0]))
+        with ThreadPoolExecutor(max_workers=len(self.routes), thread_name_prefix='Hand discovery route') as pool:
+            return sum(pool.map(open_route, self.routes))
+
     def close(self):
         remaining=[]
         for route in self.routes:
@@ -105,25 +127,13 @@ def scan_only(manager,address='',*,include_gloves=False,cancelled=None):
     bundle=Routes()
     def check():
         if cancelled is not None and cancelled():raise RuntimeError('Hand discovery cancelled')
-    def open_route(route):
-        check()
-        try:route.open()
-        except RuntimeError:pass  # Its exact partial route still reaches finally cleanup.
     try:
         check()
-        target=endpoint(address,'left') if address else ''
         if managed_wsl():
-            for value in ([target] if target else ['192.168.1.110:7447','192.168.1.111:7447']):
-                check()
-                bundle.routes.append(DeviceRoute(value,'left'))
-            if len(bundle.routes)==1:
-                open_route(bundle.routes[0])
-            else:
-                # Independent Zenoh route opens each have their own short
-                # timeout. Join both before SDK scan or finally closing them.
-                with ThreadPoolExecutor(max_workers=len(bundle.routes),thread_name_prefix='Hand discovery route') as pool:
-                    list(pool.map(open_route,bundle.routes))
+            bundle.open(address, check=check)
             check()
+        elif address:
+            endpoint(address, 'left')
         found={};deadline=time.monotonic()+3
         while time.monotonic()<deadline:
             check()
@@ -148,12 +158,54 @@ def scan_only(manager,address='',*,include_gloves=False,cancelled=None):
     finally:bundle.close()
 
 
+def _current_hands(manager, serial, requested, seen):
+    """Do not let last-row coalescing hide a conflicting concrete locator."""
+    host = requested.partition(':')[0]
+    ads = list(manager.scan())
+    rows = candidates(ads, seen=seen)
+    endpoints = {}
+    owners = {}
+    for ad in ads:
+        sn = str(getattr(ad, 'sn', '') or '')
+        address = strip_udp_prefix(str(getattr(ad, 'address', '')))
+        if not sn or not address[:1].isdigit() or ':' not in address:
+            continue
+        try:
+            value = endpoint(address, 'left')
+        except ValueError:
+            if sn == serial or not serial and (not host or address.partition(':')[0] == host):
+                raise HandUnavailableBeforeConnect('无效的设备数据端口 / Invalid device data port') from None
+            continue
+        owners.setdefault(value.partition(':')[0], set()).add(sn)
+        if str(getattr(ad, 'device_type', '')).lower().replace('_', '') == 'devicetype.wujihand2':
+            endpoints.setdefault(sn, set()).add(value)
+    if host and serial and owners.get(host, set()) - {serial}:
+        raise HandUnavailableBeforeConnect('设备地址冲突，请重新查找 / Another device advertised this address.')
+    for row in rows:
+        sn = row['serial']
+        if row['generation'] != 'hand2' or sn not in endpoints or serial and sn != serial:
+            continue
+        locations = endpoints[sn]
+        ips = {value.partition(':')[0] for value in locations}
+        if serial and host and (host not in ips or ':' in requested and requested not in locations):
+            raise HandUnavailableBeforeConnect('所选设备地址已变化 / Selected hand address has changed.')
+        if host and host not in ips:
+            continue
+        if len(locations) > 1 or any(len(owners[ip]) > 1 for ip in ips):
+            raise HandUnavailableBeforeConnect('设备地址冲突，请重新查找 / Conflicting device addresses. Search again.')
+        row['address'] = next(iter(locations))
+    return rows
+
+
 def connect_discovered(manager, address='', serial='', use_routes=None):
     """Address restricts endpoints. Ambiguity always needs a fresh serial choice."""
     bundle = Routes();hand = None
     try:
         routed = managed_wsl() if use_routes is None else use_routes
         target = endpoint(address, 'left') if address else ''
+        host = target.partition(':')[0]
+        bare = bool(target and ':' not in strip_udp_prefix(address))
+        requested = host if bare else target
         match = HAND2_SERIAL.fullmatch(serial or '')
         usb = None
         seen = {}
@@ -162,29 +214,32 @@ def connect_discovered(manager, address='', serial='', use_routes=None):
             # can skip the otherwise necessary Ethernet discovery routes.
             usb = next((d for d in candidates(manager.scan(), seen=seen) if d['serial']==serial
                         and d['generation']=='hand1' and d['address'].startswith('usb://')),None)
-        opened_routes=0
-        if routed and usb is None:
-            side = 'right' if match and match[1]=='K' else 'left'
-            # An exact Hand 2 serial gives a factory-route hint only. Actual
-            # discovery and identity checks still admit its existing custom route.
-            addresses = [target or endpoint('',side)] if target or match else [endpoint('','left'),endpoint('','right')]
-            for value in addresses:
-                route = DeviceRoute(value, side)
-                bundle.routes.append(route)
-                try: route.open()
-                except RuntimeError:pass
-                else:opened_routes+=1
+        opened_routes = 0
+        direct = []
+        if routed and bare:
+            # A bare IP is a host filter, not evidence of a particular port.
+            # A matching current SDK locator needs no extra protocol session.
+            direct = [row for row in _current_hands(manager, serial, requested, seen)
+                      if row['generation'] == 'hand2' and (not serial or row['serial'] == serial)
+                      and strip_udp_prefix(row['address']).startswith(host + ':')]
+        if routed and usb is None and not direct:
+            opened_routes = bundle.open(address, serial)
             if target and not opened_routes:
                 raise HandUnavailableBeforeConnect('指定设备地址无协议回应 / No response from the specified address')
         if usb is not None:
             devices = [usb]
+        elif direct:
+            devices = direct
         else:
             deadline = time.monotonic() + 3
             while True:
-                devices = candidates(manager.scan(), seen=seen)
+                devices = _current_hands(manager, serial, requested, seen)
                 if target:
-                    devices = [d for d in devices if strip_udp_prefix(d['address']) == target or
-                               (routed and opened_routes and d['address'] == 'zenoh://' + d['serial'])]
+                    devices = [d for d in devices if d['generation']=='hand2' and (
+                               strip_udp_prefix(d['address']) == target or
+                               bare and strip_udp_prefix(d['address']).startswith(host + ':') or
+                               routed and opened_routes and serial and d['serial'] == serial
+                               and d['address'] == 'zenoh://' + serial)]
                 # Another hand may advertise before the explicitly selected one.
                 # Keep the original bounded discovery window for that exact serial.
                 ready = any(d['serial'] == serial for d in devices) if serial else bool(devices)

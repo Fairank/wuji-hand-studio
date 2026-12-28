@@ -46,24 +46,31 @@ class GroupTimingTests(unittest.TestCase):
                     self.assertTrue(all(lo<=v<=hi for v,(lo,hi) in zip(segment_position(a,b,t),ranges)),action)
 
 
+def ready_diag(t):
+    from test_hardware_showcase import HardwareTests
+    return HardwareTests().ready_diag(t)
+
+
 class GroupHardwareTests(unittest.TestCase):
     def driver(self,tmp):
         hand=FakeHand();hand.joints=lambda:[SimpleNamespace(index=i,label=s) for i,s in enumerate(LABELS)]
         d=HardwareShowcase(hand,'synthetic-left',lambda **k:SimpleNamespace(**k),Path(tmp)/'absent')
-        d.check_probe_ready=lambda *a:True
+        # Simulate the worker's post-configuration feedback drain. Trajectory
+        # computation time on the host is unrelated to the synthetic clock.
+        d.refresh_before_enable=lambda:(copy.deepcopy(d._sample),ready_diag(d._sample_now),d._sample_now)
         return hand,d
 
     @patch('group_hardware.clock_id',return_value='same-kernel')
     def test_arms_at_measured_pose_and_waits_for_common_start(self,_):
         with tempfile.TemporaryDirectory() as tmp:
             h,d=self.driver(tmp)
-            d.start_trial(dict(action='pair_wave_left',amplitude=.25,cycles=1,speed=1,lease='a'*32,workspace_clear=True,group_sync={'token':'b'*32}),feedback(1.,.1),diagnostics(1.),1.)
+            d.start_trial(dict(action='pair_wave_left',amplitude=.25,cycles=1,speed=1,lease='a'*32,workspace_clear=True,group_sync={'token':'b'*32}),feedback(1.,.1),ready_diag(1.),1.)
             for now in (1.01,1.10,1.2):
                 d.last_beat=now;d.tick(feedback(now,.1),diagnostics(now),now)
             self.assertEqual(d.phase,'group_wait');self.assertEqual(d.elapsed,0.)
             self.assertTrue(all(row[1]==[.1]*20 for row in h.calls if row[0]=='send'))
             d.command(dict(name='hardware_group_commit',lease='a'*32,token='b'*32,start_s=1.5,timing=metadata(d.run_profile)),feedback(1.2,.1),diagnostics(1.2),1.2)
-            d.last_beat=1.6;d.tick(feedback(1.49,.1),diagnostics(1.49),1.49);self.assertEqual(d.elapsed,0.)
+            d.last_beat=1.49;d.tick(feedback(1.49,.1),diagnostics(1.49),1.49);self.assertEqual(d.elapsed,0.)
             d.tick(feedback(1.501,.1),diagnostics(1.501),1.501);self.assertAlmostEqual(d.elapsed,.001)
             d.tick(feedback(1.523,.1),diagnostics(1.523),1.523);self.assertAlmostEqual(d.elapsed,.023)
             d.stop('test');self.assertFalse(d.owned)
@@ -72,7 +79,7 @@ class GroupHardwareTests(unittest.TestCase):
     def test_missed_start_does_not_jump_ahead_into_choreography(self,_):
         with tempfile.TemporaryDirectory() as tmp:
             h,d=self.driver(tmp)
-            d.start_trial(dict(action='pair_wave_left',amplitude=.25,cycles=1,speed=1,lease='a'*32,workspace_clear=True,group_sync={'token':'b'*32}),feedback(1.,.1),diagnostics(1.),1.)
+            d.start_trial(dict(action='pair_wave_left',amplitude=.25,cycles=1,speed=1,lease='a'*32,workspace_clear=True,group_sync={'token':'b'*32}),feedback(1.,.1),ready_diag(1.),1.)
             d.tick(feedback(1.01,.1),diagnostics(1.01),1.01)
             d.command(dict(name='hardware_group_commit',lease='a'*32,token='b'*32,start_s=1.5,timing=metadata(d.run_profile)),feedback(1.1,.1),diagnostics(1.1),1.1)
             count=len([r for r in h.calls if r[0]=='send']);d.last_beat=1.55
@@ -88,7 +95,7 @@ class GroupHardwareTests(unittest.TestCase):
             for side,initial,ready in (('left',.1,1.),('right',.2,1.25)):
                 h,d=self.driver(tmp)
                 with patch.dict(os.environ,WUJI_HAND_PROFILE='hand2_'+side):
-                    d.start_trial(dict(action='pair_wave_'+side,amplitude=.5,cycles=1,speed=1,lease='a'*32,workspace_clear=True,group_sync={'token':'b'*32}),feedback(ready,initial),diagnostics(ready),ready)
+                    d.start_trial(dict(action='pair_wave_'+side,amplitude=.5,cycles=1,speed=1,lease='a'*32,workspace_clear=True,group_sync={'token':'b'*32}),feedback(ready,initial),ready_diag(ready),ready)
                 d.tick(feedback(ready+.01,initial),diagnostics(ready+.01),ready+.01)
                 drivers.append((initial,h,d))
             shared=common_schedule([dict(metadata(d.run_profile),clock_id='same-kernel') for _,_,d in drivers])

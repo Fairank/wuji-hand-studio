@@ -68,6 +68,9 @@ html[data-reduce-motion=true] #page-glove button{transition:none}
 @media(forced-colors:active){.glove-controls,.glove-display,.glove-actionbar{border:1px solid CanvasText}html #page-glove .primary{background:Highlight;color:HighlightText}}
 
 /* Shared source controls keep a readable scale across preview and real follow. */
+#glove-temperatures:not([hidden]){display:flex;flex-wrap:wrap;gap:4px 14px;align-items:center;padding-top:8px;border-top:1px solid var(--wb-line,rgba(128,128,128,.22));color:var(--wb-sub);font-size:12px;line-height:1.5;font-variant-numeric:tabular-nums}
+#glove-temperatures strong{color:#a33c06}
+html[data-theme=dark] #glove-temperatures strong{color:#ffbf8f}
 html #page-glove .glove-source-fields label,
 html #page-glove .glove-model-field label{font-size:12px;line-height:1.5}
 html #page-glove :is(select,input:not([type=checkbox])){min-height:38px;font-size:13px}

@@ -1,0 +1,142 @@
+/* One device list, then the actions and observations for the selected identity. */
+html body #page-home #device-inventory {
+ --cg-rule:1px solid var(--wb-line,var(--ui-line));
+ box-shadow:none;
+}
+html body #page-home #device-inventory .di-heading .di-description {
+ max-width:none;
+ text-wrap:pretty;
+}
+html body #page-home #device-inventory #di-scan:enabled {
+ background:var(--wb-surface,var(--ui-card));
+ border-color:var(--wb-line,var(--ui-line));
+ color:var(--wb-ink);
+}
+html body #page-home #device-inventory #di-scan:enabled:hover {
+ background:var(--wb-subtle,var(--ui-fill));
+}
+html body #page-home #device-inventory .di-filters button[data-count]::after {
+ content:attr(data-count);
+ margin-inline-start:7px;
+ font-size:11px;
+ color:var(--wb-muted,var(--ui-sub));
+ font-variant-numeric:tabular-nums;
+}
+html body #page-home #device-inventory .di-list {
+ gap:0;
+ border-block:var(--cg-rule);
+}
+html body #page-home #device-inventory .di-device {
+ grid-template-columns:14px minmax(0,1fr) minmax(0,auto);
+ min-height:52px;
+ gap:12px;
+ padding:11px 10px;
+ border:0;
+ border-radius:0;
+ box-shadow:none;
+}
+html body #page-home #device-inventory .di-device + .di-device {
+ border-block-start:var(--cg-rule);
+}
+html body #page-home #device-inventory .di-device[data-selected=true] {
+ background:var(--wb-selected,var(--ui-fill))!important;
+}
+html body #page-home #device-inventory .di-device::before {
+ content:"";
+ box-sizing:border-box;
+ width:14px;
+ height:14px;
+ border:1px solid color-mix(in srgb,var(--wb-muted,var(--ui-sub)) 68%,transparent);
+ border-radius:50%;
+}
+html body #page-home #device-inventory .di-device[data-selected=true]::before {
+ border:4px solid var(--wb-accent,var(--ui-blue));
+ background:var(--wb-surface,var(--ui-card));
+}
+html body #page-home #device-inventory .di-device[data-available=false]::before { opacity:.4; }
+html body #page-home #device-inventory .di-device:is(:focus,:focus-within) {
+ outline:2px solid var(--wb-accent,var(--ui-blue));
+ outline-offset:-2px;
+ border-radius:6px;
+}
+html body #page-home #device-inventory .di-device-state {
+ white-space:normal;
+ max-width:15em;
+ overflow-wrap:anywhere;
+}
+html body #page-home #device-inventory .di-device-copy strong { overflow-wrap:anywhere; }
+html body #page-home #device-inventory .di-selected {
+ margin:0;
+ padding:16px 0 0;
+ background:transparent;
+ border:0;
+ border-radius:0;
+ gap:12px 20px;
+}
+html body #page-home #device-inventory .cg-selection-help {
+ font-size:12px;
+ color:var(--wb-muted,var(--ui-sub));
+}
+html body #page-home #device-inventory > .cp-track {
+ margin-top:14px;
+ padding:12px 0 0;
+ background:none;
+ border-radius:0;
+ border-top:var(--cg-rule);
+}
+#device-inventory .cp-step {
+ display:flex;
+ flex-wrap:wrap;
+ align-items:baseline;
+ gap:2px 12px;
+}
+#device-inventory .cp-value { margin:0; }
+html body #page-glove .glove-actionbar[data-tone=info]:not([data-quiet=true]) {
+ padding:2px 4px;
+ border:0;
+ background:none;
+ box-shadow:none;
+}
+html body #page-glove #cg-calibrate:focus-visible {
+ outline:2px solid var(--wb-accent,var(--ui-blue));
+ outline-offset:2px;
+}
+/* Keep the current blocker next to the toolbar, above the wearer form. */
+html body #page-connection #hub-calibration[data-guided-native=true][data-running=false] .hub-calibration-workspace {
+ display:flex;
+ flex-direction:column;
+ align-items:stretch;
+ gap:12px;
+}
+html body #page-connection #hub-calibration[data-guided-native=true][data-running=false] .hub-calibration-session {
+ order:-1;
+ margin:0;
+ gap:0;
+}
+html body #page-connection #hub-calibration[data-guided-native=true] .hub-calibration-session .hub-calib-readiness {
+ flex-direction:row;
+ flex-wrap:wrap;
+ align-items:center;
+}
+html body #page-connection #hub-calibration[data-guided-native=true] .hub-calib-readiness>div { flex:1 1 200px; }
+html body #page-connection #hub-calibration[data-guided-native=true] #hub-calib-ready-note {
+ color:var(--wb-muted,var(--ui-sub));
+ font-size:13px;
+}
+html body #page-connection #hub-calibration[data-guided-native=true] [data-state=ready] #hub-calib-ready-note {
+ color:var(--wb-success,var(--positive-ink));
+}
+html body #page-connection #hub-calibration[data-guided-native=true] #hub-calib-next { width:auto; }
+@media(max-width:780px) {
+ html body #page-home #device-inventory .di-heading>div:first-child { flex:0 1 auto; }
+ html body #page-home #device-inventory .di-heading .di-scan-controls { margin:0; }
+ html body #page-home #device-inventory .di-device { gap:9px; padding-inline:6px; }
+ html body #page-home #device-inventory .di-device-state { max-width:9em; }
+ html body #page-home #device-inventory .di-device-copy { grid-template-columns:minmax(0,1fr); }
+ html body #page-home #device-inventory .di-device-copy>* { grid-column:1; }
+}
+@media(forced-colors:active){
+ html body #page-home #device-inventory .di-device::before { border-color:ButtonText; }
+ html body #page-home #device-inventory .di-device[data-selected=true]::before { border-color:Highlight; }
+ html body #page-home #device-inventory .di-device:is(:focus,:focus-within) { outline-color:Highlight; }
+}

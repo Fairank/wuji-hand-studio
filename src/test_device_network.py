@@ -11,8 +11,9 @@ class NetworkTests(unittest.TestCase):
         self.assertEqual(s['code'],'subnet_mismatch');self.assertTrue(s['can_configure'])
         self.assertFalse(s['hardware_connected'])
     def test_factory_addresses_follow_selected_hand(self):
-        self.assertEqual(n.target_address(side='left'),'192.168.1.110:7447')
-        self.assertEqual(n.target_address(side='right'),'192.168.1.111:7447')
+        self.assertEqual(n.target_address(side='left'),'192.168.1.110:50001')
+        self.assertEqual(n.target_address(side='right'),'192.168.1.111:50001')
+        self.assertEqual(n.target_address('192.168.1.110:7447'),'192.168.1.110:7447')
         self.assertEqual(n.target_address('192.168.2.20:9000'),'192.168.2.20:9000')
     def test_wifi_and_default_gateway_are_not_reconfigured(self):
         a=[adapter('wifi',['10.0.0.2/24'],gateway=True,ethernet=False),adapter('lan',['169.254.1.2/16'])]

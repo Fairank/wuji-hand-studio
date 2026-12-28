@@ -14,7 +14,12 @@ from urllib.parse import urlsplit,urlunsplit,parse_qsl,urlencode
 
 from cli_coordination import root_folder,gate,reserve,release,reservation,atomic,identity
 from official_cli import cli_path
-from official_device_discovery import use_native as native_network
+from official_device_discovery import use_native as native_network, use_mac_native
+
+
+def _backend(config):
+    if use_mac_native(config):return 'macos_native'
+    return 'windows_native' if native_network(config) else 'linux_controller'
 
 
 def viewer_url(value,theme=None):
@@ -78,6 +83,9 @@ class OfficialVisualization:
         self.scan_pauses=0
         self.state=dict(supported=sys.platform=='win32' or sys.platform.startswith('linux'),busy=False,active=False,phase='idle',device=None,devices=[],scanning=False,scan_cleanup_required=False,scanned_at=None,scan_completed_at=None,network_revision=None,sdk_devices=[],sdk_scanned_at=None,sdk_error=None,viewer_url=None,cli_version=None,error=None,logs=[],started_at=None,stream_freshness='not_reported',zero_on_start=False)
         self.state['network_notice']=None
+        if sys.platform=='darwin':
+            from bridge_config import load_config
+            self.state['supported']=use_mac_native(load_config())
 
     def _network_revision(self,config,*,refresh=False):
         if not config or not native_network(config):return None
@@ -278,7 +286,7 @@ class OfficialVisualization:
                 # the fresh native result before slow SDK preparation can age it.
                 self.state.update(devices=copy.deepcopy(devices),scanned_at=native_seen,
                                   network_notice=network_notice,
-                                  backend='windows_native' if native_network(config) else 'linux_controller')
+                                  backend=_backend(config))
                 self.observation_config=copy.deepcopy(config)
                 self.observation_network=network
             if supplement and callable(self.supplement_scan):
@@ -309,7 +317,7 @@ class OfficialVisualization:
                 publication=dict(devices=devices,scanned_at=native_seen,sdk_devices=sdk_rows,
                                  sdk_scanned_at=sdk_seen,sdk_error=sdk_error,network_notice=network_notice,
                                  sdk_optional_unavailable=sdk_optional_unavailable,
-                                 backend='windows_native' if native_network(config) else 'linux_controller')
+                                 backend=_backend(config))
         except Exception as error:
             from official_device_discovery import DiscoveryDeferred,DiscoveryCleanupUnconfirmed
             clean=not isinstance(error,DiscoveryCleanupUnconfirmed)
@@ -393,7 +401,8 @@ class OfficialVisualization:
         if theme not in {'light','dark'}:raise ValueError('Unsupported viewer theme')
         from bridge_config import load_config
         config=load_config()
-        if config['mode'] not in {'wsl','local'}:raise ValueError('Use the built-in or local Linux controller for the original viewer')
+        mac=use_mac_native(config)
+        if config['mode'] not in {'wsl','local'} and not mac:raise ValueError('Use a supported native CLI or local Linux controller for the original viewer')
         with gate(self.folder):
             token=reserve('viz',self.folder)
             try:
@@ -401,6 +410,8 @@ class OfficialVisualization:
                 with self.lock:
                     if self.process or self.state['busy'] or self.state['active'] or self.thread and self.thread.is_alive():raise ValueError('Official visualization already active')
                     self._recheck_observations(refresh=True)
+                    if mac and self.observation_config!=config:
+                        raise ValueError('Mac CLI configuration changed; find devices again')
                     scanned=self.state.get('scanned_at')
                     if (type(scanned) not in (int,float) or not 0<=time.time()-scanned<=30 or self.state.get('error')):
                         raise ValueError('请重新查找设备后再打开画面 / Find devices again before starting the Viewer')
@@ -421,6 +432,10 @@ class OfficialVisualization:
                         marker=reservation(self.folder)
                         marker.update(backend='windows_native',job_name='Local\\HandWorkbench-OfficialViz-'+token,serial=serial)
                         atomic(self.folder/'session.json',marker)
+                    elif mac:
+                        marker=reservation(self.folder)
+                        marker.update(backend='macos_native',serial=serial)
+                        atomic(self.folder/'session.json',marker)
                     self.thread=threading.Thread(target=self._run,args=(config,serial,theme),name='Official CLI visualization',daemon=True)
                     self.thread.start()
             except Exception as error:
@@ -432,6 +447,7 @@ class OfficialVisualization:
 
     def _run(self,config,serial,theme):
         if native_network(config):return self._run_native(serial,theme)
+        if use_mac_native(config):return self._run_native(serial,theme,mac=True)
         p=None;cleanup_confirmed=False
         try:
             from doctor import local_run
@@ -496,29 +512,46 @@ class OfficialVisualization:
                 with gate(self.folder):release(self.token,self.folder);self.token=None
             else:self._set(phase='error',busy=False,error='CLI 会话退出尚未确认，请点击停止以核对 / CLI cleanup not confirmed; use Stop to recover')
 
-    def _run_native(self,serial,theme):
-        """Original JSONL through the calibration worker's private Ctrl+C pipe."""
+    def _run_native(self,serial,theme,*,mac=False):
+        """Read original JSONL directly on macOS or via the Windows Ctrl+C worker."""
         job=None;p=None;reader=None;timer_done=threading.Event();finished=threading.Event();cleanup=False
         child_exit=None;exit_seen=False;transport_error=None;pending='';token=self.token
         try:
-            from native_cli import prepare
-            from windows_process_job import OwnedProcess
+            if mac:
+                from native_cli_macos import prepare, prepare_viewer, OwnedProcess
+            else:
+                from native_cli import prepare
+                from windows_process_job import OwnedProcess
             from native_environment import official_cli_environment
             component=prepare(strict=True)
-            self._set(cli_version=component['version'],backend='windows_native')
+            if mac:prepare_viewer()
+            self._set(cli_version=component['version'],backend='macos_native' if mac else 'windows_native')
             with self.lock:
                 if self.native_stop.is_set():return
                 marker=reservation(self.folder)
                 if marker.get('token')!=token:raise ValueError('Official Viewer ownership changed')
+                if mac and (marker.get('kind')!='viz' or marker.get('backend')!='macos_native'
+                        or marker.get('serial')!=serial or marker.get('pid')!=os.getpid()
+                        or not marker.get('start') or marker['start']!=identity(os.getpid())):
+                    raise ValueError('Mac Viewer ownership changed')
                 marker['cli_version']=component['version'];atomic(self.folder/'session.json',marker)
-                command=[sys.executable]
-                if not getattr(sys,'frozen',False):command.append(str(Path(__file__).with_name('desktop.py')))
-                command.extend(['--native-viz-worker',token,serial])
-                job=OwnedProcess(command,
-                    job_name=marker['job_name'],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,
+                if mac:
+                    command=[component['binary'],'viz','--sn',serial,'--no-zero','--no-open','--jsonl']
+                    options=dict(stdin=subprocess.DEVNULL)
+                else:
+                    command=[sys.executable]
+                    if not getattr(sys,'frozen',False):command.append(str(Path(__file__).with_name('desktop.py')))
+                    command.extend(['--native-viz-worker',token,serial])
+                    options=dict(job_name=marker['job_name'],stdin=subprocess.PIPE)
+                job=OwnedProcess(command,**options,stdout=subprocess.PIPE,stderr=subprocess.PIPE,
                     text=True,encoding='utf-8',errors='replace',bufsize=1,
                     env=official_cli_environment())
                 p=job.process;self.native_job=job;self.process=p
+                if mac:
+                    child_start=identity(p.pid)
+                    if child_start is None:raise ValueError('Cannot confirm Mac Viewer process identity')
+                    marker.update(child_pid=p.pid,child_start=child_start)
+                    atomic(self.folder/'session.json',marker)
             def stderr():
                 for line in p.stderr:self._log(line.rstrip())
             reader=threading.Thread(target=stderr,daemon=True);reader.start()
@@ -549,6 +582,10 @@ class OfficialVisualization:
             for line in p.stdout:
                 with self.lock:
                     if self.token!=token or self.process is not p:raise ValueError('Viewer worker ownership changed')
+                if mac:
+                    if len(line)>32768:raise ValueError('Official Viewer startup record too large')
+                    accept(line)
+                    continue
                 if len(line)>128*1024:raise ValueError('Viewer worker transport record too large')
                 event=json.loads(line)
                 if not isinstance(event,dict) or exit_seen:raise ValueError('Invalid or late Viewer worker event')
@@ -570,6 +607,11 @@ class OfficialVisualization:
                 else:raise ValueError('Unsupported Viewer worker event')
             if pending:accept(pending)
             code=p.wait(timeout=10);reader.join(timeout=2)
+            if mac:
+                # 12.21 documents 130 for Ctrl+C. An unsolicited exit is not
+                # proof of a successful handover.
+                if code==130 and self.native_cancel_sent and self.state['phase']=='stopping':code=0
+                child_exit=code
             if code or child_exit!=0 or transport_error:
                 raise ValueError(transport_error or 'Official Viewer CLI exit is unconfirmed')
             deadline=time.monotonic()+2
@@ -615,7 +657,11 @@ class OfficialVisualization:
         with self.lock:
             if self.token!=token or self.process is not process:raise ValueError('Viewer worker ownership changed before cancel')
             if self.native_cancel_sent or process.poll() is not None:return
-            process.stdin.write(json.dumps(dict(type='cancel'))+'\n');process.stdin.flush()
+            if self.state.get('backend')=='macos_native':
+                if self.native_job is None or self.native_job.process is not process:raise ValueError('Mac Viewer owner changed')
+                self.native_job.interrupt()
+            else:
+                process.stdin.write(json.dumps(dict(type='cancel'))+'\n');process.stdin.flush()
             self.native_cancel_sent=True
 
     def connection_record(self,serial,session_id,*,require_glove=True):
@@ -630,12 +676,18 @@ class OfficialVisualization:
             raise ValueError('请选择本工作区已接入的手套 / Select the glove connected in this workspace')
         with self.lock:
             marker=reservation(self.folder);reported=self.state.get('reported_device') or {}
+            backend=marker.get('backend')
+            if backend=='macos_native':
+                match=(self.process is not None and self.native_job is not None
+                       and self.native_job.process is self.process and marker.get('child_pid')==self.process.pid
+                       and marker.get('child_start') is not None and identity(self.process.pid)==marker['child_start'])
+            else:
+                match=backend=='windows_native' and marker.get('job_name')=='Local\\HandWorkbench-OfficialViz-'+session_id
             if (self.token!=session_id or marker.get('token')!=session_id or marker.get('kind')!='viz'
-                    or marker.get('backend')!='windows_native' or marker.get('serial')!=serial
-                    or marker.get('job_name')!='Local\\HandWorkbench-OfficialViz-'+session_id
+                    or not match or marker.get('serial')!=serial
                     or marker.get('pid')!=os.getpid() or marker.get('start') is None
                     or identity(marker.get('pid'))!=marker.get('start')
-                    or self.state.get('backend')!='windows_native' or self.state.get('active') is not True
+                    or self.state.get('backend')!=backend or self.state.get('active') is not True
                     or self.state.get('phase')!='running' or self.state.get('busy') is not False
                     or not isinstance(reported,dict) or reported.get('sn')!=serial
                     or self.process is None or self.process.poll() is not None or self.native_job is None):
@@ -661,7 +713,7 @@ class OfficialVisualization:
     def stop(self):
         with self.lock:scan_owned=self.scan_token is not None
         if scan_owned:return self._stop_scan()
-        native=reservation(self.folder).get('backend')=='windows_native'
+        native=reservation(self.folder).get('backend') in ('windows_native','macos_native')
         try:return self._stop()
         except Exception as error:
             if native:
@@ -681,7 +733,16 @@ class OfficialVisualization:
         if stale and stale.get('kind')!='viz':raise ValueError('另一个 CLI 操作正在进行 / Another CLI operation is in progress')
         if stale and stale.get('token')!=self.token:
             if identity(stale.get('pid'))==stale.get('start'):raise ValueError('请回到拥有该可视化的工作区停止 / Stop the visualization in its owning workspace')
-        native=stale.get('backend')=='windows_native'
+        native=stale.get('backend') in ('windows_native','macos_native')
+        if stale.get('backend')=='macos_native':
+            if not stale.get('start') or not stale.get('token'):
+                raise ValueError('Mac Viewer owner is unconfirmed')
+            if stale['token']!=self.token:
+                from native_cli_macos import process_exited
+                if not process_exited(stale.get('pid')):
+                    raise ValueError('Mac Viewer owner exit is unconfirmed')
+            elif stale.get('pid')!=os.getpid() or identity(os.getpid())!=stale['start']:
+                raise ValueError('Mac Viewer owner changed')
         with self.lock:
             p=self.process;thread=self.thread;self.state.update(phase='stopping',busy=True)
             job=self.native_job
@@ -708,7 +769,13 @@ class OfficialVisualization:
                 return self.snapshot()
             if stale:
                 if stale.get('kind')!='viz':raise ValueError('另一个 CLI 操作正在进行 / Another CLI operation is in progress')
-                if stale.get('backend')=='windows_native':
+                if stale.get('backend')=='macos_native':
+                    from native_cli_macos import group_exited
+                    if self.native_job and not self.native_job.close(timeout=7):
+                        raise ValueError('Mac Viewer cleanup remains unconfirmed')
+                    if not stale.get('child_start') or not group_exited(stale.get('child_pid')):
+                        raise ValueError('Mac Viewer group exit is unconfirmed')
+                elif stale.get('backend')=='windows_native':
                     # Never act on a live other workspace or an arbitrary job.
                     if identity(stale.get('pid'))==stale.get('start'):
                         if stale.get('token')!=self.token:raise ValueError('Stop in the owning workspace')

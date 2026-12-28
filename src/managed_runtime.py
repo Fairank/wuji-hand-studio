@@ -237,6 +237,7 @@ class WslController:
         from controller_launch import parameter_environment
         self.parameters_in_launch=True
         session=os.environ.get('WUJI_FLEET_ID','')
+        self.recording_session=session
         self.agent_command=args(['/usr/bin/env',parameter_environment(),'WUJI_HAND_PROFILE='+profile_id,
                                  'WUJI_SESSION_ID='+session,PYTHON,'-u',self.agent_directory+'/agent_bootstrap.py'])
     def open_sftp(self):return Files()

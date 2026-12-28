@@ -248,7 +248,7 @@
   const newUser=$('hub-profile').value==='__new__',profile=newUser?$('hub-new-profile').value.trim():$('hub-profile').value,nameValid=/^[A-Za-z0-9_][A-Za-z0-9_-]{0,31}$/.test(profile)&&profile.toLowerCase()!=='default',exists=users.some(u=>u.name===profile);
   write('hub-profile-label',t('佩戴者','Wearer'));write('hub-new-profile-title',t('保存这位佩戴者的手型','Save this wearer’s hand model'));write('hub-profile-name-hint',t('使用 1–32 个字母、数字、_ 或 -','Use 1–32 letters, digits, _ or -'));$('hub-new-profile').placeholder=t('例如 Alex','E.g. Alex');
   calib.querySelector('.hub-calib-profile-field').hidden=terminal;calib.querySelector('.hub-profile-current').hidden=false;calib.querySelector('.hub-profile-create').hidden=!newUser;$('hub-profile-switch').hidden=true;$('hub-profile-new').hidden=true;$('hub-profile-create').hidden=true;
-  write('hub-current-profile',terminal?'':reportedSide?t((side==='left'?'左手':'右手')+'手套 · 手型保存在所选佩戴者名下。',(side==='left'?'Left':'Right')+' glove · Saved to the selected wearer.'):t('请选择左右手，开始时由官方组件核对。','Choose a hand side. The official component verifies it on start.'));
+  write('hub-current-profile',terminal?'':reportedSide?t((side==='left'?'左手':'右手')+'手套 · 手型保存在所选佩戴者名下。',(side==='left'?'Left':'Right')+' glove · Saved to the selected wearer.'):t('手型将保存在所选佩戴者名下，开始时会核对左右手。','The model is saved for this wearer. The hand side is verified at start.'));
   // Models are known only for the profile the backend actually returned.
   const profileInfo=profile===current.name?current:users.find(u=>u.name===profile),model=object(profileInfo?.[side+'_hand'])?profileInfo[side+'_hand']:null,modelKnown=newUser||typeof model?.calibrated==='boolean',hasModel=!newUser&&model?.calibrated===true;
   const consentKey=JSON.stringify([profile,side,serial,v.session_id,terminal,hasModel]);if(replacementContext!==consentKey||!hasModel)$('hub-replace').checked=false;replacementContext=consentKey;
@@ -266,7 +266,13 @@
   else if(c.available!==true||c.calibration_supported!==true)reason=c.error||t('标定组件暂不可用，请在设置中检查更新。','Calibration is unavailable. Check updates in Settings.');
   else if(selection?.conflict===true)reason=t('设备身份报告不一致，请重新核对。','Device identity reports conflict. Verify the device again.');
   else if(!serial)reason=t('请先选择本次标定的手套。','Choose the glove to calibrate.');
-  else if(!connected&&!sdkOwned&&(!gloveFresh({...device,observed_at:device.observed_at||v.scanned_at},c,true)||device.selectable===false||device.conflict===true))reason=t('所选手套信息已过期，请重新查找设备。','The selected glove information is stale. Find devices again.');
+  else if(!connected&&!sdkOwned&&(!gloveFresh({...device,observed_at:device.observed_at||v.scanned_at},c,true)||device.selectable===false||device.conflict===true)){
+   reason=t('所选手套信息已过期，请重新查找设备。','The selected glove information is stale. Find devices again.');
+   if(window.WujiDeviceUse?.choose&&!actionError){
+    nextLabel=t('返回设备列表','Back to devices');
+    next=()=>window.WujiDeviceUse.choose('glove');
+   }
+  }
   else if(!/glove/i.test([device.model,device.type,device.device_type,device.kind].join(' '))&&!/^WG/i.test(serial))reason=t('当前接入的是灵巧手，请选择手套进行手型标定。','The connected device is a hand. Choose a glove for hand-model calibration.');
   else if(!['left','right'].includes(side))reason=t('请选择左手或右手。','Choose left or right.');
   else if(sessionBlock(connected?v.session_id:'',serial))reason=sessionBlock(connected?v.session_id:'',serial);
@@ -285,7 +291,9 @@
   const ownResult=!running&&!successorViewer&&typeof run.id==='string'&&!!run.id&&run.id!==previousResultRunId&&run.serial===serial&&run.user===profile&&run.side===side&&(run.id===lastStartedRunId||continuationCurrent);
   calib.dataset.currentResult=String(ownResult);
   const waitingForSelection=!!window.WujiDeviceUse&&!serial&&!cleanup&&!running&&!calibrationStartPending;
-  const message=waitingForSelection?'':noticeText(cleanup||!consoleState||!calibrationFresh?reason:running?'':actionError||(ownResult?'':reason));
+  const prepared=ready&&!terminal&&!ownResult&&!actionError?
+   t('已选择 '+profile+' 的'+(side==='left'?'左手':'右手')+'。核对后点击“开始标定”。',profile+' · '+(side==='left'?'Left':'Right')+' hand. Check the details, then choose Start calibration.'):'';
+  const message=waitingForSelection?'':prepared||noticeText(cleanup||!consoleState||!calibrationFresh?reason:running?'':actionError||(ownResult?'':reason));
   calib.querySelector('.hub-calib-readiness').dataset.state=running?'running':ready?'ready':'blocked';write('hub-calib-ready-title','');write('hub-calib-ready-note',message);
   nextAction=ownResult?null:next;$('hub-calib-next').hidden=running||ownResult||!nextLabel;$('hub-calib-next').disabled=busy;write('hub-calib-next',nextLabel);$('hub-calib-start').disabled=!ready;
   officialViz?.setCalibrationState({running,busy:busy||cancelStartPending||cleanup,verified:calibrationFresh,ready,human:terminal,runtime,status,terminal:(run.source==='official_tty'||restoring)&&!!run.id,actionLabel:t('开始标定','Start calibration'),guided:true});

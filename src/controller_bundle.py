@@ -60,11 +60,16 @@ def source_files(root):
         yield rel,path
 
 
-def ensure_version(root, remote_files):
+def ensure_version(root, remote_files, *, asset_root=None):
     """remote_files exposes path() within /opt/hand-workbench. Never overwrite a running version."""
     if not Path(root).is_dir():raise ValueError('Controller source directory does not exist')
     rows=[];h=hashlib.sha256()
-    for rel,path in source_files(root):
+    members=source_files(root)
+    if asset_root is not None:
+        # A Mac app packages Python and data in separate resource trees.
+        # Keep the same version and integrity check over both of them.
+        members=_mac_members(Path(root),Path(asset_root))
+    for rel,path in members:
         data=path.read_bytes();digest=hashlib.sha256(data).hexdigest()
         rows.append((rel,data,digest))
         h.update(rel.as_posix().encode()+b'\0'+digest.encode()+b'\n')
@@ -101,3 +106,14 @@ def ensure_version(root, remote_files):
                 raise ValueError('Controller bundle verification failed')
         with marker.open('x',encoding='utf-8') as out:json.dump(expected,out,sort_keys=True)
         return target
+
+
+def _mac_members(source, assets):
+    for path in sorted(source.iterdir()):
+        if path.is_file() and path.suffix in ('.py','.json') and not path.name.startswith('test_'):
+            yield Path(path.name),path
+    for folder in ('assets','official_data'):
+        directory=(assets/folder).resolve()
+        if not directory.is_dir():raise ValueError('Controller resources are missing: '+folder)
+        for rel,path in source_files(directory):
+            yield Path(folder)/rel,path

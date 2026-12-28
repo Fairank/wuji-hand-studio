@@ -498,7 +498,7 @@ class DesktopAPI:
     def info(self):return self._host.info()
     def open_viewer(self):return self._host.open_viewer()
     def open_teleoperation_terminal(self):
-        return self._host.open_teleoperation_terminal() if sys.platform=='win32' else dict(ok=False)
+        return self._host.open_teleoperation_terminal() if sys.platform in ('win32','darwin') else dict(ok=False)
     def open_task_window(self,task_id):return self._host.open_task_window(task_id)
     def close_task_window(self,task_id):return self._host.close_task_window(task_id)
     def task_window_state(self):return self._host.task_window_state()

@@ -8,6 +8,7 @@ Scope is deliberately small:
     never treated as success, and group rows are not rolled up from children.
 
 Documented schema relied on:
+  * December CLI: one ``checks`` tree. ``device`` is its scope, not a list;
   * top-level arrays ``env`` and ``device`` (older versions used ``system``
     and ``devices``);
   * nodes are objects with optional ``id``, ``label``, ``sn``, ``status``,
@@ -141,6 +142,20 @@ def flatten_report(document: Any) -> List[Dict[str, Any]]:
         )
 
     rows: List[Dict[str, Any]] = []
+    if "checks" in document:
+        checks = document["checks"]
+        if not isinstance(checks, list) or not isinstance(document.get("device"), str):
+            raise ValueError("expected a checks array and a device scope string")
+        if any(key in document for key in ("env", "system", "devices")):
+            raise ValueError("mixed diagnostic report formats")
+        # Scope 'all' does not identify any one device. Keep serial numbers
+        # from nodes only, and inherit the top-level section down each branch.
+        host = document.get("item") == "host"
+        for node in checks:
+            identifier = node.get("id") if isinstance(node, dict) else None
+            env = host or (isinstance(identifier, str) and identifier.startswith("env_"))
+            _walk(node, "env" if env else "device", 0, rows)
+        return rows
     recognized = False
     for section, keys in _SECTIONS:
         for key in keys:  # modern key first, legacy alias only as a fallback

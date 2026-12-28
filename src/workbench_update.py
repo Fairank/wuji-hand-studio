@@ -94,6 +94,7 @@ class WorkbenchUpdate:
                         self._retire_completion()
                         self.state.update(phase='error',busy=False,error='更新助手未完成，请重试 / Update helper did not complete; retry',error_stage='install',cancelled=False);result=copy.deepcopy(self.state)
         result['supported']=sys.platform=='win32' and bool(getattr(sys,'frozen',False)) and self.desktop() is not None
+        if sys.platform=='darwin':result['platform']='macos'
         result['can_apply']=False
         if result['supported'] and result.get('prepared') and not result['busy'] and self._helper_settled():
             try:self.availability_check();result['can_apply']=True
@@ -112,6 +113,7 @@ class WorkbenchUpdate:
 
     def start(self,operation):
         if operation not in ('check','prepare'):raise ValueError('Unknown application update operation')
+        if sys.platform=='darwin':raise ValueError('请使用 Mac 版工作台安装包 / Use the Mac application bundle')
         # Observe the exact helper result before a deliberate retry. A previous
         # failure must not keep overwriting the next check's ready state.
         if self.result_file:self.snapshot()

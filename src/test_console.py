@@ -167,10 +167,17 @@ class ConsoleTests(unittest.TestCase):
             for speed in (True,0,2,float('inf'),'0.5'):
                 with self.assertRaises(ValueError):c.action(dict(command,speed=speed))
             self.assertEqual(c.stdin.getvalue(),'')
-            c.action(dict(command,ignore_warnings=True,current_limit_A=2.0))
+            c.state['hardware']['control_mode']='MitV2'
+            with self.assertRaises(ValueError):c.action(dict(command,expected_generation=c.generation+1))
+            with self.assertRaises(ValueError):c.action(dict(command,expected_control_mode='Mit'))
+            self.assertEqual(c.stdin.getvalue(),'')
+            c.action(dict(command,ignore_warnings=True,current_limit_A=2.0,
+                          expected_generation=c.generation,expected_control_mode='MitV2',torque_limit_Nm=20,kp=90))
             sent=json.loads(c.stdin.getvalue())
             self.assertEqual(sent['speed'],.5);self.assertEqual(sent['action'],'open')
             self.assertNotIn('ignore_warnings',sent);self.assertNotIn('current_limit_A',sent)
+            self.assertNotIn('kp',sent);self.assertNotIn('torque_limit_Nm',sent)
+            self.assertEqual(sent['expected_control_mode'],'MitV2')
 
     def test_display_mapping_requires_matching_observed_hand(self):
         with tempfile.TemporaryDirectory() as tmp:

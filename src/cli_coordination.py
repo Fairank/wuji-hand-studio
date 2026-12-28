@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import secrets
+import sys
 import threading
 import time
 
@@ -18,6 +19,9 @@ def root_folder():
 
 
 def identity(pid):
+    if sys.platform=='darwin':
+        from native_cli_macos import process_identity
+        return process_identity(pid)
     if os.name == 'nt':
         from studio_component import process_identity
         return process_identity(pid)
@@ -72,8 +76,12 @@ def reservation(folder=None):
         if not isinstance(row,dict):raise ValueError()
         # A dead visualization owner can leave a live Linux child. Only an
         # explicit runner probe/stop may clear this marker.
-        if row.get('kind') not in {'viz','calibration','firmware','sdk_update'} and identity(row.get('pid'))!=row.get('start'):
-            return {}
+        if row.get('kind') not in {'viz','calibration','firmware','sdk_update'}:
+            current=identity(row.get('pid'))
+            if sys.platform=='darwin' and (current is None or not row.get('start')):
+                # Unknown identity is not proof that the owner exited.
+                return row
+            if current!=row.get('start'):return {}
         return row
     except FileNotFoundError:return {}
     except (OSError,ValueError,TypeError):return dict(kind='unknown')
@@ -83,6 +91,8 @@ def reserve(kind, folder=None, *, metadata=None):
     root=Path(folder or root_folder());root.mkdir(parents=True,exist_ok=True)
     if reservation(root):raise ValueError('请先结束官方可视化或组件切换 / Finish the official CLI session first')
     row=dict(kind=kind,pid=os.getpid(),start=identity(os.getpid()),token=secrets.token_hex(16),created=time.time())
+    if sys.platform=='darwin' and not row['start']:
+        raise ValueError('Cannot verify the identity of this Mac workspace')
     if metadata is not None:
         if (not isinstance(metadata,dict) or set(metadata)-{'serial','stage','writer_stage'}
                 or 'writer_stage' in metadata and (kind != 'firmware' or metadata['writer_stage'] != 'reserved')

@@ -258,7 +258,7 @@ class SingleHardwarePauseTests(unittest.TestCase):
     def driver(self,tmp):
         hand,m=group_fixtures.GroupHardwareTests().driver(tmp)
         m.start_trial(dict(action='pair_wave_left',amplitude=.25,cycles=1,speed=1,
-            lease='a'*32,workspace_clear=True),feedback(1.,.1),diagnostics(1.),1.)
+            lease='a'*32,workspace_clear=True),feedback(1.,.1),group_fixtures.ready_diag(1.),1.)
         self.tick(m,1.01);return hand,m
 
     def row(self,m,now):

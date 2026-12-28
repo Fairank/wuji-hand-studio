@@ -22,6 +22,7 @@ import time
 import zipfile
 
 from cli_release_store import CLIReleaseStore, MAX_METADATA, REPOSITORY, REPO_URL, ReleaseStoreError
+from cli_release_store import cli_software_probes, verify_cli_help
 
 
 PINNED_VERSION = '2026.10.12'
@@ -170,12 +171,7 @@ class NativeCLIStore(CLIReleaseStore):
         env.update(HOME=str(home), USERPROFILE=str(home), LOCALAPPDATA=str(home), APPDATA=str(home),
                    XDG_CONFIG_HOME=str(home), XDG_DATA_HOME=str(home),WUJI_NO_UPDATE_CHECK='1',WUJI_TELEMETRY_DISABLE='1')
         evidence = {}
-        checks=(('version',['--version']),('help',['--help']),('viz',['viz','--help']))
-        if calibration:checks+=(('calibration',['calib','hand-model','--help']),)
-        if version == '2026.12.7':
-            checks += (('firmware_check', ['firmware', 'check', '--help']),
-                       ('firmware_update', ['firmware', 'update', '--help']))
-        for label, arguments in checks:
+        for label, arguments in cli_software_probes(version, calibration=calibration):
             self._check_cancel()
             result = self.runner([str(binary), *arguments], capture_output=True, text=True,
                                  encoding='utf-8', errors='replace', timeout=min(30, self.timeout),
@@ -193,10 +189,7 @@ class NativeCLIStore(CLIReleaseStore):
             raise ReleaseStoreError('Native CLI version or required interfaces do not match')
         if calibration and ('--sn' not in evidence['calibration'] or '--timeout-s' not in evidence['calibration']):
             raise ReleaseStoreError('Native CLI calibration interface is incompatible')
-        if version == '2026.12.7':
-            for key, flags in (('firmware_check', ('--sn', '--json')), ('firmware_update', ('--sn', '--yes'))):
-                if not all(flag in evidence[key].split() for flag in flags):
-                    raise ReleaseStoreError('Native CLI firmware interface is incompatible')
+        verify_cli_help(version, evidence)
         shutil.rmtree(home)
         return evidence
 

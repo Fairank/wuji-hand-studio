@@ -195,7 +195,7 @@ class RecorderRecovery(unittest.TestCase):
                 rec=original(folder);records.append(rec)
                 if auto:
                     start=rec.start
-                    def expired(*args):start(*args);rec.started-=10
+                    def expired(*args,**kwargs):start(*args,**kwargs);rec.started-=10
                     rec.start=expired
                 return rec
             def fail(path,*a,**kw):

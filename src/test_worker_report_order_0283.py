@@ -58,6 +58,7 @@ class Hand:
             def close(self):self.closed=True
         value=Stream();self.streams.append(value);return value
     def joint_states(self):return N(subscribe=lambda:self.subscribe())
+    def control_mode(self):return N(get=lambda:1)
     def joint_diagnostics(self):return N(subscribe=lambda:self.subscribe(True))
     def effort_limit(self):
         def put(value):self.cap=value
@@ -88,9 +89,14 @@ class Hand:
 
 
 class WorkerReportOrderTests(unittest.TestCase):
-    def exercise(self,*,first_generation=False,disable_fails=False):
+    def exercise(self,*,first_generation=False,disable_fails=False,torque=False):
         folder=tempfile.TemporaryDirectory();self.addCleanup(folder.cleanup);root=Path(folder.name)
         clock=Clock();hand=Hand(clock,first=first_generation,disable_fails=disable_fails)
+        if torque:
+            from hardware_trial import LABELS
+            hand.control_mode=lambda:N(get=lambda:5)
+            hand.online_joints_count=lambda:N(get=lambda:20)
+            hand.joints=lambda:[N(index=i,nid=n,label=LABELS[i]) for i,n in enumerate(NIDS)]
         entered=threading.Event();release=threading.Event();rows=[];failures=[];calls=[0]
         rows_lock=threading.RLock()
         def put(event):
@@ -157,12 +163,64 @@ class WorkerReportOrderTests(unittest.TestCase):
         self.assertIs(final['hardware']['stop_confirmed'],not disable_fails)
         self.assertEqual(final['hardware']['handled_lease'],LEASE)
         self.assertTrue(any(event['type']==('report' if first_generation else 'motion_report') for event in rows))
+        if torque:
+            report=next(event['report'] for event in rows if event['type']=='motion_report')
+            self.assertIn('enable',hand.calls)
+            self.assertEqual(report['control_mode'],'MitV2')
+            self.assertEqual(report['control']['torque_limit_Nm'],.08)
+            self.assertEqual(report['peak_torque_Nm'],0.)
+            self.assertNotIn('peak_current_A',report)
+            self.assertTrue(any(event.get('latest',{}).get('control_mode')=='mit_v2'
+                and event['hardware'].get('effort_unit')=='N·m' for event in rows if event.get('latest')))
         for event in rows[len(at_hold):]:
             if event['type']=='state' and event['latest']['host_s']==held_host:
                 self.assertGreaterEqual(event['metrics']['age_ms'],1000-1e-6,'Old samples must not be stamped fresh after report I/O')
 
     def test_hand2_disable_ack_precedes_blocked_motion_report(self):self.exercise()
     def test_hand2_failed_disable_precedes_report_as_unknown(self):self.exercise(disable_fails=True)
+    def test_hand2_torque_ack_precedes_blocked_motion_report(self):self.exercise(torque=True)
+    def test_hand2_torque_failed_disable_remains_unknown(self):self.exercise(torque=True,disable_fails=True)
+
+    def test_pre_enable_dequeue_does_not_renew_old_device_data(self):
+        previous=dict(host_s=3.,device_timestamp_us=300000)
+        stale=dict(host_s=3.15,device_timestamp_us=301000)
+        fresh=dict(host_s=3.15,device_timestamp_us=450000)
+        for left,right in [(stale,fresh),(fresh,stale)]:
+            with self.assertRaises(ValueError):
+                agent.startup_samples(previous,previous,left,right,3.15)
+        a,b,t=agent.startup_samples(previous,previous,fresh,fresh,3.15)
+        self.assertEqual((a,b,t),(fresh,fresh,3.15))
+        delayed=dict(host_s=3.15,device_timestamp_us=396000)
+        row,diag,t=agent.startup_samples(previous,previous,delayed,delayed,3.15)
+        self.assertAlmostEqual(row['host_s'],3.096)
+        self.assertAlmostEqual(diag['host_s'],3.096)
+        self.assertEqual(delayed['host_s'],3.15)
+        with self.assertRaises(ValueError):
+            agent.startup_samples(row,diag,delayed,delayed,3.21)
+        for invalid in (False,None,299999):
+            with self.assertRaises(ValueError):
+                agent.startup_samples(previous,previous,dict(fresh,device_timestamp_us=invalid),fresh,3.15)
+
+    def test_changed_idle_mode_invalidates_session_instead_of_reusing_torque_unit(self):
+        clock=Clock()
+        hand=Hand(clock)
+        hand.control_mode=lambda:N(get=lambda:5 if clock.now<1.25 else 2)
+        events=queue.Queue()
+        def commands():
+            clock.now+=.05
+            if clock.now>2.1:return dict(name='disconnect')
+            raise queue.Empty
+        sdk=N(SdkManager=N(instance=lambda:N()),Handedness=N(Left='left',Right='right'),WujiHand2=N())
+        original=agent.drain_available
+        with patch.dict('os.environ',WUJI_HAND_PROFILE='hand2_left'),patch.dict('sys.modules',wuji_sdk=sdk), \
+                patch.object(agent,'time',clock),patch.object(agent,'drain_available',lambda sub:original(sub,clock=clock.monotonic)):
+            agent.worker('',N(get_nowait=commands),events,prepared=(hand,N(close=lambda:None)))
+        rows=[e for e in events.queue if e['type']=='state' and e.get('latest')]
+        self.assertEqual(rows[0]['latest']['control_mode'],'mit_v2')
+        self.assertEqual(rows[-1]['latest']['control_mode'],'unknown')
+        self.assertIn('effort_raw',rows[-1]['latest']['joints'][0])
+        self.assertFalse(rows[-1]['hardware']['trial_ready'])
+        self.assertNotIn('enable',hand.calls)
     def test_hand1_disable_ack_precedes_blocked_recording_summary(self):self.exercise(first_generation=True)
     def test_hand1_failed_disable_is_not_fabricated_as_ack(self):self.exercise(first_generation=True,disable_fails=True)
 

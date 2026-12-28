@@ -47,7 +47,7 @@
     amplitudeNote.textContent=full?Number($('trial-amplitude').value)<1?
       text('当前为缩小幅度：数字可能不成形，舞蹈侧摆也会同步缩小。100% 表示完整编排。','Reduced amplitude can make digits unreadable and lateral movement smaller. 100% uses the complete choreography.'):
       text('完整编排幅度 · 包含屈伸与侧摆；力度由参数页设置。','Full choreography, including bending and lateral joints. Effort is set on the Parameters page.'):
-      text('幅度从当前姿态按比例缩放；不改变 Kp、Kd 或电流设置。','Amplitude scales from the current posture; Kp, Kd and current settings remain unchanged.');
+      text('按当前姿态调整幅度，增益和输出上限保持不变。','Amplitude scales from the current posture. Gains and output limits remain unchanged.');
   }
   $('trial-amplitude').addEventListener('change',()=>{amplitudeEdited=true;amplitudeLabels();});
   window.addEventListener('wuji-language',amplitudeLabels);
@@ -112,14 +112,19 @@
   function touchState(){
     const grid=$('touch-grid');grid.replaceChildren();
     const names=L.lang==='en'?['Thumb','Index','Middle','Ring','Little']:['拇指','食指','中指','无名指','小指'];
-    const joints=new Map((state?.latest?.joints||[]).map(j=>[j.nid,j]));
+    const frame=state?.connection==='connected'&&state.stale===false&&state.device_id?state.latest:null;
+    const readout=window.WujiJointFeedback.read(frame,state?.device_profile?.id);
+    const joints=new Map(readout.joints.map(j=>[j.nid,j]));
+    const name=readout.unit==='N·m'?text('最大关节力矩','Peak joint torque'):
+      readout.unit==='A'?text('最大关节电流','Peak joint current'):text('关节反馈','Joint feedback');
     for(let f=0;f<5;f++){
       const box=document.createElement('div');box.className='touch-finger';box.append(node('strong',names[f]));
-      const values=[1,2,3,4].map(j=>joints.get(f*5+j)?.effort_A);
-      const current=state&&!state.stale&&values.every(Number.isFinite)?Math.max(...values.map(Math.abs)).toFixed(3)+' A':'—';
-      box.append(node('span',text('最大关节电流：','Peak joint current: ')+current),node('span',text('模型判断：未启用','Model decision: unavailable')));grid.append(box);
+      const values=[1,2,3,4].map(j=>joints.get(f*5+j)?.[readout.field]);
+      const peak=readout.unit&&values.every(Number.isFinite)?Math.max(...values.map(Math.abs)).toFixed(3)+' '+readout.unit:'—';
+      box.append(node('span',name+' · '+peak),node('span',text('模型判断：未启用','Model decision: unavailable')));grid.append(box);
     }
-    $('touch-status').textContent=text('识别模型：未接入实机校准输入 · 原始抓取建议：无 · 实际抓取指令：无','Recognition: no calibrated real-device input · Raw grasp suggestion: none · Applied grasp command: none');
+    const mode=readout.unit?readout.mode+(readout.delay==null?'':text(' · 已核验值早 ',' · Verified reading precedes frame by ')+readout.delay+' ms'):readout.mode?readout.mode+' · '+text('单位未知','Unit unknown'):'';
+    $('touch-status').textContent=(mode?mode+' · ':'')+text('识别模型：未接入实机校准输入 · 原始抓取建议：无 · 实际抓取指令：无','Recognition: no calibrated real-device input · Raw grasp suggestion: none · Applied grasp command: none');
   }
   function render(){
     document.documentElement.lang=L.lang==='en'?'en':'zh-CN';language.value=L.lang;L.apply();
@@ -130,7 +135,7 @@
     desktop.textContent=text('打开桌面软件','Open desktop app');
     $('touch-heading').textContent=text('触碰识别与轻扣：实机尚未验收','Touch recognition and gentle grasp: not validated on hardware');
     $('touch-description').textContent=text('目标流程：感知被碰的手指 → 选择配合指 → 轻扣0.5秒 → 松开恢复；提前抽离则取消。','Target flow: detect the touched finger → select a partner → hold gently for 0.5 s → release and resume; cancel on early withdrawal.');
-    $('touch-limit').textContent=text('下方是实测关节电流，不是接触力或识别概率。需要完成电流与负载标定、关节对应核对及抽离验收，才能将现有仿真识别器接入自动轻扣。','The readings are measured joint currents, not contact force or probabilities. Current/load calibration, joint mapping and withdrawal validation are needed before connecting the simulation recognizer to an automatic grasp.');
+    $('touch-limit').textContent=text('每根手指显示当前帧四个关节的最大电流或力矩绝对值。接触力还需单独标定，自动轻扣待完成负载标定、关节对应核对及抽离验收。','Each finger shows the highest absolute current or torque across four joints in this frame. Contact force requires separate calibration. Automatic grasp awaits load calibration, joint mapping and withdrawal checks.');
     $('touch-capture').textContent=text('进入触碰采集','Open touch capture');$('touch-flow').textContent=text('预览反应流程','Preview reaction sequence');
     $('touch-flow-note').textContent=text('流程预览仅为编排姿态：没有探棒碰撞、没有模型判断，不驱动实机。','Sequence preview is scripted kinematics: no probe collision, no model decision, no hardware movement.');
     renderTouchFailure();
@@ -190,6 +195,10 @@
     '拇指轻触':'Thumb touch','食指轻触':'Index touch','中指轻触':'Middle touch','无名指轻触':'Ring touch','小指轻触':'Little finger touch','轻触后抽离':'Touch then withdraw'};
   const originals=new WeakMap();
   Object.assign(translations,{
+    '已识别的 Info 和 Warning 仅记录。其他故障或未知错误会请求停用。故障清除后不会自动恢复动作。':'Known Info and Warning events are recorded only. Other faults or unknown errors request disable. Motion does not resume automatically after a fault clears.',
+    '官方故障说明':'Official fault guide','每关节反馈与完整性':'Joint feedback and integrity',
+    '设备关节':'Joint','收到 Hz':'Received Hz','时间戳 Hz':'Device Hz','新鲜度 ms':'Age ms','缺项 / 缺口':'Missing / gaps','位置 rad':'Position rad','速度 rad/s':'Velocity rad/s',
+    '缺项：收到整帧却没有该关节；序号缺口：包括传输中缺失的整帧。统计窗口为最近1秒。':'Missing entries count absent joints in received frames. Gaps include lost frames. The window is one second.',
     '停止实机':'Stop hand','暂停会保持当前姿态；停止会请求电机停用。':'Pause holds the current pose; stop requests motor disable.',
     '当前无新鲜设备诊断；旧告警不作为放行依据。':'No fresh diagnostics. Historical warnings do not authorize motion.',
     '指令频率：重新连接后显示实际加载的发送节拍。':'Command rate: reconnect to see the loaded publish timing.',
@@ -201,8 +210,9 @@
     '参数说明与更多操作':'Parameter help and more actions','重读本机保存值':'Reload saved values','填入初始值':'Fill initial values','填入后仍需保存':'Save is still required',
     '这些参数是什么？':'What do these parameters mean?','官方控制说明 ↗':'Official control guide ↗','说明':'Details','撤销修改':'Undo change','清除筛选':'Clear filters',
     '保存不启动灵巧手。同步后重新连接，下一次手动播放才使用新设置。':'Saving does not start the hand. Reconnect after sync; the next manually started motion uses the settings.',
-    'Kp决定追目标的响应强度，Kd提供阻尼。它们与速度、电流上限共同影响动作。':'Kp controls response to position error; Kd provides damping. Speed and current settings also affect motion.',
-    '这里显示的是参数设置；实测电流与关节状态请看“实时反馈”。':'These are configured values. Measured current and joint state are under Live feedback.',
+    'Kp、Kd 和电流上限仅供 MIT 使用。MIT_V2 使用独立的固定增益与力矩上限。':'Kp, Kd and current limits apply only to MIT. MIT_V2 uses separate fixed gains and a torque limit.',
+    '实测电流或力矩及关节状态请看“实时反馈”。':'Measured current or torque and joint state are under Live feedback.',
+    'MIT_V2 · 固定增益':'MIT_V2 · Fixed gains',
     '已同步 · 重新连接后加载':'Synced · reconnect to load','已保存 · 待同步':'Saved · sync pending','先停止并断开，再同步新值':'Stop and disconnect before syncing new settings',
     '当前没有未保存的修改':'No unsaved changes','未找到匹配的设置项，请尝试其他关键词':'No matching settings; try another keyword',
     '选择动作、幅度与循环，画面跟随实际反馈。':'Choose a motion, amplitude and repeats. The view follows measured feedback.',
@@ -223,7 +233,7 @@
     '编排动作预览，不是已学会的轻扣策略。':'Scripted preview; this is not a learned grasp policy.',
     '实机动作需先完成关节方向、限位与轨迹核验。仿真播放不会使真实手运动。':'Check joint direction, travel and trajectory before hardware use. A preview does not move the real hand.',
     '识别需完成实机反馈校准；自动轻扣尚未通过验收。':'Recognition needs real-device calibration. Automatic gentle grasp is not validated.',
-    '识别与动作':'Recognition and action','待实机校准后开放':'Requires hardware calibration','查看关节位置、速度和电流':'Inspect joint position, velocity and current',
+    '识别与动作':'Recognition and action','待实机校准后开放':'Requires hardware calibration','查看关节位置、速度、电流或力矩':'Inspect joint position, velocity, current or torque',
     '按手指标记并记录数据':'Label and record feedback by finger','10 秒':'10 s','30 秒':'30 s','60 秒':'60 s',
     '本机连接':'Local connection','设备地址':'Device address','设备 IP（留空自动发现）':'Device IP (empty for discovery)',
     '正在连接本机虚拟机并核对设备':'Connecting to the local VM and checking handedness',
@@ -249,7 +259,7 @@
       const input=$('parameter-'+key),label=document.querySelector(`label[for="parameter-${key}"] strong`),help=$('advice-'+key);
       if(!input||!label||!help)continue;
       if(!label.dataset.zh){label.dataset.zh=label.textContent;help.dataset.zh=help.textContent;}
-      label.textContent=L.lang==='en'?values[0]:label.dataset.zh;input.setAttribute('aria-label',label.textContent);
+      label.textContent=(['KP','KD','CURRENT_LIMIT_A'].includes(key)?'MIT · ':'')+(L.lang==='en'?values[0]:label.dataset.zh);input.setAttribute('aria-label',label.textContent);
       help.textContent=L.lang==='en'?values[1]:help.dataset.zh;
     }
     const search=$('parameter-search');search.placeholder=text('搜索参数：Kp、电流、速度…','Search parameters: Kp, current, speed…');
@@ -271,9 +281,9 @@
   const speedInfo=document.createElement('details');speedInfo.className='speed-explanation';const speedSummaryLabel=document.createElement('summary'),speedBody=document.createElement('p');speedInfo.append(speedSummaryLabel,speedBody);ws.views.parameters.querySelector('.parameter-tools').append(speedInfo);
   async function speedSummary(){try{const p=await(await fetch('/api/parameters',{cache:'no-store'})).json();const v=p.values;const peak=Math.min(v.PATH_SPEED_RAD_S,v.COMMAND_SPEED_RAD_S);speedSummaryLabel.textContent=text('当前速度与频率说明','Current speed and rate');speedBody.textContent=text(`当前轨迹峰值设定 ${peak} rad/s ≈ ${(peak*180/Math.PI).toFixed(1)}°/s（1×档）。规划速度与指令变化速率取较小者；还受最短过渡 ${v.MIN_TRANSITION_S}s 和停留影响。数值框没有额外速度上限，但这不代表电机可达到任意速度；官方未在控制指南给出最高关节速度。1000Hz是发送频率。`,`Configured trajectory peak ${peak} rad/s ≈ ${(peak*180/Math.PI).toFixed(1)}°/s at 1×. The lower of planning/command speed applies, with ${v.MIN_TRANSITION_S}s minimum transition and pose holds. There is no additional speed cap in the input, but this is not an achievable motor-speed guarantee. The control guide does not specify a maximum joint speed. 1000 Hz is the command rate.`);}catch{speedBody.textContent=text('速度设置读取失败','Could not read speed settings');}}
   window.addEventListener('wuji-language',()=>{render();viewerLabels();speedSummary();});
-  window.addEventListener('workspace-page',()=>{L.apply();staticEnglish();if(location.hash==='#parameters')speedSummary();if(location.hash==='#library'&&!catalog)loadCatalog();});
-  window.addEventListener('console-state',e=>{state=e.detail;restorePlayback();updatePickerBusy();picker.update({...state,playback:previewState(),hardware:matchingHand()?state.hardware:{active:false}});$('warning-policy').dataset.hasWarnings=String(state.connection==='connected'&&!!state.hardware?.warnings?.length);if(location.hash==='#interaction')touchState();staticEnglish();});
-  window.addEventListener('console-offline',()=>{state=null;touchState();});
+  window.addEventListener('workspace-page',()=>{L.apply();staticEnglish();if(location.hash==='#interaction')touchState();if(location.hash==='#parameters')speedSummary();if(location.hash==='#library'&&!catalog)loadCatalog();});
+  window.addEventListener('console-state',e=>{state=e.detail;restorePlayback();updatePickerBusy();picker.update({...state,playback:previewState(),hardware:matchingHand()?state.hardware:{active:false}});$('warning-policy').dataset.hasWarnings=String(state.connection==='connected'&&state.stale===false&&!!state.hardware?.warnings?.length);if(location.hash==='#interaction')touchState();staticEnglish();});
+  window.addEventListener('console-offline',()=>{state=null;$('warning-policy').dataset.hasWarnings='false';touchState();});
   function updatePickerBusy(){picker.setBusy(!catalogReady()||(mode==='hardware'?$('trial-action').disabled:$('play-start').dataset.pending==='true'));}
   window.addEventListener('demonstration-pending',updatePickerBusy);
   window.addEventListener('demonstration-target',()=>{intentRevision++;updatePickerBusy();});

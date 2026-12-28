@@ -77,6 +77,7 @@
   const message=applyUnconfirmed?t('请等待工作台重新打开，再核对安装结果。','Wait for the workbench to reopen, then check the installation result.')
    :phase==='applying'?t('后续进度会显示在安装窗口。','The installer window will show the remaining progress.')
    :rawError?''
+   :fresh&&s.platform==='macos'?t('退出后用新版 HandWorkbench.app 替换原应用。个人资料保存在应用之外。','Quit and replace HandWorkbench.app with the new version. Profiles are stored outside the app.')
    :fresh&&s.supported===false?t('请在 Windows 安装版中下载安装更新。','Download and install updates in the installed Windows app.')
    :ready&&!s.can_apply?t('请先结束设备、标定和诊断会话，再重启安装。','Finish device, calibration and diagnostic sessions before restarting.'):'';
   const label=phase==='unknown'&&!data&&!rawError?t('正在读取状态','Reading status'):t(...labels[phase]);
@@ -90,7 +91,13 @@
   text('wbu-apply',t('重启并安装','Restart and install'));
   $('wbu-check').disabled=!!busy;$('wbu-prepare').hidden=phase==='ready'||phase==='applying'||!s.available&&phase!=='downloading';$('wbu-prepare').disabled=!fresh||!!busy||s.supported!==true||s.available!==true||phase==='ready'||phase==='applying';
   $('wbu-apply').hidden=!ready&&phase!=='applying';$('wbu-apply').disabled=!fresh||!!busy||s.supported!==true||!ready||s.can_apply!==true;
-  window.WujiSettings?.setCheck?.($('wbu-check'),fresh?()=>act('workbench_update_check'):null);
+  const mac=fresh&&s.platform==='macos';
+  $('wbu-check').hidden=mac;
+  if(mac){
+   text('wbu-description',t('Mac 版 · Apple 芯片','Mac · Apple silicon'));
+   $('wbu-state').hidden=$('wbu-latest-row').hidden=$('wbu-prepare').hidden=$('wbu-apply').hidden=true;
+  }
+  window.WujiSettings?.setCheck?.($('wbu-check'),fresh&&!mac?()=>act('workbench_update_check'):null);
   const stamp=checkedAt(s.checked_at);$('wbu-checked-at').hidden=!stamp;text('wbu-checked-at',stamp?t('上次检查 ','Last checked ')+stamp:'');
  }
  async function refresh(){

@@ -22,3 +22,5 @@ private/
 .env*
 runtime_payload/
 macos-validation.json
+
+.venv-macos-build/

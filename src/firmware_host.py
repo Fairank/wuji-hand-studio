@@ -91,6 +91,7 @@ class FirmwareHost:
         self.session_token = None
         self.pending_serial = None
         self._writer_token = None
+        self._preflight_owner = None
         self.chunks = deque(maxlen=128)
         self.sequence = 0
         self.query_process = None
@@ -254,11 +255,27 @@ class FirmwareHost:
             if kind == 'firmware':self._writer_token = token
             return token
 
+    def _owns_preflight(self, marker, serial):
+        return (self._writer_token and marker.get('token') == self._writer_token
+                and marker.get('kind') == 'firmware' and marker.get('serial') == serial
+                and marker.get('writer_stage') == 'reserved'
+                and 'child_pid' not in marker and 'child_start' not in marker
+                and self.process is None and self.query_process is None
+                and self.query_job is None and self.query_cancel is None)
+
     def release(self, token):
         with gate(self.folder):
             current=reservation(self.folder)
             if current and current.get('token')!=token:raise ValueError('Maintenance ownership changed')
+            # A failed dry run is allowed to retire only the original never-
+            # started reservation. A changed writer needs explicit recovery.
+            with self.lock:
+                if self._preflight_owner is not None:
+                    owner, serial = self._preflight_owner
+                    if owner != token or not self._owns_preflight(current, serial):
+                        raise ValueError('Firmware preflight ownership changed')
             release(token, self.folder)
+            with self.lock:self._preflight_owner = None
             if callable(self.package_releaser):self.package_releaser(token)
             with self.lock:
                 if self._writer_token == token:self._writer_token = None
@@ -298,6 +315,20 @@ class FirmwareHost:
             self._reader_done = None
             self.session.update(running=False, status='recovered')
 
+    def _retire_query(self, serial, token):
+        """While holding our locks, verify the exact read process and its subtree exited."""
+        if self.query_token != token or self.query_serial != serial:
+            raise ValueError('Original version-check identity is unavailable')
+        if self.query_job is not None and not self.query_job.close(timeout=1):
+            raise ValueError('版本检查进程尚未结束 / Version-check process is still running')
+        if self.query_process is not None:
+            if type(self.query_process.poll()) is not int:
+                raise ValueError('版本检查进程尚未结束 / Version-check process is still running')
+            self.query_exit_confirmed = True
+            self.query_process = self.query_job = self.query_cancel = None
+        if not self.query_exit_confirmed or self.query_cancel is not None:
+            raise ValueError('版本检查进程尚未确认退出 / Version-check process exit remains unconfirmed')
+
     def recovery_check(self, serial, *, reservation_token, read_only=False):
         """Confirm exact process exit and actual firmware readback, never retry."""
         with gate(self.folder):
@@ -310,21 +341,14 @@ class FirmwareHost:
                             and self.query_process is None and self.query_job is None and self.query_cancel is None):
                         return dict(read_only=True, no_read_started=True, process_exited=True,
                             sn=serial, reservation_token=reservation_token)
-                    if self.query_token!=reservation_token or self.query_serial!=serial:
-                        raise ValueError('Original version-check identity is unavailable')
-                    if self.query_job is not None and not self.query_job.close(timeout=1):
-                        raise ValueError('版本检查进程尚未结束 / Version-check process is still running')
-                    if self.query_process is not None:
-                        if type(self.query_process.poll()) is not int:
-                            raise ValueError('版本检查进程尚未结束 / Version-check process is still running')
-                        self.query_exit_confirmed=True
-                        self.query_process=None;self.query_job=None;self.query_cancel=None
-                    if not self.query_exit_confirmed:
-                        raise ValueError('版本检查进程尚未确认退出 / Version-check process exit remains unconfirmed')
+                    self._retire_query(serial, reservation_token)
                 return dict(read_only=True,process_exited=True,sn=serial,reservation_token=reservation_token)
             if marker.get('kind')!='firmware' or marker.get('token')!=reservation_token or marker.get('serial')!=serial:
                 raise ValueError('Firmware recovery ownership changed')
             with self.lock:
+                if (marker.get('writer_stage') == 'reserved' and self.query_cancel is not None
+                        and self.process is None and 'child_pid' not in marker and 'child_start' not in marker):
+                    self._retire_query(serial, reservation_token)
                 never_started = (marker.get('writer_stage') == 'reserved' and 'child_pid' not in marker
                     and 'child_start' not in marker and self.process is None and self.query_process is None
                     and self.query_job is None and self.query_cancel is None)
@@ -461,7 +485,7 @@ class FirmwareHost:
             while True:
                 if cancelled.is_set() or external_cancelled() or time.monotonic()>=deadline:
                     # This path is reachable only for the fixed noninteractive
-                    # --check argv below. Never terminate the firmware PTY.
+                    # read-only checks below. Never terminate the firmware PTY.
                     out,err=stop_read()
                     return dict(returncode=1,stdout=out,stderr='Background check deferred' if cancelled.is_set() or external_cancelled() else 'Firmware check timed out',exited=process.returncode is not None)
                 try:
@@ -501,6 +525,7 @@ class FirmwareHost:
             raise ValueError('Unsupported official firmware command')
         serial = argv[2]
         file_mode = interactive and len(argv) == 5 and argv[3] == '--file'
+        dry_run = argv[3:] == ['--dry-run', '--json']
         if interactive:
             if background or not mutating or not (argv == ['upgrade', '--sn', serial] or file_mode):raise ValueError('Firmware confirmation must remain with the official CLI')
             if file_mode:
@@ -515,11 +540,15 @@ class FirmwareHost:
                             or claim['archive']['serial'] != serial or claim['archive']['path'] != argv[4]):
                         raise FirmwareNotStarted('Official package is not owned by this firmware task')
                     self.validate_package_claim(claim['archive'])
-        elif mutating or argv[3:] not in (['--check', '--json'], ['--check']):
+        elif mutating or (not dry_run and argv[3:] not in (['--check', '--json'], ['--check'])):
             raise ValueError('Unsupported firmware read operation')
         if not interactive:
             marker=reservation(self.folder)
             with self.lock:
+                if dry_run:
+                    if background or not self._owns_preflight(marker, serial):
+                        raise ValueError('Official preflight requires this device’s reserved upgrade')
+                    self._preflight_owner = (self._writer_token, serial)
                 self._read_not_started=None
                 self.query_token=marker.get('token') if marker.get('kind') in {'firmware_check','firmware'} and marker.get('serial')==serial else None
                 self.query_serial=serial;self.query_exit_confirmed=False;self.query_automatic=background
@@ -534,7 +563,12 @@ class FirmwareHost:
         # Translate only after validating the existing exact-SN operation.
         # The official interactive prompt owns confirmation on both versions.
         from firmware_service import uses_firmware_commands
-        if uses_firmware_commands(component):
+        if dry_run:
+            if component.get('version') != '2026.12.21':
+                with self.lock:self.query_exit_confirmed=True
+                raise ValueError('This CLI does not support firmware preflight')
+            argv = ['firmware', 'update', '--sn', serial, '--dry-run', '--json']
+        elif uses_firmware_commands(component):
             if file_mode:
                 from firmware_service import FirmwareNotStarted
                 raise FirmwareNotStarted('Use CLI 2026.11.23 for local firmware packages')
@@ -565,6 +599,11 @@ class FirmwareHost:
         # surviving/uncertain firmware marker must never be auto-cleared.
         with gate(self.folder):
             marker = reservation(self.folder)
+            with self.lock:
+                if self._preflight_owner is not None and (
+                        self._preflight_owner != (self._writer_token, serial) or not self._owns_preflight(marker, serial)):
+                    from firmware_service import FirmwareWriterUnconfirmed
+                    raise FirmwareWriterUnconfirmed('Firmware preflight ownership changed before launch')
             if (marker.get('kind') != 'firmware' or marker.get('serial') != serial
                     or self._writer_token is not None and (marker.get('token') != self._writer_token
                         or marker.get('writer_stage') != 'reserved' or 'child_pid' in marker or 'child_start' in marker)):
@@ -605,6 +644,7 @@ class FirmwareHost:
                 raise FirmwareNotStarted('固件预览已过期，请重新检查 / Firmware preview expired; check again')
             marker.update(serial=serial, command='official-interactive-file-upgrade' if file_mode else 'official-interactive-upgrade', writer_stage='starting')
             atomic(self.folder / 'session.json', marker)
+            with self.lock:self._preflight_owner = None
         process = spawn(command,env=firmware_environment() if env is None else env)
         run_id = uuid.uuid4().hex
         # pywinpty's destructor terminates a live PTY. Retain it before *any*

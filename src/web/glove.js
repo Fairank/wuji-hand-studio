@@ -3,6 +3,11 @@
  'use strict';
  const ws=window.WujiWorkspace,$=id=>document.getElementById(id),t=(zh,en)=>window.WujiLocale?.lang==='en'?en:zh;
  const noticeText=value=>window.WujiLocale?.notice?.(value)??value??'';
+ function actionNotice(message){
+  // Keep the complete diagnostics in the details panel.
+  const catalog=/^\[SDK_CATALOG_[A-Z_]+\]\s+([^\r\n]+)/.exec(message);
+  return noticeText(catalog?catalog[1]:message);
+ }
  const page=document.createElement('section');page.id='page-glove';page.className='workspace-page';page.hidden=true;
  page.innerHTML=`<header class="page-heading"><h2 id="glove-title" tabindex="-1"></h2><p id="glove-subtitle" hidden></p></header>
  <div class="glove-mode-bar"><div class="glove-modes hub-tabs" role="tablist"><button id="glove-mode-virtual" type="button" role="tab" aria-controls="glove-mode-panel"></button><button id="glove-mode-real" type="button" role="tab" aria-controls="glove-mode-panel"></button></div><button id="glove-system-terminal" type="button" hidden></button><span id="glove-terminal-notice" role="status" hidden></span></div>
@@ -11,15 +16,35 @@
  <div class="glove-source-fields"><div><label for="glove-device" id="glove-device-label"></label><select id="glove-device"></select></div><div><label for="glove-user" id="glove-user-label"></label><select id="glove-user"></select></div><div class="glove-target-field"><label for="glove-hand-device" id="glove-hand-device-label"></label><div class="glove-target-control"><select id="glove-hand-device"></select><button id="glove-hand-scan" type="button"></button><button id="glove-prepare" type="button"></button></div></div></div></section>
  <section class="glove-display" aria-labelledby="glove-preview-title"><h3 id="glove-preview-title" class="glove-sr-only"></h3>
  <div id="glove-viewer-dock" class="viewer-dock"></div></section>
- <section class="glove-actionbar" aria-labelledby="glove-phase"><div class="glove-status-copy" role="status" aria-live="polite"><strong id="glove-phase"></strong><p id="glove-status"></p></div><label class="glove-confirm"><input type="checkbox" id="glove-clear"><span id="glove-clear-label"></span></label><div class="glove-main-actions"><button id="glove-start" class="primary" type="button" hidden></button><button id="glove-open-viewer" type="button"></button><button id="glove-handover" class="primary" type="button"></button><button id="glove-handover-cancel" type="button"></button><button id="glove-open" class="primary" type="button"></button><button id="glove-switch-source" class="primary" type="button" hidden></button><button id="glove-switch-cli" type="button" hidden></button><button id="glove-follow" class="primary" type="button"></button><button id="glove-stop" class="danger" type="button"></button><button id="glove-disconnect" type="button"></button></div></section>
+ <section class="glove-actionbar" aria-labelledby="glove-phase"><div class="glove-status-copy" role="status" aria-live="polite"><strong id="glove-phase"></strong><p id="glove-status"></p></div><label class="glove-confirm"><input type="checkbox" id="glove-clear"><span id="glove-clear-label"></span></label><div class="glove-main-actions"><button id="cg-calibrate" type="button" hidden></button><button id="glove-start" class="primary" type="button" hidden></button><button id="glove-open-viewer" type="button"></button><button id="glove-handover" class="primary" type="button"></button><button id="glove-handover-cancel" type="button"></button><button id="glove-open" class="primary" type="button"></button><button id="glove-switch-source" class="primary" type="button" hidden></button><button id="glove-switch-cli" type="button" hidden></button><button id="glove-follow" class="primary" type="button"></button><button id="glove-stop" class="danger" type="button"></button><button id="glove-disconnect" type="button"></button></div></section>
  </div><details id="glove-details" class="glove-details"><summary id="glove-details-title"></summary><div class="glove-details-body"><section><h3 id="glove-options-title"></h3><div class="glove-detail-fields"><label><span id="glove-timeout-label"></span><span class="glove-input-unit"><input id="glove-timeout" type="number" min="100" max="2000" step="50" value="250"><span>ms</span></span></label><label><span id="glove-address-label"></span><input id="glove-hand-address" autocomplete="off" spellcheck="false"></label></div><p id="glove-profile"></p><p id="glove-pair-note"></p><p id="glove-user-note"></p><a href="#connection" id="glove-config"></a></section>
  <section><h3 id="glove-parameters-title"></h3><p id="glove-parameters"></p><a href="#parameters" id="glove-parameters-link"></a><div class="glove-metrics"><div><span id="glove-rate-label"></span><strong id="glove-rate">—</strong></div><div><span id="glove-age-label"></span><strong id="glove-age">—</strong></div><div><span id="glove-send-label"></span><strong id="glove-send">—</strong></div></div><p id="glove-rate-note"></p></section>
  <section><h3 id="glove-platform-title"></h3><p id="glove-platform-text"></p><p id="glove-cli-note"></p><p id="glove-follow-note"></p><p id="glove-runtime-note"></p><p id="glove-command-status" role="alert"></p><div class="glove-detail-links"><a id="glove-sdk-doc" href="https://github.com/wuji-technology/wuji-sdk/blob/main/examples/python/retargeting/1.teleop_real.py" target="_blank" rel="noopener">SDK ↗</a><a id="glove-calib-doc" href="https://docs.wuji.tech/docs/en/wuji-glove/latest/sdk-data-reference/calibration/" target="_blank" rel="noopener"></a></div></section>
  <section class="glove-joints"><h3 id="glove-joints-title"></h3><div class="glove-table-wrap"><table><thead><tr><th id="glove-joint-label"></th><th id="glove-sdk-target-label"></th><th id="glove-target-label"></th><th id="glove-applied-label"></th><th id="glove-measured-label"></th></tr></thead><tbody id="glove-joint-rows"></tbody></table></div></section></div></details></div>`;
  document.querySelector('.page-area').append(page);ws.views.glove=page.querySelector('.page-body');
  const terminalButton=$('glove-system-terminal'),terminalNotice=$('glove-terminal-notice');
+ const temperatures=document.createElement('div');
+ temperatures.id='glove-temperatures';temperatures.hidden=true;
+ const readings=document.createElement('span'),alarm=document.createElement('strong');
+ alarm.setAttribute('role','status');temperatures.append(readings,alarm);
+ page.querySelector('.glove-source-fields').after(temperatures);
+ function renderTemperatures(g){
+  const row=g.health,visible=online&&g.busy===true&&g.connection==='receiving'&&g.glove_serial&&
+   row?.serial===g.glove_serial&&Number.isFinite(row.age_ms)&&row.age_ms>=0&&row.age_ms<=3000;
+  const imus=visible?Object.entries(row.imu_c||{}).filter(([id,c])=>/^3[0-5]$/.test(id)&&Number.isFinite(c)):[];
+  const warnings=visible?array(row.alerts).filter(id=>Number.isInteger(id)&&(id===0||id>=30&&id<=35)):[];
+  const numbers=[];
+  if(visible&&Number.isFinite(row.mcu_c))numbers.push(t('手套主控 ','Glove MCU ')+f(row.mcu_c)+' °C');
+  if(imus.length)numbers.push(t('IMU 最高 ','Peak IMU ')+f(Math.max(...imus.map(([,c])=>c)))+' °C');
+  const label=warnings.length?t('过温告警 · ','Overtemperature · ')+warnings.map(id=>id?'IMU '+id:t('主控','MCU')).join(', '):'';
+  const summary=numbers.join(' · ');
+  if(readings.textContent!==summary)readings.textContent=summary;
+  if(alarm.textContent!==label)alarm.textContent=label;
+  alarm.hidden=!label;temperatures.hidden=!label&&!summary;
+  temperatures.title=imus.map(([id,c])=>'IMU '+id+' · '+f(c)+' °C').join('\n');
+ }
  function showTerminalButton(){
-  terminalButton.hidden=navigator.platform!=='Win32'||typeof window.pywebview?.api?.open_teleoperation_terminal!=='function';
+  terminalButton.hidden=!['Win32','MacIntel','MacArm64'].includes(navigator.platform)||typeof window.pywebview?.api?.open_teleoperation_terminal!=='function';
  }
  window.addEventListener('pywebviewready',showTerminalButton);showTerminalButton();
  async function openSystemTerminal(automatic=false){
@@ -38,7 +63,8 @@
   }finally{terminalButton.disabled=false;}
  }
  terminalButton.addEventListener('click',()=>void openSystemTerminal());
- const link=document.createElement('a');link.href='#virtual-glove';link.dataset.page='glove';link.innerHTML='<svg viewBox="0 0 26 24" aria-hidden="true"><path d="M4 8h4l3 4-3 4H4M22 8h-4l-3 4 3 4h4M11 4h4M11 20h4"/></svg><span></span>';document.querySelector('.directory').insertBefore(link,document.querySelector('[data-page="feedback"]'));
+ const link=document.createElement('a');link.href='#virtual-glove';link.dataset.page='glove';link.innerHTML='<svg viewBox="0 0 26 24" aria-hidden="true"><path d="M4 8h4l3 4-3 4H4M22 8h-4l-3 4 3 4h4M11 4h4M11 20h4"/></svg><span></span>';const directory=document.querySelector('.directory');
+ directory.insertBefore(link,directory.querySelector('a[data-page="feedback"]'));
  const virtualMode=()=>location.hash==='#virtual-glove';
  const modeTabs=page.querySelector('.glove-modes');
  const appliedModel=document.createElement('p');appliedModel.id='glove-applied-model';appliedModel.className='glove-applied-model';appliedModel.hidden=true;page.querySelector('.glove-source-fields').after(appliedModel);
@@ -58,11 +84,12 @@
  function bindingScope(){return JSON.stringify([controllerScope,sourceIdentity(),bindingRevision,state?.glove?.action_revision,state?.glove?.feedback?.device_id,state?.retarget_binding]);}
  function refreshBinding(){if(bindingRequest)return bindingRequest;const identity=bindingScope();bindingRequest=fetch('/api/retarget/context',{cache:'no-store',signal:AbortSignal.timeout(6000)}).then(r=>r.ok?r.json():Promise.reject(Error('context'))).then(c=>{if(!online||identity!==bindingScope())return;savedBinding=c.binding;optionsKey='';render();}).catch(()=>{}).finally(()=>{bindingRequest=null;if(online&&identity!==bindingScope())refreshBinding();});return bindingRequest;}refreshBinding();
  const labels={
+  'cg-calibrate':['前往标定','Open calibration'],
   'glove-title':['遥操作','Teleoperation'],'glove-mode-virtual':['虚拟预览','Virtual preview'],'glove-mode-real':['实机跟随','Real following'],'glove-subtitle':['先预览映射，再由你开启灵巧手跟随。','Preview the mapping, then choose when the hand follows.'],
   'glove-receive-title':['设备与映射','Devices and mapping'],'glove-model-label':['映射型号','Hand model'],'glove-scan':['查找设备','Find devices'],
   'glove-device-label':['手套来源','Glove source'],'glove-user-label':['遥操作档案','Teleoperation profile'],'glove-hand-device-label':['实体灵巧手','Physical hand'],'glove-hand-scan':['查找灵巧手','Find hands'],
   'glove-preview-title':['遥操作画面','Teleoperation view'],
-  'glove-system-terminal':['打开系统终端','Open system terminal'],
+  'glove-system-terminal':navigator.platform.startsWith('Mac')?['打开反馈窗口','Open feedback window']:['打开系统终端','Open system terminal'],
   'glove-open':['连接手套','Connect glove'],'glove-prepare':['连接灵巧手','Connect hand'],'glove-follow':['开始实机跟随','Start real following'],'glove-stop':['暂停跟随','Pause following'],'glove-disconnect':['断开','Disconnect'],
   'glove-open-viewer':['查看原会话','Review original session'],'glove-handover':['使用这只手套','Use this glove'],'glove-handover-cancel':['取消切换','Cancel switch'],'glove-clear-label':['底座已固定，活动空间已清空','Base secured and motion area clear'],
   'glove-switch-source':['切换设备','Switch device'],'glove-switch-cli':['切换到 CLI','Switch to CLI'],
@@ -71,13 +98,13 @@
   'glove-user-note':['标定完成后，使用“继续使用这只手套”沿用已保存手型。通过官方档案接口核对用户与模型，不按同名猜测。Default 使用内置手型。','After calibration, Continue with this glove carries over the saved model through the official profile interface. User and model identities are verified, never matched by name alone. Default uses the built-in model.'],
   'glove-parameters-title':['控制参数与数据','Control parameters and data'],'glove-parameters-link':['调整控制参数 ↗','Adjust control parameters ↗'],'glove-rate-label':['映射更新率','Mapping rate'],'glove-age-label':['手套数据龄期','Glove data age'],'glove-send-label':['指令发送率','Command rate'],
   'glove-rate-note':['映射、渲染与指令发送频率分别统计；提高发送频率不会产生更多手套采样。','Mapping, rendering and command rates are separate. A higher command rate does not create more glove samples.'],
-  'glove-platform-title':['控制环境','Controller environment'],'glove-platform-text':['遥操作使用已配置的 Linux 控制端及官方映射库；Windows 可使用内置 Linux 环境或外部控制电脑。一代 USB 手需能从控制端访问。','Teleoperation uses the configured Linux controller and the official mapping library. Windows can use the managed Linux environment or an external controller. Hand 1 USB access must be available inside that controller.'],
+  'glove-platform-title':['控制环境','Controller environment'],'glove-platform-text':['Windows 和 Apple 芯片 Mac 可通过内置 Linux 或外部控制端使用官方映射。Mac 连接一代 USB 手时，请使用能访问该设备的外部 Linux 控制端。','Windows and Apple silicon Macs use the official mapping through built-in or external Linux. For Hand 1 USB on Mac, use an external Linux controller with access to the device.'],
   'glove-cli-note':['切换会结束原连接并接入所选设备，保留已保存的标定与档案。实机跟随仍需单独开始。','Switching ends the original connection and connects the selected device, preserving saved calibration and profiles. Real following still starts separately.'],
   'glove-follow-note':['暂停会请求停止跟随并停用；以控制端返回的确认结果为准。','Pause requests follow stop and disable. The controller acknowledgement determines the result.'],'glove-calib-doc':['官方标定说明 ↗','Official calibration guide ↗'],
   'glove-joints-title':['目标与反馈 · rad','Targets and feedback · rad'],'glove-joint-label':['关节','Joint'],'glove-sdk-target-label':['求解器输出','Solver output'],'glove-target-label':['映射目标','Mapped target'],'glove-applied-label':['已发送目标','Sent target'],'glove-measured-label':['实测角度','Measured angle']
  };
  function translate(){for(const [id,pair] of Object.entries(labels))$(id).textContent=t(...pair);link.lastElementChild.textContent=t('遥操作','Teleoperation');modeTabs.setAttribute('aria-label',t('遥操作模式','Teleoperation mode'));for(const option of $('glove-model').options){const [generation,side]=option.value.split('_');option.textContent='Wuji Hand '+(generation==='hand2'?'2':'1')+' · '+t(side==='left'?'左手':'右手',side==='left'?'Left':'Right');}optionsKey='';render();}
- function viewerGlove(){const viewer=state?.official_viz||{},device=viewer.reported_device,number=serial(device);return online&&viewer.backend==='windows_native'&&viewer.active===true&&viewer.phase==='running'&&typeof viewer.session_id==='string'&&viewer.session_id&&number&&(/glove/i.test([device.kind,device.type,device.device_type,device.model].join(' '))||/^WG/i.test(number))?{serial:number,token:viewer.session_id}:null;}
+ function viewerGlove(){const viewer=state?.official_viz||{},device=viewer.reported_device,number=serial(device);return online&&['windows_native','macos_native'].includes(viewer.backend)&&viewer.active===true&&viewer.phase==='running'&&typeof viewer.session_id==='string'&&viewer.session_id&&number&&(/glove/i.test([device.kind,device.type,device.device_type,device.model].join(' '))||/^WG/i.test(number))?{serial:number,token:viewer.session_id}:null;}
  function setOptions(element,items,value){element.replaceChildren(...items.map(([text,key,disabled])=>{const option=new Option(text,key);option.disabled=disabled===true;return option;}));element.value=items.some(item=>item[1]===value)?value:items[0]?.[1]||'';}
  function bindingFor(hand){const profile=state?.device_profile||{};return{generation:profile.generation,side:profile.side,glove_serial:$('glove-device').value,sdk_user:$('glove-user').value,hand_serial:hand};}
  function sameSource(left,right){return !!left&&!!right&&['generation','side','glove_serial','sdk_user'].every(key=>left[key]===right[key]);}
@@ -188,6 +215,7 @@
   $('glove-parameters-title').parentElement.hidden=virtual;
   for(const id of ['glove-applied-label','glove-measured-label'])$(id).hidden=virtual;
   const g=state?.glove||{},hw=g.hardware||{},stream=g.stream||{},feedback=g.feedback||{},transition=state?.teleoperation_connection||{},viewer=viewerGlove(),receiving=g.connection==='receiving',connecting=g.connection==='connecting',profile=state?.device_profile||{};
+  renderTemperatures(g);
   const model=g.model_provenance||{},solver=stream.solver||{},finitePose=value=>Array.isArray(value)&&value.length===20&&value.every(n=>typeof n==='number'&&Number.isFinite(n));
   const modelProof=model.source_kind==='saved_profile'?model.source_run_id===null&&typeof model.imported==='boolean'&&/^[a-f0-9]{32}$/.test(model.transfer_id||''):/^[a-f0-9]{32}$/.test(model.source_run_id||'');
   const modelApplied=online&&receiving&&g.busy===true&&Number.isSafeInteger(g.session_id)&&g.session_id>0&&stream.fresh===true&&solver.engine==='sdk'&&solver.applied===true&&finitePose(stream.sdk_q)&&finitePose(stream.q)&&modelProof&&/^[a-f0-9]{64}$/.test(model.model_sha256||'')&&typeof model.source_profile==='string'&&!!model.source_profile&&typeof g.user?.user_id==='string'&&!!g.user.user_id&&model.owner_user_id===g.user.user_id&&model.serial===g.glove_serial&&model.side===profile.side&&g.profile===profile.id&&/^hand[12]_(left|right)$/.test(g.profile||'');
@@ -202,7 +230,9 @@
   $('glove-model').value=wantedProfile||profile.id||'';
   const selectedGlove=devices.find(d=>serial(d)===$('glove-device').value),selectedUser=users.find(u=>u.user_id===$('glove-user').value),target=$('glove-hand-device').value;
   const actualIdentity=feedback.identified_device||{},actualProfile=typeof actualIdentity.profile==='object'?actualIdentity.profile?.id:actualIdentity.profile;
-  const identity=[g.glove_serial||$('glove-device').value,$('glove-device').value,target,profile.id,wantedProfile,profile.side,g.profile,$('glove-user').value,g.user?.user_id,g.session_id??connectionEpoch,feedback.device_id,actualIdentity.serial,actualIdentity.source,actualProfile];const context=JSON.stringify(identity);if(context!==consentKey||!online||stream.fresh!==true||feedback.device_id&&feedback.stale!==false||hw.active===null){$('glove-clear').checked=false;consentKey=context;}
+  const identity=[controllerScope,g.glove_serial||$('glove-device').value,$('glove-device').value,target,profile.id,wantedProfile,profile.side,g.profile,$('glove-user').value,g.user?.user_id,g.session_id??connectionEpoch,g.action_revision,model.model_sha256,feedback.device_id,actualIdentity.serial,actualIdentity.source,actualProfile];
+  const context=JSON.stringify([...identity,feedback.latest?.control_mode,hw.control_mode,hw.effort_unit,hw.torque_limit_Nm,
+    hw.commissioning_policy?.kp,hw.commissioning_policy?.kd,g.sdk_release?.expired]),handFresh=feedback.connection==='connected'&&feedback.stale===false;
   const knownSession=online&&validSession(g.session_id)&&validRevision(g.action_revision);
   const controllerBusy=g.busy===true,transferBusy=window.WujiDeviceUse?.snapshot()?.pending===true||window.WujiConnectionSwitch?.busy()===true||transition.busy===true||pendingName==='teleoperation_handover'||state?.connection_switch?.busy===true||pendingName==='connection_switch',calibration=state?.calibration||{};
   const otherSession=state?.connection!=='disconnected'||state?.hardware?.active!==false||calibration.running===true||calibration.cleanup_required===true;
@@ -228,7 +258,12 @@
    const canPrepare=!virtual&&switchReady&&!lease&&controllerBusy&&!otherOwner&&!viewerOwned&&receiving&&stream.fresh===true&&availableTarget&&bindingCurrent&&g.can_prepare===true;
   const sessionMatches=receiving&&g.profile===profile.id&&g.glove_serial===savedBinding?.glove_serial&&typeof g.user?.user_id==='string'&&g.user.user_id===savedBinding?.sdk_user;
   const feedbackMatches=!!target&&feedback.device_id===target&&actualIdentity.serial===target&&actualIdentity.source==='sdk_identity'&&actualIdentity.profile===profile.id&&bindingCurrent&&savedBinding.hand_serial===target&&sessionMatches;
-  const canFollow=!virtual&&knownSession&&!pending&&!lease&&controllerBusy&&!otherOwner&&!viewerOwned&&!transferBusy&&!sourceChanged&&receiving&&stream.fresh===true&&feedback.stale===false&&feedbackMatches&&hw.probe_ready===true&&hw.active===false&&$('glove-clear').checked;
+  const control=handFresh&&feedbackMatches&&window.WujiJointFeedback.control(feedback.latest,g.profile,hw);
+  const modeBlocked=control?.blocked;
+  const followReady=!virtual&&knownSession&&!lease&&controllerBusy&&!otherOwner&&!viewerOwned&&!transferBusy&&!sourceChanged&&receiving&&stream.fresh===true&&handFresh&&feedbackMatches&&!modeBlocked&&hw.probe_ready===true&&hw.active===false&&!g.follow_unconfirmed&&!g.follow_pending&&!g.hand_unpairing&&g.can_prepare!==true;
+  if(context!==consentKey||!followReady)$('glove-clear').checked=false;
+  consentKey=context;
+  const canFollow=followReady&&!pending&&$('glove-clear').checked;
   $('glove-open').disabled=!canOpen;$('glove-prepare').disabled=!canPrepare;$('glove-follow').disabled=!canFollow;
   $('glove-hand-scan').disabled=!canHandScan;$('glove-hand-scan').hidden=!!feedback.device_id;
   $('glove-prepare').title=canPrepare?'':!receiving?t('先连接手套，再选择灵巧手。','Connect the glove, then choose a hand.'):!target?t('选择要连接的灵巧手。','Choose the hand to connect.'):noticeText(g.prepare_blocked_reason)||t('请检查连接详情后重试。','Review connection details and try again.');
@@ -247,21 +282,21 @@
   renderSharedStart(controllerBusy,transferBusy);
   if(virtual){$('glove-prepare').hidden=true;$('glove-follow').hidden=true;$('glove-hand-scan').hidden=true;}
   $('glove-stop').textContent=virtual?t('暂停实机跟随','Pause real following'):t('暂停跟随','Pause following');
-  const confirmVisible=!virtual&&phase==='prepared'&&hw.active===false&&feedback.stale===false&&feedbackMatches&&hw.probe_ready===true&&!disableUnconfirmed;page.querySelector('.glove-confirm').hidden=!confirmVisible;$('glove-clear').disabled=!online||pending||!confirmVisible;
+  page.querySelector('.glove-confirm').hidden=!followReady;$('glove-clear').disabled=pending||!followReady;
   const visibleWarnings=visibleStopWarnings(state?.unconfirmed_devices||[],g);
   const displayDisableUnconfirmed=hw.active===null||g.follow_unconfirmed===true||visibleWarnings.some(row=>row.device_id&&row.device_id===feedback.device_id);
   const displayOtherOwner=otherSession||visibleWarnings.length>0;
-  const streamInterrupted=phase==='following'&&(stream.fresh!==true||feedback.stale!==false);
+  const streamInterrupted=phase==='following'&&(stream.fresh!==true||!handFresh);
   let phaseTitle='',reason='',tone='info';
   if(!online){phaseTitle=t('服务离线','Service offline');reason=t('连接恢复后核对设备状态。','Verify device status when the service returns.');tone='warning';}
   else if(phase==='handover'){phaseTitle=t('正在切换连接','Switching connection');const switching=state?.connection_switch;if(switching?.busy===true||pendingName==='connection_switch'){reason=switching?.busy!==true?t('正在准备本次切换，请稍候。','Preparing this switch. Please wait.'):switching.phase==='stopping'?t('正在结束原连接。','Ending the original connection.'):switching.phase==='connecting'?t('正在接入所选设备。','Connecting the selected device.'):t('正在检查所选设备，原连接保持。','Checking the selected device. The original connection is retained.');}else reason=t('正在结束本次官方画面并准备遥操作，可取消。','Ending this Viewer and preparing teleoperation. You can cancel.');}
-  else if(pending){phaseTitle=t('正在处理','Working');reason=t('正在提交本次操作，请稍候。','Submitting this operation. Please wait.');}
+  else if(pending){phaseTitle=t('正在处理','Working');reason=pendingName==='glove_follow'&&g.sdk_release?.expired===true?t('正在核对 SDK 版本和启动条件，请稍候。','Checking the SDK version and follow requirements.'):t('正在提交本次操作，请稍候。','Submitting this operation. Please wait.');}
   else if(phase==='viewer'){phaseTitle=t('从官方画面继续','Continue from the official Viewer');reason=t('切换后直接接入遥操作，保留已保存的档案。','Switch directly to teleoperation, retaining saved profiles.');}
   else if(phase==='viewer_other'){phaseTitle=t('官方画面会话仍在运行','A Viewer session is active');reason=t('请先查看并结束原会话，再查找遥操作设备。','Review and end the original session before discovering teleoperation devices.');}
   else if(displayDisableUnconfirmed){phaseTitle=t('停用待确认','Stop unconfirmed');reason=t('点击暂停跟随，再核对当前会话。','Choose Pause following, then check the current session.');tone='warning';}
   else if(streamInterrupted){phaseTitle=t('反馈中断','Feedback interrupted');reason=t('请暂停跟随，再检查设备连接。','Pause following, then check the device connection.');tone='warning';}
   else if(displayOtherOwner){phaseTitle=t('设备被其他会话使用','Device in use');reason=t('请在原工作区结束会话后继续。','End the session in its workspace to continue.');tone='warning';}
-  else if(lastMessage){phaseTitle=t('操作未完成','Action incomplete');reason=noticeText(lastMessage)+(phase==='following'?t(' 实机仍在跟随，可在此暂停。',' The physical hand is still following. You can pause it here.'):'');tone='warning';}
+  else if(lastMessage){phaseTitle=t('操作未完成','Action incomplete');reason=actionNotice(lastMessage)+(phase==='following'?t(' 实机仍在跟随，可在此暂停。',' The physical hand is still following. You can pause it here.'):'');tone='warning';}
   else if(phase==='following'){phaseTitle=t('正在跟随','Following');reason=t('可随时暂停。','You can pause at any time.');tone='success';}
   else if(phase==='starting'){phaseTitle=t('正在启动跟随','Starting follow');reason=t('等待控制端返回启动状态。','Waiting for the controller to report its start state.');}
   else if(phase==='connecting'){phaseTitle=g.open_pending===true?t('正在连接手套','Connecting glove'):t('正在连接控制端','Connecting controller');reason=g.open_pending===true?t('正在接入所选手套，收到数据后显示映射。','Connecting the selected glove. The mapping appears when data arrives.'):t('控制端就绪后，选择手套与遥操作档案。','Choose the glove and teleoperation profile when the controller is ready.');}
@@ -272,23 +307,43 @@
   else if(sourceChanged){phaseTitle=t('已选择新的连接','New connection selected');reason=t('点击“切换设备”后接入，当前连接在此之前保持。','Choose Switch device to connect. The current connection is retained until then.');}
   else if(phase==='preview'||phase==='prepared'){
    phaseTitle=phase==='preview'?t('映射预览','Mapping preview'):hw.phase==='stopped'&&hw.stop_confirmed===true?t('跟随已暂停','Following paused'):t('目标反馈已连接','Hand feedback connected');
-   reason=stream.fresh!==true?t('手套数据已过期，等待新数据后才能继续。','Glove data is stale. Wait for new data before continuing.'):!target?'':phase==='preview'?(!bindingCurrent?t('请在连接详情核对当前配对。','Check the current pairing in connection details.'):g.can_prepare===true?'':noticeText(g.prepare_blocked_reason)||t('请在运行详情核对目标连接。','Check the target connection in running details.')):!feedbackMatches?t('目标身份有变化，请结束会话后重新选择。','The target identity changed. End this session and select it again.'):feedback.stale!==false?t('等待新反馈后可开始跟随。','Wait for new feedback before following.'):hw.active!==false?t('请核对目标的停用状态。','Verify the target’s stopped state.'):hw.probe_ready!==true?t('正在等待完整目标反馈。','Waiting for complete hand feedback.'):'';
+   reason=stream.fresh!==true?t('手套数据已过期，等待新数据后才能继续。','Glove data is stale. Wait for new data before continuing.'):!target?'':phase==='preview'?(!bindingCurrent?t('请在连接详情核对当前配对。','Check the current pairing in connection details.'):g.can_prepare===true?'':noticeText(g.prepare_blocked_reason)||t('请在运行详情核对目标连接。','Check the target connection in running details.')):!feedbackMatches?t('目标身份有变化，请结束会话后重新选择。','The target identity changed. End this session and select it again.'):['error','disconnected'].includes(feedback.connection)?t('灵巧手反馈已断开。重新接入并确认后，再手动开始跟随。','Hand feedback disconnected. Reconnect, confirm the workspace and start following again.'):!handFresh?t('等待新反馈后可开始跟随。','Wait for new feedback before following.'):hw.active!==false?t('请核对目标的停用状态。','Verify the target’s stopped state.'):hw.probe_ready!==true?t('正在等待完整目标反馈。','Waiting for complete hand feedback.'):'';
+   if(phase==='prepared'&&!virtual&&handFresh&&feedbackMatches&&hw.active===false){
+    if(modeBlocked){reason=modeBlocked;tone='warning';}
+    else if(followReady&&g.sdk_release?.expired===true)reason=t('本次 SDK 版本检查已过期。开始跟随时可能需要联网复核。','The SDK check has expired. Starting follow may require an online check.');
+   }
   }else if(phase==='ready'){phaseTitle=t('遥操作控制','Teleoperation controls');reason=!selectedGlove?t('选择这次使用的手套。','Choose the glove for this session.'):!selectedUser||$('glove-user').value===userNone?t('选择这次使用的遥操作档案。','Choose a teleoperation profile for this session.'):'';}
   else{phaseTitle=t('遥操作控制','Teleoperation controls');reason=g.connection==='error'?noticeText(g.message)||t('控制端连接未完成，请检查连接选项。','The controller did not connect. Review connection options.'):'';}
   if(virtual&&online&&!pending&&!transferBusy&&!lastMessage&&!displayOtherOwner&&!displayDisableUnconfirmed&&!streamInterrupted){
    if(phase==='following')reason=t('实体灵巧手仍在跟随，可在此暂停。','The physical hand is still following. You can pause it here.');
    else if(phase==='starting')reason=t('实机跟随正在启动，可在此暂停。','Real following is starting. You can pause it here.');
    else if(receiving&&stream.fresh===true)reason='';
-   else if(phase==='idle')reason=t('连接手套，使用已标定的手型驱动虚拟手。','Connect a glove to control the virtual hand with its calibrated model.');
+   else if(phase==='idle'&&g.connection!=='error'&&(!window.WujiConnectionGuide||!window.WujiDeviceUse))reason=t('连接手套，使用已标定的手型驱动虚拟手。','Connect a glove to control the virtual hand with its calibrated model.');
   }
+  const shared=window.WujiDeviceUse;
+  const choice=phase==='idle'?shared?.selected?.('teleoperation'):null;
+  const selectedGloveSerial=choice?.kind==='glove'&&serial(choice);
+  const guide=shared&&window.WujiConnectionGuide&&!shared.snapshot()?.error&&!state?.connection_switch?.owner_error&&
+   window.WujiConnectionGuide.teleoperation({phase,reason,virtual,target,canPrepare,followReady,
+    confirmed:$('glove-clear').checked,selected:!!selectedGloveSerial,startDisabled:$('glove-start').disabled,
+    blocked:noticeText(state?.connection_switch?.blocked_reason)});
+  $('cg-calibrate').hidden=!guide?.calibrate;
+  $('cg-calibrate').value=guide?.calibrate?selectedGloveSerial:'';
+  if(guide?.reason&&!reason){reason=guide.reason;if(phase==='idle')phaseTitle=t('手套预览','Glove preview');}
   const phaseLabel=reason?phaseTitle:'',statusLabel=$('glove-phase'),statusCopy=$('glove-status');
   if(statusLabel.textContent!==phaseLabel)statusLabel.textContent=phaseLabel;
   if(statusCopy.textContent!==reason)statusCopy.textContent=reason;
   page.querySelector('.glove-status-copy').hidden=!reason;operationBar.dataset.quiet=String(!reason);operationBar.dataset.tone=tone;
   $('glove-rate').textContent=(online?f(stream.retarget_hz):'—')+' Hz';$('glove-age').textContent=(online?f(stream.age_ms,0):'—')+' ms';$('glove-send').textContent=(online?f(hw.active?hw.command_timing?.host_publish_hz:null):'—')+' Hz';
   $('glove-profile').textContent=profile.id?t('当前映射：','Current mapping: ')+(profile[window.WujiLocale?.lang==='en'?'en':'zh']||profile.id):'';
-  const parameters=g.parameters;$('glove-parameters').textContent=parameters?`Kp ${f(parameters.kp,3)} · Kd ${f(parameters.kd,3)} · ${f(parameters.current_limit_A,2)} A · ${parameters.editable_parameters?.COMMAND_RATE_HZ??'—'} Hz`:t('连接后显示控制端实际参数，不替你更换增益。','Actual controller parameters appear after connection; gains are not changed for you.');
-  if(profile.generation==='hand1')$('glove-parameters').textContent=`LowPass ${f(hw.lowpass_cutoff_hz)} Hz · ${f(hw.current_limit_A,2)} A · ${hw.command_timing?.requested_hz??'—'} Hz`;
+  const v2=control?.mode==='MIT_V2',parameters=hw.commissioning_policy||(!v2&&g.parameters);
+  $('glove-parameters-link').textContent=v2?t('调整速度与时长 ↗','Adjust speed and timing ↗'):t('调整控制参数 ↗','Adjust control parameters ↗');
+  $('glove-parameters').textContent=modeBlocked||(control&&parameters?
+    [control.mode,v2?t('固定增益','Fixed gains'):'','Kp '+f(parameters.kp,3),'Kd '+f(parameters.kd,3),
+     v2?parameters.torque_limit_Nm+' N·m':f(parameters.current_limit_A,2)+' A',
+     (hw.command_timing?.target_hz??parameters.editable_parameters?.COMMAND_RATE_HZ??'—')+' Hz'].filter(Boolean).join(' · '):
+    t('接入灵巧手并收到新反馈后显示控制参数。','Control settings appear with fresh hand feedback.'));
+  if(control&&profile.generation==='hand1')$('glove-parameters').textContent=`LowPass ${f(hw.lowpass_cutoff_hz)} Hz · ${f(hw.current_limit_A,2)} A · ${hw.command_timing?.requested_hz??'—'} Hz`;
   const runtime=transition.runtime;$('glove-runtime-note').textContent=runtime?.label||'';$('glove-command-status').textContent=lastMessage||transition.error||g.hand_scan_error||g.prepare_blocked_reason||g.message||hw.reason||'';
   if(lease){if(hw.active===true)seen=true;else if(hw.active===false&&(seen||Date.now()-leaseAt>5000))releaseLease();}
   maybeOpenFollowingTerminal(g,transferBusy||displayOtherOwner||viewerOwned,feedbackMatches);
@@ -360,6 +415,13 @@
   finally{if(operation===operationVersion){pending=false;pendingName='';render();}}
  }
  $('glove-start').onclick=beginSharedTeleoperation;
+ $('cg-calibrate').onclick=event=>{
+  if(event?.detail>1||$('cg-calibrate').hidden)return;
+  // The shared calibration route selects the glove and opens setup only.
+  const chosen=window.WujiDeviceUse?.selected?.('teleoperation');
+  if(chosen?.kind!=='glove'||!serial(chosen)||serial(chosen)!==$('cg-calibrate').value)return;
+  window.WujiDeviceUse.open('calibration',{kind:'glove',serial:serial(chosen)}).catch(()=>{});
+ };
  $('glove-scan').onclick=()=>act({name:'glove_scan'});
  $('glove-hand-scan').onclick=()=>{if(!$('glove-hand-scan').disabled)act({name:'glove_hand_scan'});};
  function startLocalSession(command){if(command.name==='glove_open'&&state?.glove?.open_pending===true)return;const session=state?.glove?.session_id,revision=state?.glove?.action_revision;if(!online||!validSession(session)||!validRevision(revision))return;act({...command,expected_session:session,expected_revision:revision});}

@@ -3,6 +3,24 @@
 (function (global) {
   'use strict';
 
+  // Early Sonoma WebKit implements timeout(), but not AbortSignal.any().
+  if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.any !== 'function') {
+    AbortSignal.any = function (signals) {
+      const controller = new AbortController();
+      const sources = Array.from(signals);
+      function finish(source) {
+        for (const s of sources) s.removeEventListener('abort', onAbort);
+        controller.abort(source.reason);
+      }
+      function onAbort(e) { finish(e.target); }
+      for (const s of sources) {
+        if (s.aborted) { finish(s); break; }
+        s.addEventListener('abort', onAbort, {once: true});
+      }
+      return controller.signal;
+    };
+  }
+
   var STORAGE_KEY = 'wuji-language';
   var EVENT_NAME = 'wuji-language';
   var hasOwn = Object.prototype.hasOwnProperty;

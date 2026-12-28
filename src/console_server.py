@@ -4,6 +4,7 @@ import base64
 import os
 import copy
 import hashlib
+import io
 import errno
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -21,6 +22,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from console_agent import validate_command, HARDWARE_COMMANDS
 from feedback_stream import feedback_release_confirmed
+import recording_store
 from pose_view import PoseView, validate_mapping
 from demo_player import DemoPlayer
 from motion_history import summarize as summarize_motion
@@ -179,7 +181,9 @@ class Controller:
         if self.reports.exists():
             for path in sorted(self.reports.glob('*.json'), key=lambda p:p.stat().st_mtime, reverse=True)[:20]:
                 try:
-                    self.state['sessions'].append(json.loads(path.read_text(encoding='utf-8')))
+                    report = json.loads(path.read_text(encoding='utf-8'))
+                    if isinstance(report,dict) and report.get('id') == path.stem:
+                        self.state['sessions'].append(recording_store.restore(self.reports, report))
                 except (OSError, ValueError):
                     pass
         self.log('控制台已启动，等待连接；没有自动连接设备')
@@ -211,12 +215,12 @@ class Controller:
         guard=lambda:continuation.open_guard(run_id,attempt_id)
         with guard():pass
         config=self.connection_switch._config()
-        # Windows native discovery and a managed Linux controller can be on
+        # Host discovery and a managed Linux controller can be on
         # different broadcast domains. Carry only this freshly observed exact
         # glove endpoint; the SDK still checks its serial/side before use.
         from bridge_config import load_config
-        from official_device_discovery import use_native
-        if use_native(load_config()):
+        from official_device_discovery import use_host_cli
+        if use_host_cli(load_config()):
             from calibration_transport import route_from_discovery
             route=route_from_discovery(self.calibration_devices(fresh=True),bundle['serial'])
             if route is not None:bundle={**bundle,'glove_route':route}
@@ -911,6 +915,11 @@ class Controller:
         finally:handover.workflow_lock.release()
 
     def _workflow_action(self, command):
+        if isinstance(command,dict) and command.get('name')=='official_system_check':
+            if set(command)!={'name'}:raise ValueError('Host check does not accept device selectors')
+            if getattr(self,'desktop_closing',False):raise ValueError('Session is closing')
+            from doctor import native_host_check
+            return dict(host_check=native_host_check())
         if isinstance(command,dict) and command.get('name') in {'connect','runtime_select','bridge_config_save','bridge_password_save','bridge_password_forget','parameters_sync','doctor_version','doctor_run','doctor_support','device_profile_select','glove_connect'}:
             from managed_runtime import status as runtime_status
             if runtime_status()['busy']:raise ValueError('内置控制环境正在安装，请等待完成 / Wait for controller setup to finish')
@@ -1037,6 +1046,8 @@ class Controller:
             # This is the final start boundary under the controller lock. A
             # pause between playlist entries cannot leak one more start.
             self.program.check()
+            if name=='hardware_trial':
+                self.program.require_target(self.state,self.generation)
             if self.program.snapshot()['paused']:
                 from program_runner import ProgramEntryPaused
                 raise ProgramEntryPaused('Playlist is paused before the next entry')
@@ -1290,6 +1301,15 @@ class Controller:
                     from device_termination import require_confirmed_stops
                     require_confirmed_stops(self.termination)
                     hardware=self.state['hardware']
+                    if ('expected_generation' in command and (type(command['expected_generation']) is not int or
+                            command['expected_generation']!=self.generation)):
+                        raise ValueError('灵巧手连接已改变，请重新确认 / Hand session changed')
+                    if ('expected_control_mode' in command and
+                            command['expected_control_mode']!=hardware.get('control_mode')):
+                        raise ValueError('灵巧手控制模式已改变，请重新确认 / Hand control mode changed')
+                    if name!='hardware_trial' and {'expected_profile','expected_serial'}&set(command):
+                        require_expected_profile(dict(command,name='hardware_trial'),
+                            self.state['device_profile']['id'],self.state.get('device_id'))
                     if hardware.get('active') is not False:raise ValueError('实机动作进行中或停用状态待确认')
                     if self.hardware_lease:raise ValueError('已有实机启动请求，请等待或先停止')
                     if self.state['recording']['active']:raise ValueError('先停止采集')
@@ -1334,6 +1354,10 @@ class Controller:
                         if command.get('action')=='clock':outgoing['clock_at']=datetime.now().astimezone().isoformat()
                     if name=='hardware_trial' and {'expected_profile','expected_serial'}&set(command):
                         require_expected_profile(command,self.state['device_profile']['id'],self.state.get('device_id'))
+                    # Bind the queued start to the controller's own observation.
+                    # No browser-provided unit, gain or limit has authority.
+                    if 'control_mode' in hardware:
+                        outgoing['expected_control_mode']=hardware['control_mode']
                     lease=secrets.token_hex(16)
                     pending=dict(hardware,active=None,stop_confirmed=False,start_pending=True)
                     # Nothing has reached the transport yet. If persistence
@@ -1498,7 +1522,7 @@ class Controller:
                 self.clear_live()
                 self.log('用户断开反馈连接')
                 if client:
-                    threading.Timer(3., client.close).start()
+                    threading.Timer(3., lambda: recording_store.close_reader(client)).start()
             elif name == 'record':
                 if self.snapshot()['stale'] or self.state['connection'] != 'connected':
                     raise ValueError('请先连接左手并等待新鲜反馈')
@@ -1579,7 +1603,7 @@ class Controller:
         hardware['start_pending']=bool(self.hardware_lease and not self.hardware_seen_active)
         return hardware
 
-    def event(self, event, generation):
+    def event(self, event, generation, *, recording_client=None):
         with self.lock:
             kind = event.get('type')
             feedback_record=getattr(self,'feedback_sessions',{}).get(generation)
@@ -1622,7 +1646,28 @@ class Controller:
                 report = event['report']
                 if not re.fullmatch('[a-f0-9]{32}', report.get('id', '')):
                     raise ValueError('Invalid report id')
+                mcap = report.get('mcap')
+                if (any(item.get('id') == report['id'] and isinstance(item.get('mcap'),dict)
+                        for item in self.state['sessions']) or (self.reports / (report['id']+'.mcap')).exists()):
+                    return
+                if isinstance(mcap,dict):
+                    serial = self.session_devices.get(generation)
+                    if (feedback_record and (feedback_record.get('serial') not in (None,serial)
+                            or feedback_record.get('client',recording_client) is not recording_client)
+                            or mcap.get('status') == 'complete' and
+                            (not serial or serial != report.get('device_id') or serial != mcap.get('device_id'))):
+                        self.log('采集来源与原会话不符，已拒收 / Recording source did not match this session')
+                        return
+                    if (any(item.get('id') == report['id'] for item in self.state['sessions'])
+                            or (self.reports / (report['id'] + '.json')).exists()):
+                        return
+                    original = dict(mcap)
+                    for field in ('available','copying','copy_error'):
+                        original.pop(field,None)
+                    report = dict(report,mcap=original)
                 storage=self._save_report(report)
+                if isinstance(mcap,dict):
+                    recording_store.receive(self, report, recording_client, serial)
                 self.state['sessions'].insert(0, dict(report,workbench_storage=storage) if storage else report)
                 self.state['sessions'] = self.state['sessions'][:20]
                 if not storage:self.log(f"采集已保存：{report['frames']}帧，结束原因 {report['reason']}")
@@ -1714,7 +1759,11 @@ class Controller:
                 self.send(command)
             for line in stdout:
                 if line.startswith('WUJI_JSON:'):
-                    self.event(json.loads(line[len('WUJI_JSON:'):]), generation)
+                    event = json.loads(line[len('WUJI_JSON:'):])
+                    if event.get('type') == 'report':
+                        self.event(event, generation, recording_client=client)
+                    else:
+                        self.event(event, generation)
             with self.lock:
                 if generation == self.generation and self.state['connection'] != 'error':
                     self.event(dict(type='error', message='反馈连接已结束，请手动重新连接'), generation)
@@ -1725,7 +1774,7 @@ class Controller:
         finally:
             closed=False
             try:
-                if client and client.close() is False:raise ValueError('Feedback transport exit is unconfirmed')
+                if client and recording_store.close_reader(client) is False:raise ValueError('Feedback transport exit is unconfirmed')
                 closed=True
             finally:
                 with self.lock:
@@ -1821,7 +1870,11 @@ class Handler(BaseHTTPRequestHandler):
                 and self.server._tasks.allows_embedded_main(task_query.get('task_id',[None])[0])):
             ancestor="'self'"
         styles="'self'"+(" 'nonce-"+style_nonce+"'" if style_nonce else '')
-        self.send_header('Content-Security-Policy', "default-src 'self'; img-src 'self' data:; style-src "+styles+"; script-src 'self'; connect-src "+connect+"; frame-src http://127.0.0.1:*; frame-ancestors "+ancestor+"; base-uri 'none'; form-action 'self'")
+        # WebKit checks the parent frame policy for sandboxed JSON downloads.
+        # The Cocoa navigation delegate permits these URLs only as downloads.
+        frames="http://127.0.0.1:*"
+        if sys.platform=='darwin' and urlsplit(self.path).path=='/':frames+=" blob:"
+        self.send_header('Content-Security-Policy', "default-src 'self'; img-src 'self' data:; style-src "+styles+"; script-src 'self'; connect-src "+connect+"; frame-src "+frames+"; frame-ancestors "+ancestor+"; base-uri 'none'; form-action 'self'")
         if filename:
             self.send_header('Content-Disposition', f'attachment; filename="{filename}"')
         self.end_headers()
@@ -1851,10 +1904,72 @@ class Handler(BaseHTTPRequestHandler):
             raise ValueError('任务页面归属尚未核对，请重新打开此任务 / Task page owner is unverified; reopen this task')
         return ident,context
 
+    def _recording_download(self, url):
+        controller = self.server.controller
+        if not secrets.compare_digest(self.headers.get('X-Console-Token', ''), controller.csrf):
+            return self.reply(403, dict(error='Session changed'))
+        query = parse_qs(url.query, keep_blank_values=True)
+        if (set(query) != {'id'} or len(query['id']) != 1
+                or not re.fullmatch('[a-f0-9]{32}', query['id'][0])):
+            return self.reply(400, dict(error='Invalid recording'))
+        ident = query['id'][0]
+        with controller.lock:
+            report = next((item for item in controller.state['sessions'] if item.get('id') == ident), None)
+            meta = report.get('mcap') if report else None
+            available = isinstance(meta, dict) and meta.get('available') is True
+        if not available:
+            return self.reply(404, dict(error='MCAP 本机副本不可用 / Local MCAP copy unavailable'))
+        try:
+            content = recording_store.download(controller.reports, report)
+        except (OSError, ValueError, RuntimeError):
+            return self.reply(409, dict(error='MCAP 文件已变化或无法读取 / MCAP file changed or unreadable'))
+        return self.reply(200, content, mime='application/octet-stream', filename='feedback-'+ident+'.mcap')
+
+    def _offline_recording(self):
+        from mcap_replay import MultipleDevices, read_mcap
+        query = parse_qs(urlsplit(self.path).query, keep_blank_values=True)
+        try:
+            if (set(query) - {'serial'} or 'serial' in query and
+                    (len(query['serial']) != 1 or not 0 < len(query['serial'][0]) <= 128)):
+                raise ValueError
+            length = int(self.headers.get('Content-Length', '0'))
+            if (not 0 < length <= recording_store.MAX_BYTES or self.headers.get('Transfer-Encoding')
+                    or self.headers.get('Content-Type', '').split(';')[0] != 'application/octet-stream'):
+                raise ValueError
+        except (ValueError, TypeError):
+            return self.reply(400, dict(error='请选择不超过 128 MiB 的 MCAP 文件 / Select an MCAP file up to 128 MiB'))
+        if not recording_store.REPLAY_SLOT.acquire(blocking=False):
+            return self.reply(429, dict(error='正在读取另一份记录 / Another recording is being read'))
+        try:
+            self._post_body_read = True
+            previous = self.connection.gettimeout()
+            try:
+                self.connection.settimeout(30)
+                data = self.rfile.read(length)
+            except OSError:
+                return self.reply(400, dict(error='Recording transfer interrupted'))
+            finally:
+                self.connection.settimeout(previous)
+            if len(data) != length:
+                return self.reply(400, dict(error='Incomplete recording'))
+            try:
+                replay = read_mcap(io.BytesIO(data), serial=query.get('serial',[None])[0])
+                del data
+                body = json.dumps(replay, allow_nan=False, separators=(',',':')).encode('utf-8')
+            except MultipleDevices as error:
+                return self.reply(409, dict(error='请选择设备 / Select a device', serials=error.serials))
+            except (ValueError, OverflowError, RecursionError):
+                return self.reply(400, dict(error='MCAP 内容无效、超过限制或没有该设备的关节数据 / Invalid, too large or missing joint states for this hand'))
+            return self.reply(200, body)
+        finally:
+            recording_store.REPLAY_SLOT.release()
+
     def do_GET(self):
         if not self.allowed_host():
             return self.reply(403, dict(error='Local host required'))
         url = urlsplit(self.path)
+        if url.path == '/api/recording':
+            return Handler._recording_download(self, url)
         if url.path=='/api/connection-switch':
             try:
                 query=parse_qs(url.query)
@@ -2143,11 +2258,16 @@ class Handler(BaseHTTPRequestHandler):
         assets['/task_window.css']=('task_window.css','text/css; charset=utf-8')
         for name in ('task_workspace.css','calibration_continuation.css','viewport_resize.css','workbench_visual.css'):assets['/'+name]=(name,'text/css; charset=utf-8')
         for name in ('connection_progress.js','health_snapshot.js','workbench_tools.js',
+                     'connection_guide.js','pose_workspace.js','workspace_polish.js',
                      'offline_lab.js','offline_traces.js','offline_model.js'):
             assets['/'+name]=(name,'text/javascript; charset=utf-8')
-        for name in ('connection_progress.css','workbench_tools.css','offline_lab.css'):
+        for name in ('connection_progress.css','workbench_tools.css','offline_lab.css',
+                     'connection_guide.css','pose_workspace.css','workspace_polish.css'):
             assets['/'+name]=(name,'text/css; charset=utf-8')
         assets['/offline_lab.html']=('offline_lab.html','text/html; charset=utf-8')
+        assets['/mac-feedback']=('mac_feedback.html','text/html; charset=utf-8')
+        assets['/mac_feedback.js']=('mac_feedback.js','text/javascript; charset=utf-8')
+        assets['/mac_feedback.css']=('mac_feedback.css','text/css; charset=utf-8')
         assets['/favicon.ico']=('favicon.ico','image/x-icon')
         assets['/app-icon.png']=('app-icon.png','image/png')
         assets['/wuji-logo.png']=('wuji-logo.png','image/png')
@@ -2210,6 +2330,8 @@ class Handler(BaseHTTPRequestHandler):
         if (not self.allowed_host() or origin not in {None, ORIGIN, f'http://localhost:{PORT}'}
                 or not secrets.compare_digest(self.headers.get('X-Console-Token', ''), self.server.controller.csrf)):
             return self.reply(403, dict(ok=False, error='本机控制会话校验失败，请刷新页面'))
+        if urlsplit(self.path).path == '/api/offline-recording':
+            return Handler._offline_recording(self)
         if self.path not in ('/api/action','/api/desktop'):
             return self.reply(404, dict(ok=False, error='Unsupported endpoint'))
         try:
@@ -2243,7 +2365,7 @@ class Handler(BaseHTTPRequestHandler):
             elif self.path == '/api/desktop':
                 from desktop_tools import dispatch
                 host=getattr(self.server,'desktop',None)
-                if not host:return self.reply(409,dict(ok=False,error='Open the Windows desktop application to use this interface'))
+                if not host:return self.reply(409,dict(ok=False,error='Open the desktop application to use this interface'))
                 result=dispatch(host,payload)
             elif payload.get('name') in ('desktop_open','desktop_viewer') and getattr(self.server,'desktop',None):
                 result=self.server.desktop.open_viewer() if payload['name']=='desktop_viewer' else dict(ok=True,native_opened=True)
@@ -2395,6 +2517,7 @@ class ConsoleHTTPServer(ThreadingHTTPServer):
         result['run']=run if (result.get('operation')=='upgrade' and isinstance(run,dict)
             and run.get('serial')==(device.get('sn') or device.get('serial'))) else None
         result['supported']=use_native(load_config())
+        if sys.platform=='darwin':result['platform']='macos'
         result['official_catalog'] = self.firmware_catalog.snapshot()
         # Presentation hint only. The firmware workflow revalidates the binary.
         if result['supported']:
@@ -2675,9 +2798,9 @@ class ConsoleHTTPServer(ThreadingHTTPServer):
             check_workspaces(require_idle,token)
         def scan_idle():
             from bridge_config import load_config
-            from official_device_discovery import use_native
+            from official_device_discovery import use_host_cli
             from discovery_guard import require_discovery_idle
-            if use_native(load_config()):check_workspaces(require_discovery_idle)
+            if use_host_cli(load_config()):check_workspaces(require_discovery_idle)
             else:all_idle()
         self.controller.official_cli.idle_check=all_idle
         self.software_update_idle=lambda token:check_workspaces(__import__('studio_component').require_idle,allow_local_scan=token)

@@ -45,7 +45,7 @@ class DiscoverySpeedTests(unittest.TestCase):
 
     def test_default_route_opens_overlap_while_sdk_reads_stay_serial_and_keep_late_peer(self):
         clock = Clock()
-        both_opening = threading.Barrier(2)
+        all_opening = threading.Barrier(4)
         owner = threading.get_ident()
         routes = []
         calls = []
@@ -59,7 +59,7 @@ class DiscoverySpeedTests(unittest.TestCase):
 
             def open(self):
                 try:
-                    both_opening.wait(.3)
+                    all_opening.wait(1)
                 except threading.BrokenBarrierError as error:
                     raise RuntimeError('Other synthetic route was not started') from error
                 self.opened = True
@@ -76,14 +76,14 @@ class DiscoverySpeedTests(unittest.TestCase):
                 patch.object(discovery, 'managed_wsl', return_value=True):
             rows = discovery.scan_only(manager)
         self.assertEqual([row['serial'] for row in rows], [LEFT, RIGHT])
-        self.assertEqual(len(routes), 2)
+        self.assertEqual(len(routes), 4)
         self.assertTrue(all(route.opened and route.closed for route in routes))
         self.assertTrue(calls)
         self.assertEqual(set(calls), {owner})
         manager.connect.assert_not_called()
 
-    def test_cancelled_parallel_routes_wait_for_both_opens_and_retain_only_unclosed_route(self):
-        barrier = threading.Barrier(2)
+    def test_cancelled_parallel_routes_wait_for_all_opens_and_retain_only_unclosed_route(self):
+        barrier = threading.Barrier(4)
         cancelled = threading.Event()
         routes = []
 
@@ -97,7 +97,7 @@ class DiscoverySpeedTests(unittest.TestCase):
 
             def open(self):
                 barrier.wait(1)
-                if self.address.endswith('.110:7447'):
+                if self.address.endswith('.110:50001'):
                     cancelled.set()
                 elif not cancelled.wait(1):
                     raise AssertionError('Synthetic cancellation was not observed')
@@ -106,7 +106,7 @@ class DiscoverySpeedTests(unittest.TestCase):
             def close(self):
                 self.close_calls += 1
                 self.close_before_end |= not self.ended
-                return self.address.endswith('.111:7447') or self.close_calls > 1
+                return not self.address.endswith('.110:50001') or self.close_calls > 1
 
         manager = N(scan=Mock(), connect=Mock())
         with patch.object(discovery, 'DeviceRoute', Route), patch.object(discovery, 'managed_wsl', return_value=True):
@@ -114,12 +114,12 @@ class DiscoverySpeedTests(unittest.TestCase):
                 discovery.scan_only(manager, cancelled=cancelled.is_set)
         self.assertTrue(cancelled.is_set())
         self.assertTrue(all(route.ended and not route.close_before_end for route in routes))
-        self.assertEqual([route.close_calls for route in routes], [1, 1])
+        self.assertEqual([route.close_calls for route in routes], [1, 1, 1, 1])
         self.assertEqual(caught.exception.bundle.routes, [routes[0]])
         manager.scan.assert_not_called()
         manager.connect.assert_not_called()
         self.assertTrue(caught.exception.bundle.close())
-        self.assertEqual([route.close_calls for route in routes], [2, 1])
+        self.assertEqual([route.close_calls for route in routes], [2, 1, 1, 1])
 
     def test_usb_fast_path_still_rejects_mismatched_sdk_returned_serial(self):
         usb = N(sn=USB, address='usb://selected', device_type='DeviceType.WujiHand')

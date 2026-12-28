@@ -1,6 +1,8 @@
 # 灵巧手工作台 / Hand Workbench
 
-[English](#english) · [Linux 安装 / Installation](docs/LINUX.md) · [Ubuntu CLI 操作指南](docs/UBUNTU_CLI_QUICKSTART_ZH.md) · [更新记录 / Changelog](docs/CHANGELOG.md)
+[English](#english) · [Mac 构建与安装](docs/MACOS.md) · [Linux 安装 / Installation](docs/LINUX.md) · [Ubuntu CLI 操作指南](docs/UBUNTU_CLI_QUICKSTART_ZH.md) · [更新记录 / Changelog](docs/CHANGELOG.md)
+
+**开发分支 0.2.108** · 工作台界面与交互已更新。按 Ctrl+K 或 ⌘K 可查找页面、设置和设备。Windows 公开安装包仍为下方版本。[查看开发记录](docs/PROJECT_STATUS.md)
 
 **Windows 0.2.104** · [下载与校验文件](https://github.com/Fairank/wuji-hand-studio/releases/tag/v0.2.104) · [项目状态与验收范围](docs/PROJECT_STATUS.md)
 
@@ -474,13 +476,9 @@ Windows 内置控制环境更新到官方 SDK 和 CLI **2026.10.12**，公共出
 
 Windows 用原生窗口材质和轻量模糊边缘；软件内的半透明面板与过渡可随系统减少透明设置回退。macOS 共用界面源码，但本轮没有在 Mac 上构建或实机验收。0.2.7 已移除外部背景折射。
 
-## macOS 0.1.9 预览
+## macOS 0.2.104 · Apple 芯片预览版
 
-Apple Silicon 版使用原生 Cocoa 窗口和 WKWebView，沿用同一软件、动作库和右上角连接入口。`.app` 内附 Ubuntu ARM64 磁盘与 Lima；首次点击安装内置控制环境需联网准备官方 SDK，以后连接时自动启动。没有 VMware 窗口，无需用户填写 SSH 配置。详见 [Mac 安装与已知限制](docs/MACOS.md)。
-
-当前已上传源码，**Mac 安装包尚未生成**：本机 Mac 不在线，GitHub 登录缺少工作流写入权限。构建流程先保存在 `ci/macos.yml.example`，不将模板误报为已运行的 GitHub Actions。
-
-0.2.7 起使用原生 vibrancy 磨砂，减少透明时使用实色。构建验证、视觉验收、真实设备验收分别记录，不能互相替代。此版为未公证的预览包，不宣称已完成 M4 Max 的 Linux 启动、实机或外部背景折射验收。内置 Linux 暂不透传一代 USB 手；二代以太网自动发现仍需真实 Mac 验证，自定义网段可手动填写，多设备需自行选择。
+Mac 和 Windows 共用界面和动作库。Apple 芯片、macOS 14 或更高版本可从源码生成应用。原生官方 CLI 负责设备发现和官方视图，内置 Linux 负责 SDK 控制。详见 [Mac 构建、安装和功能限制](docs/MACOS.md)。
 
 ## 0.1.8 全局连接与界面更新
 
@@ -568,4 +566,4 @@ Use the [code-only maintenance interface](docs/DESKTOP_API.md) for inspecting th
 
 Version 0.1.8 adds an always-visible connection control, discovered-device selection, refreshed translucent navigation and compact action layout. It pairs with controller image 1.0.1; upgrading the owned 1.0.0 environment preserves user parameters and records. No motor gains or trajectory settings are changed by this UI update.
 
-Version 0.1.9 adds an Apple Silicon Cocoa/WKWebView preview and a bundled Ubuntu/Lima control runtime. Initial SDK setup requires internet; subsequent VM starts are managed by the app. Version 0.2.7 uses native vibrancy on macOS; experimental desktop refraction has been removed on Windows. Packages are ad-hoc signed, not notarized. Physical Mac VM startup, device operation and visual glass acceptance remain unverified. Hand 1 USB passthrough is not implemented; an external Linux controller remains available. The Mac workflow publishes a clearly marked prerelease only after a successful native build and bundle verification.
+For Apple silicon Macs running macOS 14 or later, use [the Mac build and setup guide](docs/MACOS.md). The manual workflow builds a preview artifact without publishing a release. Real Mac and physical device validation is pending.

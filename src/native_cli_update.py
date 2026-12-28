@@ -15,7 +15,7 @@ import tempfile
 from filesystem_commit import CommitConflict, move_with_retry, path_identity, same_identity
 import zipfile
 
-from cli_release_store import CLIReleaseStore,MAX_ARCHIVE,MAX_METADATA,REPOSITORY,REPO_URL,ReleaseStoreError
+from cli_release_store import CLIReleaseStore,MAX_ARCHIVE,MAX_METADATA,REPOSITORY,REPO_URL,ReleaseStoreError,verify_cli_help
 from native_cli import NativeCLIStore,PINNED_VERSION,MAX_MEMBERS,_default_folder,_redirect,_hash
 
 
@@ -88,6 +88,8 @@ class ManagedNativeCLIStore(NativeCLIStore):
         expected=dict(schema=2,platform='windows-x86_64',repository=REPOSITORY,version=value,
             tag='v'+value,asset_url=asset['browser_download_url'],archive_sha256=digest[7:],status='prepared',validated=True)
         if any(manifest.get(k)!=v for k,v in expected.items()):raise ReleaseStoreError('Native CLI identity differs from its stable release')
+        if value == '2026.12.21':
+            verify_cli_help(value, manifest.get('software_checks'))
         archive=directory/asset['name']
         if (not archive.is_file() or _hash(archive)!=digest[7:] or archive.stat().st_size!=manifest.get('archive_size')
                 or asset.get('size') not in (None,archive.stat().st_size)):

@@ -2,7 +2,7 @@
 import ipaddress
 import re
 
-from zenoh_route import strip_udp_prefix
+from zenoh_route import strip_udp_prefix, valid_data_port
 
 
 def validate_glove_route(value,serial):
@@ -16,7 +16,7 @@ def validate_glove_route(value,serial):
     if not match:raise ValueError('官方手套地址格式不可核对 / Official glove address is unverified')
     host=ipaddress.IPv4Address(match[1]);port=int(match[2])
     if (host.is_unspecified or host.is_loopback or host.is_multicast or host.is_link_local
-            or host==ipaddress.IPv4Address('255.255.255.255') or not 1<=port<=65535):
+            or host==ipaddress.IPv4Address('255.255.255.255') or not valid_data_port(port)):
         raise ValueError('官方手套地址不可用于接入 / Official glove address cannot be used for connection')
     return dict(source='official_discovery',serial=serial,address=str(host)+':'+str(port))
 

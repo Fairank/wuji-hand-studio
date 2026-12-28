@@ -23,6 +23,16 @@ class ProgramRunner:
         self.state=dict(active=False, paused=False, mode=None, current=None, completed=0, reason='',run_id=None)
         self.lease=None
         self.heartbeat=0.
+        self._target=None
+
+    @staticmethod
+    def target(state,generation):
+        return (generation,state.get('device_id'),state['device_profile'].get('id'),
+                state['hardware'].get('control_mode'))
+
+    def require_target(self,state,generation):
+        if self._target is not None and self.target(state,generation)!=self._target:
+            raise ValueError('节目单的灵巧手、会话或控制模式已改变，请重新确认 / Playlist target changed')
 
     def snapshot(self):
         with self.lock:return copy.deepcopy(self.state)
@@ -45,11 +55,21 @@ class ProgramRunner:
             raise ValueError('先结束当前动作 / Finish current motion first')
         if mode=='hardware':
             from device_termination import require_confirmed_stops
+            from demonstration_scope import require_expected_profile
             require_confirmed_stops(getattr(self.controller,'termination',None))
             if command.get('workspace_clear') is not True:raise ValueError('Confirm the workspace is clear')
             if s['connection']!='connected' or s['stale']:raise ValueError('先连接灵巧手 / Connect the hand first')
             if s['device_profile']['generation']!='hand2':raise ValueError('一代手指舞当前仅可预览 / Hand 1 dances are preview-only')
             if s['hardware'].get('gesture_library_version',0)<4:raise ValueError('先升级控制端动作库 / Update controller dance library')
+            require_expected_profile(dict(command,name='hardware_trial'),s['device_profile'].get('id'),s.get('device_id'))
+            if ('expected_generation' in command and (type(command['expected_generation']) is not int or
+                    command['expected_generation']!=s.get('session_generation'))):
+                raise ValueError('节目单的连接已改变 / Playlist connection changed')
+            if ('expected_control_mode' in command and
+                    command['expected_control_mode']!=s['hardware'].get('control_mode')):
+                raise ValueError('节目单控制模式已改变 / Playlist control mode changed')
+            self._target=self.target(s,s.get('session_generation'))
+        else:self._target=None
         self.cancel.clear();self.heartbeat=time.monotonic();self.lease=lease=secrets.token_hex(16)
         # Public observation identity is independent of the secret control lease
         # and remains available after completion to reconcile late UI replies.
@@ -66,6 +86,7 @@ class ProgramRunner:
 
     def keepalive(self, lease):
         if not self.lease or not secrets.compare_digest(str(lease),self.lease):raise ValueError('Expired playlist lease')
+        self.check()
         self.heartbeat=time.monotonic()
 
     def stop(self):
@@ -152,6 +173,9 @@ class ProgramRunner:
         except Exception as error:
             self.update(reason=str(error))
         finally:
-            try:self.controller.action(dict(name='hardware_stop' if mode=='hardware' else 'demo_stop'))
+            try:
+                if mode=='hardware':
+                    self.controller.action(dict(name='program_stop',expected_run=self.snapshot()['run_id']))
+                else:self.controller.action(dict(name='demo_stop'))
             except Exception as error:self.update(reason=self.state['reason']+'; '+str(error))
             self.lease=None;self.update(active=False,paused=False)

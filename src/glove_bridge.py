@@ -30,6 +30,12 @@ def _actual_sdk_solver(state):
     solver=(state.get('stream') or {}).get('solver') or {}
     return solver.get('engine')=='sdk' and solver.get('applied') is True
 
+
+def _sdk_check_expired(stamp):
+    from sdk_release import MAX_AGE
+    return type(stamp) not in (int,float) or not -30<=time.time()-stamp<=MAX_AGE
+
+
 class GloveBridge:
     def __init__(self,factory,termination=None,release_resolver=None):
         self.factory=factory;self.lock=threading.RLock();self.thread=None;self.termination=termination;self.session=termination.new_session() if termination else 0
@@ -44,7 +50,7 @@ class GloveBridge:
         self.release_resolver=release_resolver
         self._sdk_release=None;self._sdk_proof=None
         self._follow_sdk_requirement=None;self._follow_sdk_proof=None
-        self._follow_sdk_session=None
+        self._follow_sdk_session=None;self._follow_sdk_identity=None
         self._cleanup_ack=None;self._cleanup_error=None
         self._session_error=None
         self._reader_finished=False;self._transport_closed=False
@@ -131,6 +137,16 @@ class GloveBridge:
             s=copy.deepcopy(self.state);age=max(0,time.monotonic()-self.last_update)*1000
             s['hardware']=self._pending_follow_hardware(s.get('hardware') or {})
             s['busy']=self.busy;s['transport_age_ms']=age if self.last_update else None
+            if 'health' in s:
+                from glove_health import MAX_AGE_MS
+                row=s['health']
+                elapsed=row.get('age_ms') if isinstance(row,dict) else None
+                if (s['busy'] and self.last_update and s.get('connection')=='receiving'
+                        and type(elapsed) in (int,float) and 0<=elapsed<=MAX_AGE_MS-age
+                        and s.get('glove_serial') and row.get('serial')==s['glove_serial']):
+                    row['age_ms']=elapsed+age
+                else:
+                    s['health']=None
             s['session_id']=self.session
             s['action_revision']=self.action_revision
             s['open_pending']=self._open_pending
@@ -150,6 +166,10 @@ class GloveBridge:
                     if self._cleanup_ack is not None and self._cleanup_ack['glove_was_open'] else None))
             if self._readonly_hand_released:s['session_cleanup']['readonly_hand_released']=True
             s['sdk_release']=copy.deepcopy(self._sdk_release)
+            # Only report the age of this session's last verified snapshot.
+            # Looking at a preview must never refresh the shared cache.
+            if s['sdk_release'] is not None:
+                s['sdk_release']['expired']=_sdk_check_expired(s['sdk_release'].get('checked_at'))
             s['sdk_proof']=copy.deepcopy(self._sdk_proof)
             s['follow_unconfirmed']=self._follow_unconfirmed
             s['follow_pending']=bool(self.lease and not self.seen_active)
@@ -167,7 +187,9 @@ class GloveBridge:
                 feedback={}
             metrics=feedback.get('metrics') or {}
             if metrics.get('age_ms') is not None:metrics['age_ms']+=age
-            feedback['stale']=metrics.get('age_ms') is None or metrics['age_ms']>100 or age>200
+            # The worker can report a closed hand with its last sample still present.
+            feedback['stale']=('connection' in feedback and feedback['connection']!='connected'
+                or metrics.get('age_ms') is None or metrics['age_ms']>100 or age>200)
             s['feedback']=feedback
             s['feedback_release_allowed']=bool(s.get('connection')=='receiving' and self.busy
                 and not self.stopping and not self.lease and not self._follow_unconfirmed and not s['hand_unpairing']
@@ -321,7 +343,7 @@ class GloveBridge:
         self._follow_device=None;self._follow_session=None;self._follow_reason=''
         self._sdk_release=None;self._sdk_proof=None
         self._follow_sdk_requirement=None;self._follow_sdk_proof=None
-        self._follow_sdk_session=None
+        self._follow_sdk_session=None;self._follow_sdk_identity=None
         self._cleanup_ack=None;self._cleanup_error=None
         self._session_error=None
         self._reader_finished=False;self._transport_closed=False
@@ -434,6 +456,15 @@ class GloveBridge:
         self._open_pending=True
         self.send(command)
 
+    def _follow_identity(self):
+        # Bind only stable ownership fields. Fresh frames and metrics may change
+        # while the catalog request runs outside the lock.
+        feedback=self.state.get('feedback') or {}
+        hand=feedback.get('identified_device') or {}
+        return (self.action_revision,self.state.get('glove_serial'),(self.state.get('user') or {}).get('user_id'),
+                self.state.get('profile'),feedback.get('device_id'),hand.get('serial'),hand.get('source'),
+                hand.get('profile'),(feedback.get('latest') or {}).get('control_mode'))
+
     def verify_follow_sdk(self):
         """Check a new follow outside transport/controller locks, never keepalive.
 
@@ -448,30 +479,33 @@ class GloveBridge:
                 raise ValueError('等待灵巧手停用确认后再开始 / Wait for confirmed hand disable before following')
             session=self.session;proof=copy.deepcopy(self._sdk_proof)
             self._follow_sdk_requirement=None;self._follow_sdk_proof=None;self._follow_sdk_session=None
+            self._follow_sdk_identity=None
             if not isinstance(proof,dict) or proof.get('available') is not True or proof.get('api_compatible') is not True:
                 raise ValueError('实际手套 SDK 尚未确认，请重新接入 / Actual glove SDK is not confirmed; reconnect')
             if not _actual_sdk_solver(self.state):raise ValueError(SDK_SOLVER_REQUIRED)
+            identity=self._follow_sdk_identity=self._follow_identity()
         from sdk_release import resolve_release,requirement,select_wheel
         from sdk_runtime import verify_proof
         release=(self.release_resolver or resolve_release)()
         expected=requirement(release)
         verify_proof(proof,expected);select_wheel(release,proof)
         with self.lock:
-            if (session!=self.session or self._sdk_proof!=proof or not self.busy or self.stopping
+            if (session!=self.session or self._follow_sdk_identity is not identity or identity!=self._follow_identity()
+                    or self._sdk_proof!=proof or not self.busy or self.stopping
                     or self.lease or self.state.get('hardware',{}).get('active') is not False
                     or self._follow_unconfirmed or not _actual_sdk_solver(self.state)):
                 raise ValueError('遥操作会话已改变，请重新开始 / Teleoperation session changed; start again')
+            self._sdk_release=dict(expected,offline=release.get('offline') is True)
             self._follow_sdk_requirement=copy.deepcopy(expected);self._follow_sdk_proof=proof;self._follow_sdk_session=session
             return dict(version=expected['version'],checked_at=expected['checked_at'],session_id=session)
 
     def _require_follow_sdk(self):
-        from sdk_release import validate_requirement,MAX_AGE
+        from sdk_release import validate_requirement
         from sdk_runtime import verify_proof
         if not _actual_sdk_solver(self.state):raise ValueError(SDK_SOLVER_REQUIRED)
         expected=validate_requirement(self._follow_sdk_requirement)
-        stamp=expected['checked_at'];now=time.time()
-        if (now-stamp>MAX_AGE or stamp>now+30 or self._sdk_proof!=self._follow_sdk_proof
-                or self.session!=self._follow_sdk_session):
+        if (_sdk_check_expired(expected['checked_at']) or self._sdk_proof!=self._follow_sdk_proof
+                or self.session!=self._follow_sdk_session or self._follow_sdk_identity!=self._follow_identity()):
             raise ValueError('SDK 启动检查已过期，请重新开始 / SDK follow check expired; start again')
         verify_proof(self._sdk_proof,expected)
 
@@ -535,14 +569,14 @@ class GloveBridge:
                 if not s['stream'].get('fresh'):raise ValueError('等待新鲜手套数据 / Wait for fresh glove data')
                 if s['feedback']['stale'] or not s['hardware'].get('probe_ready') or s['hardware'].get('active') is not False:
                     raise ValueError('等待完整灵巧手反馈 / Wait for ready hand feedback')
-                self._require_follow_sdk()
-                require_confirmed_stops(self.termination)
                 device=s['feedback'].get('device_id')
                 if not isinstance(device,str) or not device.strip() or device!=device.strip():
                     raise ValueError('请先核对准确灵巧手身份 / Verify the exact hand identity before following')
+                self._require_follow_sdk()
+                require_confirmed_stops(self.termination)
                 self._save_follow_pending(device)
                 self._follow_sdk_requirement=None;self._follow_sdk_proof=None
-                self._follow_sdk_session=None
+                self._follow_sdk_session=None;self._follow_sdk_identity=None
                 self.lease=secrets.token_hex(16);c=dict(c,lease=self.lease)
                 self.requested=time.monotonic();self.seen_active=False
                 self._follow_device=device;self._follow_session=self.session
@@ -564,6 +598,10 @@ class GloveBridge:
             if kind=='glove_state':
                 self._readonly_hand_released=False
                 self.state=copy.deepcopy(event['state']);self.last_update=time.monotonic()
+                # Even a temporary replacement invalidates an in-flight or
+                # completed check. Returning to the old serial cannot revive it.
+                if self._follow_sdk_identity is not None and self._follow_sdk_identity!=self._follow_identity():
+                    self._follow_sdk_identity=None
                 if self.state.get('connection')=='receiving':self._open_pending=False
                 if self.state.get('hand_unpaired') is True:self._unpair_pending=False
                 hardware=self.state['hardware'];active=hardware.get('active')
@@ -671,7 +709,9 @@ class GloveBridge:
             from sdk_runtime import verify_proof
             release=(self.release_resolver or resolve_release)()
             expected=requirement(release)
-            with self.lock:self._sdk_release={k:release[k] for k in ('version','checked_at','catalog_sha256','offline') if k in release}
+            with self.lock:
+                if session!=self.session:raise ValueError('Teleoperation session changed')
+                self._sdk_release=dict(expected,offline=release.get('offline') is True)
             client=self.factory();stdin,stdout,stderr=client.exec_command(client.agent_command,timeout=25)
             def drain():
                 try:

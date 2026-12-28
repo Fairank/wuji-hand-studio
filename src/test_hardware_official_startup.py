@@ -1,6 +1,6 @@
 """Official commissioning semantics with a synthetic SDK; never moves hardware."""
 import math
-import hardware_showcase as hw
+import motion_parameters as hw
 import unittest
 from types import SimpleNamespace
 import test_hardware_showcase as fixtures

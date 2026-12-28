@@ -48,13 +48,19 @@ if (ROOT/'src/private_models').exists():raise RuntimeError('Private models are o
 if sys.platform=='win32':args+=['--windowed','--icon','src/WujiStudio.ico','--collect-all','webview','--collect-all','pythonnet','--collect-all','clr_loader','--hidden-import','webview.platforms.winforms','--hidden-import','webview.platforms.edgechromium']
 elif sys.platform=='darwin':
     from PIL import Image
+    from scripts.prepare_macos_payload import OUT as mac_payload, validate_payload
+    if platform.machine()!='arm64':raise RuntimeError('Build on Apple Silicon with native Python')
+    validate_payload(mac_payload)
     icon=ROOT/'build-icons/app.icns';icon.parent.mkdir(exist_ok=True)
     im=Image.open('src/web/app-icon.png').convert('RGBA').resize((1024,1024))
     im.save(icon,format='ICNS');args+=['--windowed','--icon',str(icon),'--osx-bundle-identifier','io.github.fairank.handworkbench',
         '--collect-all','webview','--hidden-import','webview.platforms.cocoa','--hidden-import','macos_desktop',
-        '--hidden-import','AppKit','--hidden-import','WebKit','--hidden-import','Foundation',
+        '--target-arch','arm64','--hidden-import','AppKit','--hidden-import','WebKit','--hidden-import','Foundation',
+        '--hidden-import','native_cli_macos','--hidden-import','macos_runtime','--hidden-import','macos_material',
+        '--hidden-import','macos_network','--hidden-import','OpenGL.platform.darwin','--hidden-import','OpenGL.GL',
         '--add-data','src/macos_provision.sh'+os.pathsep+'.']
-    controller_source=ROOT/'build/controller-source';controller_source.mkdir(parents=True,exist_ok=True)
+    (ROOT/'build').mkdir(exist_ok=True)
+    controller_source=Path(tempfile.mkdtemp(prefix='controller-source-',dir=ROOT/'build'))
     for source in (ROOT/'src').iterdir():
         if source.is_file() and source.suffix in ('.py','.json') and not source.name.startswith('test_'):
             shutil.copy2(source,controller_source/source.name)
@@ -98,7 +104,7 @@ if '--package-only' not in sys.argv:
         collect_notices(Path(folder))
         args+=['--add-data',folder+os.pathsep+'third-party-licenses','src/desktop.py']
         with tempfile.TemporaryDirectory(prefix='preview-',dir=ROOT/'build') as preview:
-            if sys.platform=='win32':
+            if sys.platform in ('win32','darwin'):
                 # Build for the exact bundled MuJoCo version. Headless builders
                 # without GL can still ship the compiled display models.
                 subprocess.run([sys.executable,'-B','src/build_preview.py','models',preview],check=True)
@@ -114,9 +120,8 @@ binary=ROOT/'dist'/name/(name+('.exe' if sys.platform=='win32' else ''))
 if sys.platform=='darwin':binary=ROOT/'dist'/(name+'.app')/'Contents/MacOS'/name
 if sys.platform=='darwin':
     app=ROOT/'dist'/(name+'.app')
-    mac_payload=ROOT/'runtime_payload/macos'
-    if not (mac_payload/'manifest.json').is_file():raise RuntimeError('Mac distribution must include Linux; run scripts/prepare_macos_payload.py first')
     shutil.copytree(mac_payload,app/'Contents/Resources/mac-runtime',dirs_exist_ok=True,symlinks=True)
+    validate_payload(app/'Contents/Resources/mac-runtime')
     shutil.copytree(ROOT/'docs',app/'Contents/Resources/docs',dirs_exist_ok=True)
     for document in ('README.md','LICENSE','THIRD_PARTY_NOTICES.md'):
         shutil.copy2(ROOT/document,app/'Contents/Resources'/document)
@@ -124,9 +129,10 @@ if sys.platform=='darwin':
     plist=app/'Contents/Info.plist'
     info=plistlib.loads(plist.read_bytes());info.update(CFBundleDisplayName='Hand Workbench',CFBundleShortVersionString=version,
         NSLocalNetworkUsageDescription='Discover and communicate with your Wuji hand on the local network.',
-        LSMinimumSystemVersion='13.5')
+        CFBundleVersion=version,LSMinimumSystemVersion='14.0')
     plist.write_bytes(plistlib.dumps(info))
     subprocess.run(['codesign','--force','--sign','-',str(app)],check=True)
+    subprocess.run(['codesign','--verify','--deep','--strict',str(app)],check=True)
 (ROOT/'build').mkdir(exist_ok=True)
 with tempfile.TemporaryDirectory(prefix='identity-',dir=ROOT/'build') as check_folder:
     check_path=Path(check_folder)/'identity.json'

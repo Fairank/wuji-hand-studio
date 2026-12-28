@@ -78,6 +78,36 @@ function fixture({firmware=false, firmwareState={}, startCsrf='A'}={}) {
 }
 const hand = sn => ({sn,kind:'hand',generation:'hand2',selectable:true,last_seen:Date.now()/1000});
 
+test('keyboard device search reveals and focuses the exact row without choosing it', async () => {
+  const f=fixture(),glove={...hand('G'),kind:'glove',generation:'glove1'};
+  await f.feed([hand('A'),hand('B'),glove]);
+  const filters=f.elements.filter(el=>el.dataset.filter);
+  assert.deepEqual(filters.map(el=>el.dataset.count),['3','2','1']);
+  filters[1].onclick();assert.equal(f.api.select('A'),true);
+  const events=f.events.length;
+  const target=f.find('di-devices').children.find(el=>el.children[0].value==='B');
+  let focused=false,scrolled=false;
+  target.children[0].focus=()=>focused=true;
+  target.scrollIntoView=()=>scrolled=true;
+  assert.equal(f.api.locate('B'),true);
+  assert.ok(focused && scrolled);
+  assert.equal(f.api.locate('G'),true);
+  assert.equal(filters[0]['aria-pressed'],'true');
+  assert.equal(f.api.selection().sn,'A');
+  assert.equal(f.events.length,events);
+  assert.equal(f.api.locate('missing'),false);
+  f.listeners['console-offline']();
+  assert.equal(f.api.locate('A'),false);
+  assert.equal(f.writes.length,0);
+});
+
+test('unavailable discovery is visibly distinct from a ready device',async()=>{
+  const f=fixture();
+  await f.feed([{...hand('A'),selectable:false}]);
+  assert.equal(f.find('di-device-state').dataset.state,'muted');
+  assert.equal(f.find('di-device-state').textContent,'暂不可用');
+});
+
 test('empty native inventory guides the dock check without treating an optional SDK as a failure', async () => {
   const f = fixture();
   await f.feed([], {sdk_optional_unavailable:true,sdk_error:'optional sdk missing'});
@@ -142,6 +172,27 @@ test('new CLI limitation belongs only to the matching hand, with no automatic fi
   assert.deepEqual(f.writes,[]);
 });
 
+test('firmware preflight and earlier failure details stay with the selected device', async () => {
+  const d={...hand('H-1'),source:'official_cli',official_available:true};
+  const previous={device:d,phase:'check_failed',operation:'check',error:'reboot',catalog_error:'reboot',
+    check_observation:{serial:d.sn,device_type:'wuji_hand_2',status:'failed',reason:'last_update_failed',catalog_available:false,error:'reboot'}};
+  const preflight={device:d,phase:'failed',operation:'upgrade',error:'Official preflight failed',
+    preflight_report:{stdout:'would_update',stderr:'mismatched target'}};
+  for(const [firmwareState,expected,detail] of [[previous,/上次升级/,/reboot/],[preflight,/预检/,/mismatched target/]]){
+    const f=fixture({firmware:true,firmwareState});
+    await f.feed([d,{...d,sn:'H-2'}]);
+    f.api.select(d.sn);
+    f.find('dm-open').onclick({stopImmediatePropagation(){assert.fail('blocked')}});await tick();
+    assert.match(f.find('dm-status').textContent,expected);
+    assert.match(f.find('dm-records').textContent,detail);
+    assert.doesNotMatch(f.find('dm-start').textContent,/打开官方升级/);
+    f.api.select('H-2');
+    f.find('dm-open').onclick({stopImmediatePropagation(){assert.fail('blocked')}});await tick();
+    assert.doesNotMatch(f.find('dm-status').textContent,expected);
+    assert.doesNotMatch(f.find('dm-records').textContent,detail);
+    assert.equal(f.writes.length,0);
+  }
+});
 test('online CLI uses exact preview handoff and does not hide a failed check behind an old catalog', async () => {
   const d={...hand('GSN'),kind:'glove',generation:'glove1',source:'official_cli',official_available:true};
   const state={device:d,phase:'failed',operation:'check',online_firmware_only:true,official_catalog:{phase:'idle'},error:'test'};

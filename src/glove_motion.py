@@ -3,15 +3,22 @@
 Reuses existing identity, feedback, official fault and publisher handling.
 No browser pose injection, recording replay, automatic resume or gain preset.
 """
-import math
+import re
 from hardware_showcase import HardwareShowcase,vector
-from official_policy import LOWER_RAD,UPPER_RAD,CURRENT_LIMIT_A,KP,KD,settings
+from official_policy import LOWER_RAD,UPPER_RAD
 from motion_parameters import COMMAND_SPEED_RAD_S,PATH_SPEED_RAD_S,MIN_TRANSITION_S
+
+
+def _check_lease(start,now):
+    if type(start) not in (int,float) or not 0<=now-start<=.8:
+        raise ValueError('网页控制连接中断 / Browser lease expired')
+
 
 class GloveMotion(HardwareShowcase):
     def __init__(self,*args,source,**kwargs):
         super().__init__(*args,**kwargs)
         self.source=source;self.raw_target=None;self.reason='手套遥操作 · 等待明确开始'
+        self._used_leases=set()
 
     def target_from_glove(self,now):
         q=vector(self.source.target(now))
@@ -21,46 +28,59 @@ class GloveMotion(HardwareShowcase):
 
     def start(self,c,row,diag,now):
         if self.active or self.owned:raise ValueError('已有动作或停用状态待确认')
-        if c.get('workspace_clear') is not True or len(c.get('lease',''))!=32:
+        lease=c.get('lease')
+        if (c.get('workspace_clear') is not True or not isinstance(lease,str)
+                or not re.fullmatch('[0-9a-f]{32}',lease) or lease in self._used_leases):
             raise ValueError('需要明确开始与有效会话')
+        issued=c.get('issued_at',now)
+        _check_lease(issued,now)
         if not self.check_probe_ready(row,diag,now):raise ValueError(self.probe_reason)
+        from capture import canonical_motion_mode
+        if 'expected_control_mode' in c and c['expected_control_mode']!=canonical_motion_mode(row.get('control_mode')):
+            raise ValueError('灵巧手控制模式已改变，请重新确认 / Hand control mode changed before follow')
         from hardware_trial import LABELS
-        if [j.label for j in sorted(self.hand.joints(),key=lambda j:j.index)]!=LABELS:
+        joints=sorted(self.hand.joints(),key=lambda j:j.index)
+        if [j.index for j in joints]!=list(range(20)) or [j.label for j in joints]!=LABELS:
             raise ValueError('SDK joint order does not match retarget firmware order')
         q=self.raw_position(row,now);self.target_from_glove(now)
-        self.run_profile=dict(lower_rad=LOWER_RAD,upper_rad=UPPER_RAD,current_limit_A=CURRENT_LIMIT_A,
-                              max_velocity_rad_s=min(COMMAND_SPEED_RAD_S,PATH_SPEED_RAD_S))
-        self.action='glove_teleoperation';self.lease=c['lease'];self.elapsed=0.;self.last_beat=now
+        self.run_profile=self.motion_profile(row,lower_rad=LOWER_RAD,upper_rad=UPPER_RAD,
+            max_velocity_rad_s=min(COMMAND_SPEED_RAD_S,PATH_SPEED_RAD_S))
+        self._used_leases.add(lease)
+        self.action='glove_teleoperation';self.lease=lease;self.elapsed=0.;self.last_beat=issued
+        self.raw_target=None
         self.probe=self.trial=None;self.enabled_indices=list(range(20));self.owned=True;self.disable_confirmed=False
         from motion_timing import PublishTiming
         self.publish_timing=PublishTiming()
         try:
-            self.hand.effort_limit().set(CURRENT_LIMIT_A)
-            self.hand.mit_params().set((KP,KD))
-            gains=self.hand.mit_params().get();limits=self.hand.effort_limit().get()
-            if len(gains)!=20 or any(p is None or not math.isfinite(p.kp) or not math.isfinite(p.kd)
-                    or abs(p.kp-KP)>1e-5 or abs(p.kd-KD)>1e-5 for p in gains):raise ValueError('控制增益读回不符')
-            if len(limits)!=20 or any(x is None or not math.isfinite(x) or abs(x-CURRENT_LIMIT_A)>1e-6 for x in limits):
-                raise ValueError('电流上限读回不符')
+            self.configure_control()
             if self.refresh_before_enable:
                 row,diag,now=self.refresh_before_enable()
+                _check_lease(self.last_beat,now)
                 if not self.check_probe_ready(row,diag,now):raise ValueError(self.probe_reason)
                 q=self.raw_position(row,now)
             self.target_from_glove(now)
             self.follow_origin=q[:]
-            self.enable_verified(q,now)
-            self.last_beat=now;self.reason='手套跟随 · 当前控制端参数'
+            self.enable_verified(q,now,source_check=self.target_from_glove)
+            self.reason='手套跟随 · 当前控制端参数'
         except Exception as e:
             self.stop('启动失败：'+str(e));raise
+
+    def command(self,c,row,diag,now):
+        if c.get('name')=='hardware_keepalive' and self.active and c.get('lease')==self.lease:
+            # A delayed heartbeat cannot extend an already expired run.
+            try:_check_lease(self.last_beat,now)
+            except ValueError as error:
+                self.stop(str(error));return
+        return super().command(c,row,diag,now)
 
     def tick(self,row,diag,now):
         if not self.active:return
         try:
-            if now-self.last_beat>.8:raise ValueError('网页控制连接中断 / Browser lease expired')
+            _check_lease(self.last_beat,now)
             q=self.raw_position(row,now);self.diagnostic(diag,now)
             if any(not a<=x<=b for x,a,b in zip(q,LOWER_RAD,UPPER_RAD)):
                 raise ValueError('实际姿态超出官方文档行程')
-            desired=self.target_from_glove(now);self.raw_target=desired
+            desired=self.target_from_glove(self.check_write_time());self.raw_target=desired
             if self.phase=='enabling':
                 if all(j['state']==2 for j in diag['joints']):
                     self.phase='following';self.last_tick=now;self.follow_started_at=now
@@ -83,5 +103,5 @@ class GloveMotion(HardwareShowcase):
         s=super().status()
         s.update(source='official_sdk_live_retarget',action_source='Wuji Glove → RetargetSession → Hand 2',
                  teleop_version=1,raw_target_rad=self.raw_target,applied_target_rad=getattr(self,'target',None),
-                 commissioning_policy=settings(),max_velocity_rad_s=min(COMMAND_SPEED_RAD_S,PATH_SPEED_RAD_S))
+                 max_velocity_rad_s=min(COMMAND_SPEED_RAD_S,PATH_SPEED_RAD_S))
         return s

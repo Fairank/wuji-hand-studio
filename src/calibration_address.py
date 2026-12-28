@@ -2,14 +2,14 @@
 import ipaddress
 import re
 
-from zenoh_route import strip_udp_prefix
+from zenoh_route import strip_udp_prefix, valid_data_port
 
 
 def network_address(value):
     if not isinstance(value,str):raise ValueError('Missing discovered glove address')
     host,separator,port=strip_udp_prefix(value).partition(':')
     ip=ipaddress.IPv4Address(host)
-    if (not separator or not port.isascii() or not port.isdecimal() or not 1<=int(port)<=65535
+    if (not separator or not port.isascii() or not port.isdecimal() or not valid_data_port(int(port))
             or ip.is_multicast or ip.is_loopback or ip.is_unspecified or ip.is_link_local or ip.is_reserved):
         raise ValueError('Invalid discovered glove network address')
     return str(ip)+':'+str(int(port))

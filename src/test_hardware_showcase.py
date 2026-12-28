@@ -17,7 +17,7 @@ def profile():
 
 
 def feedback(now,q=0.):
-    return dict(host_s=now,joints=[dict(nid=n,position_rad=q,velocity_rad_s=0.,effort_A=0.) for n in NIDS])
+    return dict(host_s=now,control_mode='mit',joints=[dict(nid=n,position_rad=q,velocity_rad_s=0.,effort_A=0.) for n in NIDS])
 
 
 def diagnostics(now):
@@ -26,6 +26,7 @@ def diagnostics(now):
 
 class FakeHand:
     def __init__(self):self.calls=[];self.cap=.3;self.params=(3.,.05)
+    def control_mode(self):return SimpleNamespace(get=lambda:1)
     def effort_limit(self):
         def write(value):self.cap=value;self.calls.append(('limit',value))
         return SimpleNamespace(set=write,get=lambda:[self.cap]*20)

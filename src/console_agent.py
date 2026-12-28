@@ -20,11 +20,12 @@ if os.environ.get('WUJI_PARAMETERS_JSON'):
     from agent_bootstrap import install_parameters
     install_parameters(os.environ['WUJI_PARAMETERS_JSON'])
 
-from capture import require_left, serialize_frame
+from capture import require_left, serialize_frame, read_hand_mode, effort_unit, without_effort_unit, has_complete_effort
 from feedback_stream import drain_available
 from timing_stats import summarize_timing
 from joint_stats import JointRates
 from hardware_showcase import HardwareShowcase
+from mcap_record import NativeRecording
 
 LABELS = {'baseline', 'thumb', 'index', 'middle', 'ring', 'little', 'withdrawal'}
 HARDWARE_COMMANDS = {'hardware_start','hardware_probe','hardware_trial','hardware_stop','hardware_pause','hardware_resume','hardware_keepalive','hardware_group_commit','hardware_group_pause','hardware_group_resume'}
@@ -59,9 +60,10 @@ def validate_command(command):
         if not isinstance(address, str):
             raise ValueError('Address must be IPv4 with an optional port')
         if address:
+            from zenoh_route import valid_data_port
             host,separator,port=address.partition(':')
             ipaddress.IPv4Address(host)
-            if separator and (not port.isascii() or not port.isdecimal() or not 1<=int(port)<=65535):
+            if separator and (not port.isascii() or not port.isdecimal() or not valid_data_port(int(port))):
                 raise ValueError('Invalid device port')
     if name == 'record':
         seconds = command.get('seconds')
@@ -92,15 +94,24 @@ class Recorder:
         self.pending_report = None
         self.summary_error = None
         self.raw_feedback_error = None
+        self.native = None
 
-    def start(self, label, seconds, now):
+    def start(self, label, seconds, now, *, mode='legacy', subscription=None, device_id=None,
+              queue_empty=True, diagnostics=None):
         if self.active or self.pending_report is not None:
             raise ValueError('Recording already active or its summary is awaiting save')
         validate_command(dict(name='record', label=label, seconds=seconds))
         self.id = uuid.uuid4().hex
         self.path = self.root/self.id
-        self.path.mkdir(parents=True, exist_ok=False)
+        self.path.mkdir(mode=0o700, parents=True, exist_ok=False)
         self.label, self.seconds, self.started = label, seconds, now
+        self.mode = mode
+        self.device_id = device_id
+        self.unverified = 0
+        self.pending_rows = []
+        self.bracket = subscription is not None and mode in ('mit','position','mit_v2')
+        self.queue_empty = queue_empty
+        self.checked_at = now
         self.frames = 0
         self.elapsed_s = 0.
         self.summary_error = None
@@ -108,11 +119,49 @@ class Recorder:
         self.host, self.device = [], []
         self.file = (self.path/'feedback.jsonl').open('x', encoding='utf-8', buffering=1024*1024)
         self.active = True
+        self.native = None
+        if subscription is not None:
+            opening = time.monotonic()
+            self.native = NativeRecording(self.path, device_id, subscription, sys.modules.get('wuji_sdk'), diagnostics)
+            # The first readback still precedes startup. Only the requested
+            # recording duration starts after the SDK has finished opening.
+            self.started += time.monotonic() - opening
+
+    def _write(self, row, verified):
+        if self.native is not None and not has_complete_effort(row):
+            verified = False
+        if not verified:
+            row = without_effort_unit(row)
+            self.unverified += 1
+        # Legacy is identified by read_hand_mode from a known, pre-mode SDK.
+        # A raw JSONL consumer cannot infer that proof from a field name alone.
+        row = dict(row,effort_verified=bool(verified and self.native is not None
+            and row.get('control_mode')==self.mode and self.mode in ('mit','mit_v2','position','legacy')))
+        try:
+            self.file.write(json.dumps(row, separators=(',', ':'), allow_nan=False)+'\n')
+        except OSError as error:
+            self.raw_feedback_error = str(error)[:500]
+            raise
+
+    def check_mode(self, mode, now):
+        """Flush only rows between matching live reads. Never guess across a gap."""
+        previous = self.checked_at
+        verified = self.mode == mode and previous is not None and 0 <= now-previous <= .5
+        pending, self.pending_rows = self.pending_rows, []
+        self.checked_at = now if mode is not None else None
+        for row in pending:
+            self._write(row, verified and row.get('control_mode') == mode and previous <= row['host_s'] <= now)
 
     def add(self, row):
         if not self.active or self.pending_report is not None:
             return
-        self.file.write(json.dumps(row, separators=(',', ':'), allow_nan=False)+'\n')
+        if self.bracket and self.queue_empty:
+            # Bound memory even if the SDK keeps returning full batches.
+            if len(self.pending_rows) >= 1024:
+                self.check_mode(None, row['host_s'])
+            self.pending_rows.append(row)
+        else:
+            self._write(row, self.native is None or self.mode == 'legacy')
         self.host.append(dict(seq=row['seq'], host_s=row['host_s']))
         stamp = row.get('device_timestamp_us')
         if isinstance(stamp, (int, float)) and math.isfinite(stamp):
@@ -124,6 +173,10 @@ class Recorder:
         if not self.active:
             return None
         if self.pending_report is None:
+            if self.native is not None:
+                self.native.finish()
+            # Disconnection, faults and mode drift leave an unverified tail.
+            self.check_mode(None, now)
             self.elapsed_s = now-self.started
             from device_profiles import controller_profile
             selected = controller_profile()
@@ -131,10 +184,14 @@ class Recorder:
                 requested_seconds=self.seconds, frames=self.frames, reason=reason,
                 side=selected['side'], generation=selected['generation'], read_only=True, recognition_enabled=False, motion_commands_sent=False,
                 annotation_source='human_selection_not_model_prediction',
-                units=dict(position='rad', velocity='rad/s', effort='A' if selected['generation']=='hand2' else 'unavailable'),
+                units=dict(position='rad', velocity='rad/s', effort=effort_unit(self.mode) if selected['generation']=='hand2' else 'unavailable'),
                 host_arrival=summarize_timing(self.host),
                 device_timestamp_intervals=summarize_timing(self.device),
                 raw_feedback_location=str(self.path/'feedback.jsonl'))
+            if self.native is not None:
+                self.pending_report.update(device_id=self.device_id,control_mode=self.mode,
+                    unverified_effort_frames=self.unverified,mcap=self.native.info)
+                if self.unverified:self.pending_report['units']['effort']='unknown'
         result=self.pending_report
         try:
             try:self.file.close()
@@ -144,7 +201,9 @@ class Recorder:
                 raise
             # A second close succeeding cannot recover data lost by an earlier
             # flush failure. Keep that uncertainty in the eventual report.
-            if not self.raw_feedback_error:result.update(raw_feedback_flush_confirmed=True,raw_feedback_integrity='flushed')
+            if self.raw_feedback_error:
+                result.update(raw_feedback_flush_confirmed=False,raw_feedback_integrity='unconfirmed',raw_feedback_error=self.raw_feedback_error)
+            else:result.update(raw_feedback_flush_confirmed=True,raw_feedback_integrity='flushed')
             # Retain this clearly pending file on failure. A retry writes the
             # same frozen report; an incomplete write is never summary.json.
             pending=self.path/'summary.pending.json'
@@ -162,6 +221,7 @@ class Recorder:
 
     def state(self):
         return dict(active=self.active, frames=self.frames, elapsed_s=self.elapsed_s,
+                    mcap=self.native.info if self.native is not None else dict(status='unavailable'),
                     label=self.label, seconds=self.seconds,summary_pending=self.pending_report is not None,
                     summary_error=self.summary_error,raw_feedback_integrity='unconfirmed' if self.raw_feedback_error else 'not_finalized' if self.active else 'flushed' if hasattr(self,'file') else 'not_recorded')
 
@@ -215,6 +275,41 @@ def worker_auto(address, serial, requests, events):
         if not failed and closed is not None:events.put(closed)
 
 
+def startup_samples(old_row,old_diag,row,diag,now):
+    """Bound the age of both streams across a blocking startup operation.
+
+    The two device timelines can have different origins. Use deltas within
+    each stream and keep the original dequeue times in recordings untouched.
+    """
+    def checked(before,after):
+        if not before or not after:raise ValueError('启用前缺少反馈或诊断')
+        start,end=before.get('device_timestamp_us'),after.get('device_timestamp_us')
+        if type(start) is not int or type(end) is not int or not 0<=start<=end:
+            raise ValueError('启用前设备时间戳异常')
+        effective=min(after['host_s'],before['host_s']+(end-start)*1e-6)
+        if not 0<=now-effective<=.1:raise ValueError('启用前设备反馈或诊断已过期')
+        return dict(after,host_s=effective)
+    return checked(old_row,row),checked(old_diag,diag),now
+
+
+def display_feedback(row, confirmed, now):
+    """Keep the newest pose separate from effort bracketed by two mode reads."""
+    if row is None:
+        return None
+    complete=has_complete_effort(row)
+    if complete and (row['control_mode']=='legacy' or row is confirmed and 0 <= now-row['host_s'] <= .25):
+        return dict(row,effort_verified=True)
+    # control_mode remains the connected mode for start preflight. Only the
+    # original 'recent' row is ever passed to the controller, never this copy.
+    result = dict(without_effort_unit(row),control_mode=row['control_mode'],effort_verified=False)
+    if (complete and confirmed is not None and confirmed['control_mode']==row['control_mode']
+            and confirmed['host_s']<=row['host_s']<=now<=confirmed['host_s']+.25):
+        key='effort_A' if confirmed['control_mode']=='mit' else 'effort_Nm'
+        result['effort_sample']=dict(seq=confirmed['seq'],host_s=confirmed['host_s'],
+            control_mode=confirmed['control_mode'],joints=[{'nid':j['nid'],key:j[key]} for j in confirmed['joints']])
+    return result
+
+
 def worker(address, requests, events, motion_factory=HardwareShowcase, prepared=None):
     from device_profiles import controller_profile
     if controller_profile()["generation"]=="hand1":
@@ -225,8 +320,14 @@ def worker(address, requests, events, motion_factory=HardwareShowcase, prepared=
     recorder = Recorder();emit_state=None
     def finish(reason,retry=False):
         if recorder.pending_report is not None and not retry:return
+        if (recorder.active and recorder.pending_report is None and reason in ('completed','user_stop')
+                and not verify_mode()):
+            reason='control_mode_changed'
         if emit_state is not None and (recorder.active or recorder.pending_report is not None):
-            emit_state(time.monotonic())
+            try:emit_state(time.monotonic())
+            except Exception:
+                # A broken event sink must not prevent the final SDK stop.
+                if reason not in ('feedback_error','disconnected'):raise
         try:report = recorder.finish(reason, time.monotonic())
         except (OSError,ValueError,TypeError):
             events.put(dict(type='notice',message='录制摘要尚未保存；已有原始文件保留，请检查存储后点击停止采集重试 / Recording summary is not saved; existing raw files are retained. Check storage, then use Stop recording to retry.'))
@@ -234,6 +335,8 @@ def worker(address, requests, events, motion_factory=HardwareShowcase, prepared=
         if report:
             if report.get('raw_feedback_flush_confirmed') is False:
                 events.put(dict(type='notice',message='录制摘要已保存，但原始数据写入完整性仍未确认 / Recording summary saved; raw feedback completeness remains unconfirmed.'))
+            if report.get('mcap',{}).get('status')=='error':
+                events.put(dict(type='notice',message='MCAP 录制未确认，请核对 JSONL 采集结果 / MCAP recording unconfirmed. Check the JSONL capture.'))
             events.put(dict(type='report', report=report))
     try:
         from wuji_sdk import SdkManager, Handedness, WujiHand2
@@ -260,6 +363,12 @@ def worker(address, requests, events, motion_factory=HardwareShowcase, prepared=
             ownership=DeviceOwnership(device_id)
         from device_versions import read_handle_version
         device_version=read_handle_version(hand,device_id)
+        # Pin the unit for this connection. Active motion checks the live
+        # resource itself. In idle mode, detect external changes separately.
+        mode=read_hand_mode(hand)
+        mode_checked_at=time.monotonic()
+        confirmed_effort=None
+        drained=False
         command_type=None
         def make_command(**kwargs):
             nonlocal command_type
@@ -288,7 +397,7 @@ def worker(address, requests, events, motion_factory=HardwareShowcase, prepared=
             if not motion.active:motion.check_probe_ready(recent[-1] if recent else None,diagnostic,now)
             events.put(dict(type='state', connection='connected' if recent else 'connecting',
                 message=('正在执行实机动作，画面跟随反馈' if motion.active else '已核对设备身份，正在接收反馈') if recent else '已连接，等待反馈',
-                latest=recent[-1] if recent else None,
+                latest=display_feedback(recent[-1] if recent else None,confirmed_effort,now),
                 device_id=device_id, device_version=device_version, joint_rates=joint_rates.snapshot(now),
                 metrics=dict(host_hz=rate(recent, 'host_s'), device_hz=rate(recent, 'device_timestamp_us'), age_ms=(now-last)*1000 if recent else None),
                 recording=recorder.state(),hardware=dict(motion.status(),handled_lease=handled_lease)))
@@ -297,10 +406,11 @@ def worker(address, requests, events, motion_factory=HardwareShowcase, prepared=
             nonlocal last,diagnostic
             frames,state_empty=drain_available(sub)
             for frame,received in frames:
-                row=serialize_frame(frame,received)
+                row=serialize_frame(frame,received,mode)
                 row['received_host_s']=received
                 row['queue_batch_frames']=len(frames)
                 recent.append(row);joint_rates.add(row);recorder.add(row);last=received
+            if state_empty and recorder.active:recorder.queue_empty=True
             diag_frames,diag_empty=drain_available(diagnostics)
             for diag,received in diag_frames:
                 for j in diag.joints:
@@ -312,6 +422,8 @@ def worker(address, requests, events, motion_factory=HardwareShowcase, prepared=
                     error_name=error_info[j.error_code_current].get('name'),
                     severity=error_info[j.error_code_current].get('severity'),
                     error_description=error_info[j.error_code_current].get('desc'),
+                    # Voltage and temperature are snapshots (1 Hz since FW 3.3),
+                    # never used to decide freshness of a joint state or fault.
                     current_A=j.current,vbus_V=j.vbus_v_fb,temperature_C=j.mcu_temp_c_fb,
                     response_pct=j.comm_response_rate_pct,bus_timeouts=j.comm_timeout_total,
                     position_limit_active=j.status_word.position_limit_active) for j in diag.joints],
@@ -321,18 +433,48 @@ def worker(address, requests, events, motion_factory=HardwareShowcase, prepared=
                 # Do not silently drop a fault that appears in an intermediate
                 # diagnostic frame while selecting the newest control feedback.
                 if motion.active:
-                    try:motion.diagnostic(diagnostic,received)
+                    try:motion.diagnostic(diagnostic,received,require_enabled=motion.phase!='enabling')
                     except ValueError as error:
                         motion.capture_observation(recent[-1] if recent else None,diagnostic,received)
                         if motion.trial:motion.trial['fault']=motion.latest_observation
                         motion.stop(str(error))
             return state_empty and diag_empty
+        startup_row=startup_diag=None
         def refresh_before_enable():
+            nonlocal startup_row,startup_diag
             if not receive():raise ValueError('启用前反馈积压，未启用电机')
-            return recent[-1] if recent else None,diagnostic,time.monotonic()
+            startup_row,startup_diag,checked=startup_samples(startup_row,startup_diag,
+                recent[-1] if recent else None,diagnostic,time.monotonic())
+            return startup_row,startup_diag,checked
         motion.refresh_before_enable=refresh_before_enable
+        def accept_readback(checked):
+            nonlocal mode_checked_at,confirmed_effort
+            if (mode in ('mit','mit_v2','position') and recent and drained and has_complete_effort(recent[-1])
+                    and mode_checked_at<=recent[-1]['host_s']<=checked<=mode_checked_at+.5):
+                confirmed_effort=recent[-1]
+            else:
+                confirmed_effort=None
+            mode_checked_at=checked
+        def verify_mode():
+            nonlocal mode,confirmed_effort
+            if mode in ('unknown','legacy'):return True
+            current=read_hand_mode(hand)
+            if current==mode:
+                accept_readback(time.monotonic())
+                if recorder.active:
+                    recorder.check_mode(current,mode_checked_at)
+                    recorder.queue_empty=drained
+                return True
+            # Never relabel queued frames or resume with the old consent.
+            mode='unknown'
+            confirmed_effort=None
+            recent.clear()
+            events.put(dict(type='notice',message='控制模式已改变或无法核验，请重新连接 / Verify mode and reconnect'))
+            return False
         while True:
             now = time.monotonic()
+            if not motion.active and now-mode_checked_at>=.2:
+                if not verify_mode() and recorder.active:finish('control_mode_changed')
             drained=receive()
             now=time.monotonic()
             if not drained and motion.active:
@@ -355,13 +497,17 @@ def worker(address, requests, events, motion_factory=HardwareShowcase, prepared=
                             raise ValueError('先结束只读采集，再启动实机展示')
                         if name in {'hardware_start','hardware_probe','hardware_trial'} and not drained:
                             raise ValueError('反馈队列尚未排空，等待实时反馈后再启动')
+                        if name in {'hardware_start','hardware_probe','hardware_trial'}:
+                            # Carry corrected sample ages across every refresh of
+                            # this start. Only a new request resets the anchors.
+                            startup_row,startup_diag=recent[-1] if recent else None,diagnostic
                         motion.command(command,recent[-1] if recent else None,diagnostic,now)
                     except (ValueError,RuntimeError) as error:
                         events.put(dict(type='notice',message=str(error)))
                     finally:
                         if name in {'hardware_start','hardware_probe','hardware_trial'}:
                             handled_lease=command.get('lease')
-                if name == 'record' and motion.active:
+                if name == 'record' and (motion.active or getattr(motion,'owned',False)):
                     events.put(dict(type='notice',message='请先停止实机展示，再进行只读采集'))
                     continue
                 if name == 'stop':
@@ -371,13 +517,26 @@ def worker(address, requests, events, motion_factory=HardwareShowcase, prepared=
                         events.put(dict(type='notice', message='反馈尚未稳定，未开始采集'))
                     elif recorder.active:
                         events.put(dict(type='notice', message='已有采集正在进行'))
-                    else:
-                        recorder.start(command['label'], command['seconds'], now)
+                    elif verify_mode():
+                        # Dequeue any pre-snapshot frames before opening the files.
+                        # A remaining backlog is kept raw until an empty queue.
+                        empty=receive() if mode in ('mit','mit_v2','position') else drained
+                        started=time.monotonic()
+                        if started-last>.5:
+                            events.put(dict(type='notice', message='反馈尚未稳定，未开始采集'))
+                        else:
+                            recorder.start(command['label'], command['seconds'], started, mode=mode,
+                                           subscription=sub,device_id=device_id,queue_empty=empty,diagnostics=diagnostics)
             # Parameter writes and enable RPCs can block; drain AGAIN before
             # control instead of stamping an old queued frame as fresh.
             if command:drained=receive()
             now = time.monotonic()
-            if drained:motion.tick(recent[-1] if recent else None,diagnostic,now)
+            if drained:
+                motion.tick(recent[-1] if recent else None,diagnostic,now)
+                # Reuse bounded controller readbacks. No display RPC during motion.
+                checked=getattr(motion,'last_mode_check',None)
+                if motion.active and checked is not None and checked>mode_checked_at:
+                    accept_readback(checked)
             elif motion.active:
                 motion.capture_observation(recent[-1] if recent else None,diagnostic,now)
                 if motion.trial:motion.trial['fault']=motion.latest_observation
@@ -387,7 +546,8 @@ def worker(address, requests, events, motion_factory=HardwareShowcase, prepared=
                 # disk I/O or transport can delay the next feedback state.
                 emit_state(time.monotonic())
                 report=motion.pending_report;motion.pending_report=None
-                if report.get('kind')=='low_current_showcase_trial':report['feedback_tail']=list(recent)[-300:]
+                if report.get('kind') in ('low_current_showcase_trial','low_torque_showcase_trial'):
+                    report['feedback_tail']=list(recent)[-300:]
                 report.update(id=uuid.uuid4().hex,device_id=device_id,side=selected['side'],generation=selected['generation'])
                 report.setdefault('kind','single_joint_check')
                 report_dir=Path(__file__).resolve().parent/'motion_reports'
@@ -410,9 +570,10 @@ def worker(address, requests, events, motion_factory=HardwareShowcase, prepared=
         finish('feedback_error')
         events.put(dict(type='error', message=str(error)))
     finally:
-        finish('disconnected')
-        if motion is not None:motion.stop('连接结束' if motion.active else motion.reason)
         close_errors=[]
+        try:finish('disconnected')
+        except Exception as error:close_errors.append(str(error))
+        if motion is not None:motion.stop('连接结束' if motion.active else motion.reason)
         for resource,method in ((diagnostics,'close'),(sub,'close'),(hand,'disconnect'),(protocol_route,'close'),(ownership,'close')):
             if resource is None:continue
             try:

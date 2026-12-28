@@ -12,7 +12,6 @@ from unittest.mock import Mock, patch
 from device_termination import TerminationJournal
 from glove_bridge import GloveBridge
 from glove_protocol import CancellationNotDispatched
-from sdk_release import requirement
 from test_sdk_lifecycle import proof_fixture, release_fixture
 
 
@@ -38,9 +37,7 @@ class GloveColdJournalGuardTests(unittest.TestCase):
             feedback=dict(device_id=serial,metrics=dict(age_ms=0)))
         bridge._open_intent=dict(session=bridge.session,serial='GLOVE-A',user_id='person-A',profile='hand2_left')
         bridge._sdk_proof=proof_fixture()
-        bridge._follow_sdk_requirement=requirement(release_fixture())
-        bridge._follow_sdk_proof=copy.deepcopy(bridge._sdk_proof)
-        bridge._follow_sdk_session=bridge.session
+        bridge.verify_follow_sdk()
         return bridge
 
     def journal(self, path, device='OLD-HAND'):

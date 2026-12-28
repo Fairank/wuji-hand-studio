@@ -8,6 +8,30 @@ from official_tools import OfficialTools,SDK_CHECK
 class OfficialToolsTests(unittest.TestCase):
     target=dict(cli_version='2026.10.12',sdk_version='2026.10.12')
 
+    def test_only_show_paths_for_the_completed_probe_and_clear_them_on_failure(self):
+        tools=OfficialTools()
+        responses=self.results()
+        responses[0].stdout=json.dumps(dict(sdk_version='2026.10.12',sdk_imported=True,
+            sdk_path='/venv/wuji_sdk/__init__.py')).encode()
+        with patch('managed_runtime.args',side_effect=lambda a:a),patch('managed_runtime.image_manifest',return_value=self.target),patch('official_cli.selected',return_value={}),patch('official_cli.cli_path',return_value='/managed/wuji'),patch('official_tools.subprocess.run',side_effect=responses+[SimpleNamespace(returncode=1)]) as run:
+            tools.run()
+            self.assertEqual(tools.check['cli_path'],run.call_args_list[1].args[0][-2])
+            self.assertEqual(tools.check['sdk_path'],'/venv/wuji_sdk/__init__.py')
+            self.assertIn('wuji_sdk.__file__',SDK_CHECK)
+            tools.run()
+            self.assertEqual(tools.check['status'],'failed')
+            self.assertIsNone(tools.check['cli_path'])
+            self.assertIsNone(tools.check['sdk_path'])
+            self.assertIsNone(tools.check['cli_version'])
+
+    def test_cli_selection_changing_during_probe_is_not_reported_as_current(self):
+        tools=OfficialTools()
+        with patch('managed_runtime.args',side_effect=lambda a:a),patch('managed_runtime.image_manifest',return_value=self.target),patch('official_cli.selected',return_value={}),patch('official_cli.cli_path',side_effect=['/old/wuji','/new/wuji']),patch('official_tools.subprocess.run',side_effect=self.results()):
+            tools.run()
+        self.assertFalse(tools.check['available'])
+        self.assertFalse(tools.check['compatible'])
+        self.assertIsNone(tools.check['cli_path'])
+
     def results(self,sdk='2026.10.12',cli='2026.10.12'):
         return [SimpleNamespace(returncode=0,stdout=json.dumps(dict(sdk_version=sdk,sdk_imported=True)).encode()),
                 SimpleNamespace(returncode=0,stdout=('wuji '+cli+'\n').encode())]

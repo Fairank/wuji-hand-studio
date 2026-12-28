@@ -6,16 +6,16 @@ import zenoh_route as r
 class RouteTests(unittest.TestCase):
     def test_route_uses_zenoh_endpoint_and_loopback_listener(self):
         cfg=r.configuration(r.endpoint('','left'))
-        self.assertEqual(cfg['connect']['endpoints'],['udp/192.168.1.110:7447'])
+        self.assertEqual(cfg['connect']['endpoints'],['udp/192.168.1.110:50001'])
         self.assertEqual(cfg['listen']['endpoints'],['tcp/127.0.0.1:0'])
         self.assertTrue(cfg['connect']['exit_on_failure']);self.assertEqual(cfg['connect']['timeout_ms'],1500)
     def test_side_changes_default_endpoint(self):
-        self.assertEqual(r.endpoint('','right'),'192.168.1.111:7447')
+        self.assertEqual(r.endpoint('','right'),'192.168.1.111:50001')
     def test_invalid_targets_do_not_reach_library(self):
         for target in ['127.0.0.1:7447','224.1.1.1:7447','host;command','192.168.1.110:0','192.168.1.110:70000']:
             with self.subTest(target=target),self.assertRaises(ValueError):r.DeviceRoute(target,'left')
     def test_only_exact_identity_is_selected(self):
-        route=r.DeviceRoute('','left');m=MagicMock()
+        route=r.DeviceRoute('192.168.1.110:7447','left');m=MagicMock()
         m.scan.return_value=[SimpleNamespace(sn='WH2Jexample',device_type='DeviceType.WujiHand2',address='192.168.1.110:7447'),SimpleNamespace(sn='WH2Kexample',device_type='DeviceType.WujiHand2',address='192.168.1.111:7447')]
         self.assertEqual(route.find_serial(m),'WH2Jexample')
     def test_wrong_device_or_endpoint_never_falls_back_to_generic_udp(self):

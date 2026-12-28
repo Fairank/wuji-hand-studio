@@ -1,5 +1,16 @@
 # Attribution / 来源
 
+## Offline recording support (0.2.107)
+
+Recording uses the installed WUJI SDK. Offline reading supports the
+[MCAP format](https://mcap.dev/) and the SDK's JSON topics. The build
+uses [python-lz4](https://github.com/python-lz4/python-lz4) and
+[python-zstandard](https://github.com/indygreg/python-zstandard) for compressed
+chunks. Their distribution notices are bundled under third-party-licenses.
+Offline replay uses [Foxglove MCAP for Python](https://github.com/foxglove/mcap)
+for record decoding. Copyright (c) Foxglove Technologies Inc. The MIT terms
+and warranty disclaimer in the accompanying LICENSE apply to this library.
+
 ## Official calibration references (0.2.31)
 
 The six pose reference images are linked from the official Wuji CLI calibration

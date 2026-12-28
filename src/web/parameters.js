@@ -1,7 +1,7 @@
 (() => {
   'use strict';
   const root=document.querySelector('#page-parameters .page-body');
-  root.innerHTML=`<div class="parameter-layout"><div class="parameter-main"><div class="parameter-tabs" role="tablist" aria-label="参数类别"><button role="tab" id="tab-motor" data-group="motor" aria-selected="true" aria-controls="fields-motor">电机响应</button><button role="tab" id="tab-speed" data-group="speed" aria-selected="false" aria-controls="fields-speed" tabindex="-1">轨迹与速度</button><button role="tab" id="tab-time" data-group="time" aria-selected="false" aria-controls="fields-time" tabindex="-1">停留与时长</button></div><div id="parameter-fields"></div><p class="parameter-info">保存不启动灵巧手。同步时会断开并重新接入当前手，下一次手动播放才使用新设置。</p><p id="parameter-error" role="alert" hidden></p><div class="parameter-secondary"><button id="parameter-reload" type="button">重读本机保存值</button><button id="parameter-initial" type="button">填入初始值</button><span>填入后仍需保存</span></div></div><aside class="parameter-help"><h3>这些参数是什么？</h3><p>Kp决定追目标的响应强度，Kd提供阻尼。它们与速度、电流上限共同影响动作。</p><p>这里显示的是参数设置；实测电流与关节状态请看“实时反馈”。</p><a href="https://docs.wuji.tech/docs/en/wuji-hand/latest/control-guide/" target="_blank" rel="noopener">官方控制说明 ↗</a><dl><dt>本机保存</dt><dd id="parameter-local-state">正在读取</dd><dt>控制端同步</dt><dd id="parameter-remote-state">尚未读取</dd><dt>会话加载</dt><dd id="parameter-loaded-state">未连接</dd></dl></aside></div><div class="parameter-footer"><button id="parameter-save" class="primary" disabled>保存参数</button><button id="parameter-sync" disabled>同步到控制端</button><span id="parameter-status" role="status">正在读取参数</span><a id="parameter-connect" href="#home">前往连接</a></div>`;
+  root.innerHTML=`<div class="parameter-layout"><div class="parameter-main"><div class="parameter-tabs" role="tablist" aria-label="参数类别"><button role="tab" id="tab-motor" data-group="motor" aria-selected="true" aria-controls="fields-motor">电机响应</button><button role="tab" id="tab-speed" data-group="speed" aria-selected="false" aria-controls="fields-speed" tabindex="-1">轨迹与速度</button><button role="tab" id="tab-time" data-group="time" aria-selected="false" aria-controls="fields-time" tabindex="-1">停留与时长</button></div><div id="parameter-fields"></div><p class="parameter-info">保存不启动灵巧手。同步时会断开并重新接入当前手，下一次手动播放才使用新设置。</p><p id="parameter-error" role="alert" hidden></p><div class="parameter-secondary"><button id="parameter-reload" type="button">重读本机保存值</button><button id="parameter-initial" type="button">填入初始值</button><span>填入后仍需保存</span></div></div><aside class="parameter-help"><h3>这些参数是什么？</h3><p>Kp、Kd 和电流上限仅供 MIT 使用。MIT_V2 使用独立的固定增益与力矩上限。</p><p>实测电流或力矩及关节状态请看“实时反馈”。</p><a href="https://docs.wuji.tech/docs/en/wuji-hand/latest/control-guide/" target="_blank" rel="noopener">官方控制说明 ↗</a><dl><dt>本机保存</dt><dd id="parameter-local-state">正在读取</dd><dt>控制端同步</dt><dd id="parameter-remote-state">尚未读取</dd><dt>会话加载</dt><dd id="parameter-loaded-state">未连接</dd></dl></aside></div><div class="parameter-footer"><button id="parameter-save" class="primary" disabled>保存参数</button><button id="parameter-sync" disabled>同步到控制端</button><span id="parameter-status" role="status">正在读取参数</span><a id="parameter-connect" href="#home">前往连接</a></div>`;
   // Present the three different persistence stages before the form.
   const stages=root.querySelector('.parameter-help dl');stages.className='parameter-states';root.prepend(stages);
   const tools=document.createElement('details');tools.className='parameter-tools';tools.innerHTML='<summary>参数说明与更多操作</summary>';
@@ -61,8 +61,12 @@
   function render(){
     const sync=state?.parameter_sync||config?.sync||{},syncing=sync.busy===true,cleanup=syncing&&sync.cleanup_required===true;
     const connected=state?.connection==='connected'&&!state.stale;
+    const torque=connected&&['MitV2','mit_v2'].includes(state.latest?.control_mode);
     loaded=connected?(state.hardware?.commissioning_policy?.editable_parameters||{}):{};
-    for(const output of root.querySelectorAll('[data-loaded]'))output.textContent=Number.isFinite(loaded[output.dataset.loaded])?String(loaded[output.dataset.loaded]):'—';
+    for(const output of root.querySelectorAll('[data-loaded]')){
+      const key=output.dataset.loaded,unused=torque&&['KP','KD','CURRENT_LIMIT_A'].includes(key);
+      output.textContent=!unused&&Number.isFinite(loaded[key])?String(loaded[key]):'—';
+    }
     const count=Object.keys(inputs).filter(changed).length;
     for(const key of Object.keys(inputs)){const modified=changed(key);rows[key].classList.toggle('is-modified',modified);const restore=rows[key].querySelector('.parameter-restore');restore.hidden=!modified;restore.disabled=busy||syncing;}
     get('parameter-change-count').textContent=count;
@@ -77,7 +81,7 @@
     for(const input of Object.values(inputs))input.disabled=busy||syncing;
     get('parameter-local-state').textContent=conflict?'文件有外部更新':dirty?`${count}项未保存`:config?.values?'已保存':'读取失败';
     get('parameter-remote-state').textContent=!state?.csrf||configToken!==state.csrf?'尚未核对':syncing?'同步中':sync.state==='failed'?'同步失败':sync.revision===revision?sync.reconnect_state==='failed'?'已同步 · 上次重新接入未完成':'与本机一致':'待同步';
-    get('parameter-loaded-state').textContent=!connected?'未连接':Object.keys(saved).every(k=>loaded[k]===saved[k])?'与本机一致':'使用另一组参数';
+    get('parameter-loaded-state').textContent=!connected?'未连接':torque?'MIT_V2 · 固定增益':Object.keys(saved).every(k=>loaded[k]===saved[k])?'与本机一致':'使用另一组参数';
     get('parameter-status').textContent=!state?'本机服务未连接':configToken!==state.csrf?'正在核对参数状态':syncing?(sync.message||'正在同步并重新接入，不会启动动作'):conflict?'文件已更新；请先重读再修改':dirty?`${count}项修改尚未保存`:sync.state==='failed'?sync.message:sync.reconnect_state==='failed'?'参数已同步；上次重新接入未完成。':sync.revision===revision?'已同步':exactHand?'同步时将重新接入当前灵巧手':'已保存 · 待同步';filter();
   }
   function retireRequests(){requestEpoch++;readVersion++;postSlot=readSlot=null;busy=fetching=false;}

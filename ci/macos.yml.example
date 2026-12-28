@@ -1,13 +1,6 @@
-name: macOS app with bundled Linux
+name: Build macOS Apple silicon preview
 on:
   workflow_dispatch:
-    inputs:
-      publish_preview:
-        description: Publish a clearly marked preview after successful verification
-        type: boolean
-        default: false
-  push:
-    tags: ['macos-v*']
 permissions:
   contents: read
 concurrency:
@@ -15,50 +8,34 @@ concurrency:
   cancel-in-progress: false
 jobs:
   build:
-    runs-on: macos-15
-    timeout-minutes: 55
+    runs-on: macos-26
+    timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: '3.12'
           architecture: arm64
-      - name: Install app build dependencies
-        run: python -m pip install -r requirements.txt 'pyinstaller>=6.15,<7'
-      - name: Platform-neutral regression suite
-        run: python -m unittest discover -s src -p 'test_*.py'
-      - name: Image build tool (not required on the user's Mac)
-        run: brew list qemu >/dev/null 2>&1 || brew install qemu
-      - name: Prepare pinned Linux and Lima bundle
-        run: python scripts/prepare_macos_payload.py
-      - name: Build native Mac app
-        run: python build.py
-      - name: Verify app bundle
-        run: python scripts/verify_macos_bundle.py
-      - uses: actions/upload-artifact@v4
+      - name: Prepare the image converter
+        run: command -v qemu-img >/dev/null || brew install qemu
+      - name: Build and verify the ad hoc signed Mac bundle
+        run: bash Build-Mac.command
+      - name: Exercise Cocoa event wiring and simulated controller routes
+        run: |
+          export WUJI_STUDIO_DATA="$RUNNER_TEMP/isolated-app"
+          export WUJI_OFFICIAL_CLI_DATA="$RUNNER_TEMP/isolated-cli"
+          export WUJI_TELEMETRY_DISABLE=1 WUJI_NO_UPDATE_CHECK=1
+          cd src
+          ../.venv-macos-build/bin/python -B -m unittest test_mac_shared_1221 test_macos_runtime_1221
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: HandWorkbench-macos-arm64-with-linux
+          name: HandWorkbench-macos-arm64-preview
           path: |
             dist/HandWorkbench-*-macos-arm64.zip
             dist/HandWorkbench-*-macos-arm64.zip.sha256
             dist/macos-validation.json
           if-no-files-found: error
-          retention-days: 30
-  publish:
-    if: startsWith(github.ref, 'refs/tags/macos-v') || inputs.publish_preview
-    needs: build
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: HandWorkbench-macos-arm64-with-linux
-          path: artifacts
-      - name: Upload Mac preview package
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          tag="macos-v0.1.9-preview.${GITHUB_RUN_NUMBER}"
-          if [[ "$GITHUB_REF" == refs/tags/macos-v* ]]; then tag="$GITHUB_REF_NAME"; fi
-          gh release create "$tag" artifacts/* --target "$GITHUB_SHA" --repo "$GITHUB_REPOSITORY" --prerelease --title "Hand Workbench macOS preview · bundled Linux" --notes "Apple Silicon native desktop app with a bundled Ubuntu disk and Lima. First Linux setup needs internet. Unofficial personal tool; no private trained models. Ad-hoc signed, not Apple notarized. CI validates packaging; physical Mac VM startup, Ethernet/hand operation and visual glass acceptance remain pending. Hand 1 USB passthrough is not implemented; use an external Linux controller for USB devices."
+          compression-level: 0
+          retention-days: 7

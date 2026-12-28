@@ -292,6 +292,7 @@ def probe_selected(config,*,run=None,background=False):
                     records=[json.loads(line) for line in runtime.run('list','--json',runtime.NAME,timeout=5).splitlines() if line.strip()]
                     if not any(row.get('name')==runtime.NAME and row.get('status')=='Running' for row in records):
                         raise ValueError('Controller is stopped; automatic SDK probe is deferred')
+                    runtime.check_ready()
                 else:runtime.ensure_running()
                 environment=runtime.env()
             argv=runtime.args(argv)
@@ -471,8 +472,11 @@ def _update_owned(config,release,*,idle,run=None,folder=None,operation_token=Non
         if not callable(on_dispatch):raise ValueError('Invalid SDK dispatch callback')
         on_dispatch()
     try:
-        return execute(['/usr/bin/python3',remote+'/sdk_environment_update.py',remote+'/'+path.name,
+        result=execute(['/usr/bin/python3',remote+'/sdk_environment_update.py',remote+'/'+path.name,
                         remote+'/release-'+operation_token+'.json',config['mode'],operation_token],privileged=True,timeout=300,apply_launch=True)
+        if config['mode']=='macvm' and result.get('ok') is True and result.get('operation_token')==operation_token:
+            runtime.record_sdk(result.get('sdk_proof'))
+        return result
     except SDKUpdateError:raise
     except Exception as error:
         raise SDKUpdateError('SDK 更新结果未确认，请在设置中重新检查组件 / SDK update result is unconfirmed; check components in Settings',
@@ -585,6 +589,7 @@ def recover_owned(config,expectedrelease,*,operation_token,run=None):
     value=json.loads(result.stdout)
     if value.get('ok') is not True or value.get('operation_token')!=token or value.get('rollback_confirmed') is not True:
         raise ValueError(value.get('error','SDK recovery remains unconfirmed'))
+    if config['mode']=='macvm':runtime.record_sdk(value.get('sdk_proof'))
     return value
 
 

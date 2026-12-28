@@ -16,6 +16,9 @@
  const firmwareLabel=()=>t('固件更新','Firmware update');
  const sheet=Sheet.create({id:'device-maintenance',title:firmwareLabel(),triggerLabel:firmwareLabel()});
  sheet.element.classList.add('dm-sheet');const trigger=sheet.trigger;trigger.id='dm-open';actions.append(trigger);
+ const macHelp=el('a','dm-mac-help',actions);
+ macHelp.href='https://docs.wuji.tech/docs/zh/wuji-cli/latest/firmware-upgrade';
+ macHelp.target='_blank';macHelp.rel='noopener noreferrer';macHelp.hidden=true;
  const resume=el('button','dm-resume',document.querySelector('#device-inventory .di-scan-controls'));resume.type='button';resume.id='dm-resume';resume.hidden=true;
  // Keep the shared sheet's native focus/close handling; this listener only loads metadata.
  trigger.addEventListener('click',event=>{if(!openSelection(false))event.stopImmediatePropagation();},true);
@@ -104,6 +107,7 @@
  function label(row){const model=row?.model;return typeof model==='string'&&model.length<100?model:row?.kind==='glove'?'Wuji Glove':'Wuji Hand';}
  function humanError(value){
   const message=String(value||'');
+  if(/Official preflight failed/i.test(message))return t('官方预检未通过或版本已变化。请查看详细记录，再重新检查。','Official preflight failed or versions changed. Review the details and check again.');
   if(/HOME not set; cannot locate firmware cache/i.test(message))return t('升级工具找不到固件保存目录。','The update tool could not locate its firmware download folder.');
   if(/User home must be an absolute path|用户目录必须是有效绝对路径/i.test(message))return t('用户目录配置无效，需要使用绝对路径。','The user home setting must be an absolute path.');
   const official=same()&&state?.result?.sn===sn(selected)&&Number.isInteger(state?.result?.returncode)&&state.result.returncode!==0&&state?.result?.official_error;
@@ -151,7 +155,7 @@
   }
   else if(phase!=='idle'){message=t('更新记录尚未确认，请重新检查。','The update record is unverified. Check again.');caption=t('重新检查','Check again');}
   if(state.online_firmware_only&&!busy&&!other&&!problem&&(downloadable||pkg)){
-   message=t('CLI 2026.12.7 使用在线检查。本地包需要 CLI 2026.11.23。','CLI 2026.12.7 uses the online check. Local packages require CLI 2026.11.23.');
+   message=t('当前 CLI 使用在线检查。本地包需要 CLI 2026.11.23。','This CLI uses the online check. Local packages require CLI 2026.11.23.');
    caption=t('重新检查目录','Check catalog again');
   }
   text(status,message);status.classList.toggle('dm-status-error',problem);error.hidden=true;
@@ -167,6 +171,9 @@
   sheet.setLabels({title:firmwareLabel(),triggerLabel:firmwareLabel(),closeLabel:t('关闭','Close')});
   const row=inventory.selection(),retained=retainedRecord(),resumeSelected=retained&&sn(row)===sn(state.device);
   trigger.disabled=state?.supported===false&&!retained||!available(row)&&!resumeSelected;trigger.title=trigger.disabled?t('先选择刚发现的设备','Select a freshly discovered device'):'';
+  trigger.hidden=state?.platform==='macos'&&!retained;
+  macHelp.hidden=!trigger.hidden;
+  if(!macHelp.hidden)text(macHelp,t('官方固件升级指南 ↗','Official firmware guide ↗'));
   const resumable=resumeDevice();
   resume.hidden=!resumable||!trigger.disabled&&sn(row)===sn(resumable);text(resume,t('返回固件更新','Return to firmware update'));
   const failure=failedCatalog(),release=catalog(),current=state?.current_version||failure?.current||(state?.result?.verdict==='recovery_verified'&&state.result.sn===sn(selected)?state.result.firmware_version:null);
@@ -194,7 +201,9 @@
   const recoveryMessage=!recover?'':state.operation==='check'
    ?recovering?t('正在核对版本检查会话…','Verifying the version-check session…'):t('检查会话的退出或释放尚未确认，请先核对检查。','The check session exit or release is unconfirmed. Verify the check first.')
    :recovering?t('正在核对设备版本…','Checking the device version…'):t('官方升级会话的退出或释放尚未确认，请先核对设备，不要再次升级。','The official update session exit or release is unconfirmed. Verify the device before another update.');
-  const catalogMessage=failure&&!fileReadback&&!recover&&!transportError&&!actionError?(/(?:\bHTTP\s*404\b|\b404\b)/i.test(failure.error)&&/hardware version.*not found/i.test(failure.error)?t('官方目录未找到此硬件版本。请稍后重新检查。','This hardware version was not found in the official catalog. Check again later.'):t('暂时无法读取兼容固件。请稍后重新检查。','Compatible firmware could not be checked. Try again later.')):'';
+  const catalogMessage=failure&&!fileReadback&&!recover&&!transportError&&!actionError?(
+   failure.reason==='last_update_failed'?t('上次升级未完成。请查看详细记录中的失败阶段与原因，再核对设备。','The last update did not complete. Review the stage and cause in Details, then check the device.'):
+   /(?:\bHTTP\s*404\b|\b404\b)/i.test(failure.error)&&/hardware version.*not found/i.test(failure.error)?t('官方目录未找到此硬件版本。请稍后重新检查。','This hardware version was not found in the official catalog. Check again later.'):t('暂时无法读取兼容固件。请稍后重新检查。','Compatible firmware could not be checked. Try again later.')):'';
   text(status,recoveryMessage||(notStarted||fileMismatch?reportMessage:catalogMessage||(problem?humanError(problem):ownedPreview&&!active()?t('更新前需要结束这台设备的预览；仅在你继续后执行。','This device’s preview must end before an update. It ends only when you continue.'):reportMessage)));status.classList.toggle('dm-status-error',!recovering&&(!!problem&&!notStarted||!!failure&&!fileReadback));error.hidden=true;
   sheet.element.dataset.phase=phase;delete sheet.element.dataset.catalogPhase;sheet.element.setAttribute('aria-busy',String(busy));progress.hidden=!busy;progress.removeAttribute('value');progress.removeAttribute('max');
   text(check,!fresh||uncertain||state?.supported===false?t('重新读取','Reload status'):t('重新检查','Check again'));check.hidden=true;check.disabled=!!pending||busy;
@@ -213,7 +222,7 @@
    if(presentation!==terminalPresentation){details.open=false;body.scrollTop=0;requestAnimationFrame(()=>{body.scrollTop=0;});}
   }else if(terminalHost.parentNode!==body)body.insertBefore(terminalHost,details);
   terminalPresentation=presentation;terminal?.render(run,{fresh:fresh&&same()});
-  const lines=[];if(problem)lines.push(problem);if(same()){for(const [key,title] of [['check_report',t('官方设备检查','Official device check')],['verification_report',t('更新后的版本核对','Version check after update')],['catalog_report',t('官方固件列表','Official firmware list')]]){const report=state[key];if(object(report)){lines.push(title);if(typeof report.stdout==='string')lines.push(report.stdout);if(typeof report.stderr==='string')lines.push(report.stderr);}}
+  const lines=[];if(problem)lines.push(problem);if(same()){for(const [key,title] of [['check_report',t('官方设备检查','Official device check')],['preflight_report',t('官方升级预检','Official update preflight')],['verification_report',t('更新后的版本核对','Version check after update')],['catalog_report',t('官方固件列表','Official firmware list')]]){const report=state[key];if(object(report)){lines.push(title);if(typeof report.stdout==='string')lines.push(report.stdout);if(typeof report.stderr==='string')lines.push(report.stderr);}}
    for(const event of (state.events||[]).slice(-40)){if(typeof event==='string')lines.push(event);else if(object(event)){const value=event.message||event.text||event.event||event.phase;if(typeof value==='string')lines.push(value);}}}text(records,lines.map(line=>String(line).slice(0,12000)).join('\n'));details.hidden=!lines.length&&!archivedTTY;text(summary,t('详细记录','Details'));
   if(useOfficialCatalog())renderOfficialCatalog();
   if(same()&&fresh&&!busy&&!recover&&!state.locked&&!state.recovery_required&&state.compatibility_issue){

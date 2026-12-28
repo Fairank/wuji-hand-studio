@@ -22,9 +22,9 @@ from feedback_stream import feedback_release_confirmed
 SERIAL=re.compile(r'[A-Za-z0-9][A-Za-z0-9_-]{0,79}\Z')
 
 
-def _observed_hand_endpoint(hand,side):
+def _observed_hand_endpoint(hand,side,host=''):
     """Only fresh, exact discovery records can supply a concrete route."""
-    from zenoh_route import endpoint
+    from zenoh_route import endpoint, strip_udp_prefix
     locations=set()
     for row in hand.get('observations',()):
         if (row.get('stale') is not False or row.get('sn')!=hand.get('sn')
@@ -33,9 +33,11 @@ def _observed_hand_endpoint(hand,side):
                 or row.get('side') not in (None,side)):
             continue
         for value in row.get('addresses',()):
-            try:address=endpoint(value,side) if value else ''
+            if not value or ':' not in strip_udp_prefix(value):
+                continue  # A bare host is not a verified data port.
+            try:address=endpoint(value,side)
             except ValueError:continue  # Zenoh serial URIs and USB locators are not Ethernet endpoints.
-            if address and not address.startswith('255.255.255.255:'):locations.add(address)
+            if not host or address.partition(':')[0]==host:locations.add(address)
     return next(iter(locations)) if len(locations)==1 else ''
 
 
@@ -128,7 +130,7 @@ def owner(state):
             user_id=observed['user']['user_id'],profile=observed.get('profile')))
     if any(viz.get(k) for k in ('active','busy','reserved','session_id','scanning')) and not readonly_discovery(state):
         reported=viz.get('reported_device') or {};selected=viz.get('device') or {};sn=reported.get('sn')
-        if (viz.get('backend')!='windows_native' or viz.get('active') is not True or viz.get('phase')!='running'
+        if (viz.get('backend') not in ('windows_native','macos_native') or viz.get('active') is not True or viz.get('phase')!='running'
                 or viz.get('busy') or not SERIAL.fullmatch(sn or '') or not isinstance(viz.get('session_id'),str)):
             raise ValueError('官方画面连接尚未核对完成 / Viewer ownership is not confirmed')
         from device_inventory import normalize_devices
@@ -677,7 +679,9 @@ class ConnectionSwitch:
                 if not ('_saved_profile' in target or actual or resumed or catalog):raise ValueError('请刷新并选择实际SDK佩戴者 / Refresh and select an actual SDK wearer')
                 from glove_protocol import validate
                 validate(dict(name='glove_open',serial=sn,user_id=target['user_id'],timeout_ms=target.get('timeout_ms',250)))
-                if '_saved_profile' not in target and self._saved_supported():
+                from official_device_discovery import use_mac_native
+                from bridge_config import load_config
+                if '_saved_profile' not in target and (self._saved_supported() or use_mac_native(load_config())):
                     route=_observed_glove_route(row,selected['side'])
                     if route is not None:target['_glove_route']=route
             if 'hand_serial' in target:
@@ -700,8 +704,8 @@ class ConnectionSwitch:
                 if (hand is None and pair_target==dict(hand_serial=target['hand_serial'],profile=selected['id'],sdk_user=target['user_id'])):
                     hand=pair_target
                 if hand is None:raise ValueError('请查找并选择空闲的同型号同侧灵巧手 / Find an available hand with the same model and side')
-                if selected['generation']=='hand2' and not target.get('address'):
-                    address=_observed_hand_endpoint(hand,selected['side'])
+                if selected['generation']=='hand2' and ':' not in target.get('address',''):
+                    address=_observed_hand_endpoint(hand,selected['side'],target.get('address',''))
                     if address:
                         from bridge_config import load_config
                         if load_config().get('mode') in ('wsl','macvm'):target['address']=address
@@ -733,7 +737,9 @@ class ConnectionSwitch:
                     if load_config().get('mode') in ('wsl','macvm'):target['_hand_endpoint']=address
         else:
             from bridge_config import load_config
-            if load_config().get('mode') not in ('wsl','local'):
+            from official_device_discovery import use_mac_native
+            config=load_config()
+            if config.get('mode') not in ('wsl','local') and not use_mac_native(config):
                 raise ValueError('请先配置官方画面环境 / Configure the official Viewer environment first')
             if row['kind']=='hand' and row.get('generation')=='hand1':raise ValueError('官方画面暂不支持一代手 / Official Viewer does not support Hand 1')
             if target.get('theme','light') not in ('light','dark'):raise ValueError('Invalid Viewer theme')
@@ -757,15 +763,18 @@ class ConnectionSwitch:
     def _official_preflight(self):
         """Validate the existing route without preparing software or a device."""
         from bridge_config import load_config
-        from official_device_discovery import use_native
+        from official_device_discovery import use_host_cli,use_mac_native
         config=load_config()
         self._check_cancel()
         # The original exact connection_record/stop_owned proof is native-only.
         # Keep explicit custom/local routes intact, rather than launch a Viewer
         # for which this transaction cannot prove the destination or release.
-        if not use_native(config):
+        if not use_host_cli(config):
             raise ValueError('此控制端请使用原有官方连接入口，当前连接已保留 / Use the existing official connection entry for this controller; the current connection was retained')
-        from native_cli import resolve
+        if use_mac_native(config):
+            from native_cli_macos import prepare as resolve
+        else:
+            from native_cli import resolve
         try:resolve(strict=True)
         except (OSError,ValueError) as error:
             raise ValueError('请先在设置中修复官方组件 / Repair the official component in Settings first: '+str(error)[:500]) from error
@@ -918,6 +927,11 @@ class ConnectionSwitch:
                 if context_digest(state)!=command['expected_owner'] or owner(state)!=source:
                     raise ValueError('Device owner changed while yielding discovery')
             target=self._target(command,state,source,pair_target)
+            # A cold Lima launch can outlast the ordinary directory wait.
+            # Only spend the existing switch budget, with cancellation and
+            # the same session/serial checks on each poll.
+            from bridge_config import load_config
+            mac_start=target['mode'] in ('teleoperation','hand') and load_config().get('mode')=='macvm'
             self._check_cancel()
             self.requests.add(request_id)
             def current_source():
@@ -1069,7 +1083,7 @@ class ConnectionSwitch:
                     if g.get('session_id')!=new_session:raise ValueError('SDK session changed before opening')
                     if g.get('connection')=='error' or not g.get('busy'):raise ValueError(g.get('message') or 'SDK connection failed')
                     return g if g.get('connection')=='ready' else None
-                g=self._wait(ready,12,'SDK directory did not become ready')
+                g=self._wait(ready,max(0,self.deadline-self.clock()) if mac_start else 12,'SDK directory did not become ready')
                 routed=('_glove_route' in target and self.controller.glove.selected_route_ready(new_session,target['_glove_route']))
                 if (not (routed or any((r.get('sn') or r.get('serial'))==target['serial'] for r in g.get('devices',[])))
                         or not any(u.get('user_id')==target['user_id'] for u in g.get('users',[]))):
@@ -1119,7 +1133,8 @@ class ConnectionSwitch:
                     text=str(error)
                     if 'ownership is not confirmed' in text:return None
                     raise
-            after=self._wait(poll_connected,max(0,self.deadline-self.clock()) if '_saved_profile' in target else 12,'New device connection was not confirmed')
+            bootstrap='_saved_profile' in target or mac_start and target['mode']=='hand'
+            after=self._wait(poll_connected,max(0,self.deadline-self.clock()) if bootstrap else 12,'New device connection was not confirmed')
             if 'hand_serial' in target:
                 self._check_cancel();self._check_mapping(target)
                 prior_hand_error=(after.get('glove') or {}).get('hand_error') or ''

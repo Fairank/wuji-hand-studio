@@ -10,7 +10,7 @@
     <div class="joint-legend"><strong>20个关节 · 点击定位</strong><span>灰：无反馈　橙：角度预览待核对　青：已核对同步</span></div>
     <div id="joint-grid"></div>
     <p id="pose-rate-note" class="rate-note"></p>
-    <details id="joint-detail" open><summary>每关节反馈与完整性</summary><p class="rate-note">缺项：收到整帧却没有该关节；序号缺口：包括传输中缺失的整帧。统计窗口为最近1秒。</p><div class="joint-table-scroll"><table><thead><tr><th>设备关节</th><th>收到 Hz</th><th>时间戳 Hz</th><th>新鲜度 ms</th><th>缺项 / 缺口</th><th>位置 rad</th><th>速度 rad/s</th><th>电流 A</th></tr></thead><tbody id="joint-detail-body"></tbody></table></div></details>
+    <details id="joint-detail" open><summary>每关节反馈与完整性</summary><p class="rate-note"><strong id="joint-mode"></strong> 缺项：收到整帧却没有该关节；序号缺口：包括传输中缺失的整帧。统计窗口为最近1秒。</p><div class="joint-table-scroll"><table><thead><tr><th>设备关节</th><th>收到 Hz</th><th>时间戳 Hz</th><th>新鲜度 ms</th><th>缺项 / 缺口</th><th>位置 rad</th><th>速度 rad/s</th><th id="joint-effort-label">关节反馈</th></tr></thead><tbody id="joint-detail-body"></tbody></table></div></details>
     <details id="mapping-editor"><summary>核对三维关节对应 · 只影响画面</summary><p>首次连接后，逐个核对设备编号对应哪个模型关节、运动方向和零位，再勾选保存。橙色为尚待核对的角度预览，灰色为缺少对应或反馈。此设置不向灵巧手发送动作。</p><p id="mapping-device">连接设备后可配置，映射按设备分别保存。</p><div class="joint-table-scroll"><table><thead><tr><th>模型关节</th><th>设备编号</th><th>方向</th><th>偏移 rad</th><th>已核对</th></tr></thead><tbody id="mapping-rows"></tbody></table></div><button id="save-mapping" type="button" disabled>保存显示映射</button><p id="mapping-notice" role="status"></p></details>`;
   const slot = document.getElementById('visual-slot') || document.querySelector('main') || document.body;
   slot.append(host);
@@ -23,11 +23,13 @@
   const demonstrationMode=()=>document.getElementById('mode-preview')?.getAttribute('aria-pressed')==='true'?'preview':'feedback';
   function stateScope(value){
     if(!value)return null;const g=value.glove||{},feedback=g.feedback||{};
-    const desired=demonstrationProfile();if(desired){const mode=demonstrationMode(),run=value.demonstration_playback?.[desired];return JSON.stringify(['demonstration',desired,mode,run?.run_id,mode==='feedback'?[window.WujiDemonstration?.selectedHand?.(),value.device_id,value.device_profile?.id,value.connection]:null]);}
+    const effortScope=frame=>[frame?.control_mode,frame?.effort_verified,!!frame?.effort_sample];
+    const handScope=[value.session_generation,value.connection,value.stale,effortScope(value.latest)];
+    const desired=demonstrationProfile();if(desired){const mode=demonstrationMode(),run=value.demonstration_playback?.[desired];return JSON.stringify(['demonstration',desired,mode,run?.run_id,mode==='feedback'?[window.WujiDemonstration?.selectedHand?.(),value.device_id,value.device_profile?.id,handScope]:null]);}
     return JSON.stringify([virtualTeleoperation(),virtualTeleoperation()&&idleGlove(g),value.view_source||'feedback',value.teleoperation_view_mode||'automatic',value.device_profile?.id||null,
       value.device_id||null,g.profile||null,g.session_id??null,g.glove_serial||null,g.user?.user_id??null,
       feedback.device_id||null,feedback.connection==='disconnected',g.model_provenance?.model_sha256||null,
-      value.view_source==='glove'?g.connection==='disconnected':value.view_source!=='preview'&&value.connection==='disconnected']);
+      value.view_source==='glove'?[g.connection==='disconnected',!virtualTeleoperation()&&[feedback.stale,effortScope(feedback.latest)]]:value.view_source!=='preview'&&handScope]);
   }
   function payloadMatches(meta){
     if(!state)return false;const g=state.glove||{},target=meta.target_frame,proof=target||meta.collision_preview||{},kind=sourceKind(meta.mode);
@@ -98,13 +100,34 @@
   function discardImage(){hasImage=false;lastImageMode=null;lastImageScope=null;byId('pose-image').removeAttribute('src');}
   function syncSource(next){
     const key=stateScope(next),sameService=!serviceOffline&&state?.csrf===next?.csrf;
-    state=next;serviceOffline=false;if(key===sourceScope&&sameService)return;
+    // A selection is local to its model and reader. A late display-only
+    // acknowledgement must not highlight the same index on another hand.
+    const identity=JSON.stringify([next?.session_generation,next?.device_id,next?.device_profile?.id,
+      next?.connection,next?.view_source,next?.glove?.session_id]);
+    const mapping=JSON.stringify([next?.mapping_device_id,next?.mapping?.map(m=>[m.index,m.nid,m.verified,m.sign,m.offset])]);
+    const ownerChanged=!sameService||identity!==selectionOwner;
+    // The server labels a model index. A new mapping or transient loss of
+    // feedback retires measured data, but the current reader keeps that index.
+    const mappingChanged=mapping!==displayMapping;
+    if(ownerChanged||mappingChanged||next?.stale!==state?.stale)selectionRequest=null;
+    if(ownerChanged)selectJoint(null);
+    selectionOwner=identity;displayMapping=mapping;
+    state=next;serviceOffline=false;if(key===sourceScope&&!ownerChanged&&!mappingChanged)return;
     sourceScope=key;viewRevision++;viewRequest?.abort();if(decodedImage)decodedImage.src='';
     discardImage();clearJoints();viewStatus={kind:'loading',message:text('正在准备画面','Preparing view'),meta:null};renderStatus();
     // An in-flight read wakes its replacement in finally. An idle lane can start now.
     if(viewVisible)scheduleView();
   }
   const cells = [];
+  let selectionOwner=null,selectionRequest=null,displayMapping=null;
+  function selectJoint(index){
+    selected=index;
+    cells.forEach((c,i)=>{
+      c.button.classList.toggle('selected',i===index);
+      c.button.setAttribute('aria-pressed',String(i===index));
+    });
+    window.WujiPoseWorkspace?.select(index);
+  }
   for (let f=0;f<5;f++) {
     const column = document.createElement('div'); column.className='finger-column';
     const h=document.createElement('h3');h.textContent=fingers[f];column.append(h);
@@ -115,7 +138,16 @@
       const status=document.createElement('small');status.textContent='待核对';
       const bar=document.createElement('progress');bar.max=1100;bar.hidden=true;
       button.append(name,value,status,bar);button.setAttribute('aria-label',`${fingers[f]} 模型关节 J${j} 定位`);
-      button.addEventListener('click',async()=>{try{await action({name:'display_selected',index});selected=index;cells.forEach((c,i)=>c.button.classList.toggle('selected',i===index));}catch(e){byId('mapping-notice').textContent=e.message;}});
+      button.addEventListener('click',async()=>{
+        if(serviceOffline||!state?.csrf)return;
+        const request=selectionRequest={};
+        try{
+          await action({name:'display_selected',index});
+          if(selectionRequest===request&&!serviceOffline)selectJoint(index);
+        }catch(e){
+          if(selectionRequest===request&&!serviceOffline)byId('mapping-notice').textContent=e.message;
+        }
+      });
       cells.push({button,value,status,bar});column.append(button);
     }
     byId('joint-grid').append(column);
@@ -167,7 +199,12 @@
   function clearJoints(){
     for(const c of cells){c.value.textContent='—';c.status.textContent=text('无新反馈','No fresh feedback');c.bar.hidden=true;c.button.title='';c.button.classList.remove('live','provisional');}
     byId('joint-detail-body').replaceChildren();
+    detailRows.clear();
+    window.WujiPoseWorkspace?.clear();
+    labelEffort(null);
   }
+  // Presentation only. The controller owns mode readback, motion gates and limits.
+  window.WujiJointFeedback=Object.freeze({describe:describeEffort,control:describeControl,read:readEffort});
   function frameDeadline(meta,started,deadline){
     if(!Object.hasOwn(meta,'frame_age_ms')&&!Object.hasOwn(meta,'frame_timeout_ms'))return deadline;
     const age=meta.frame_age_ms,timeout=meta.frame_timeout_ms;
@@ -175,6 +212,67 @@
     return Math.min(deadline,started+timeout-age);
   }
   function frameExpired(){return Object.assign(Error(text('画面已过期，等待新画面','Frame expired; waiting for a fresh view')),{name:'TimeoutError'});}
+  function describeEffort(frame,profile){
+    const empty={mode:'',blocked:'',unit:'',field:null,label:text('关节反馈','Joint feedback')};
+    if(!frame||!['hand2_left','hand2_right'].includes(profile))return empty;
+    const mode=frame.control_mode;
+    if(mode==='mit'||mode==='Mit'||mode==='legacy'){
+      return {mode:mode==='legacy'?text('旧版 SDK','Legacy SDK'):'MIT',blocked:'',field:'effort_A',unit:'A',label:text('电流 A','Current A')};
+    }
+    if(mode==='mit_v2'||mode==='MitV2'){
+      return {mode:'MIT_V2',blocked:'',field:'effort_Nm',unit:'N·m',label:text('力矩 N·m','Torque N·m')};
+    }
+    const torque=mode==='position'||mode==='Position';
+    const name=torque?'Position':mode==='off'?'Off':
+      mode==='unavailable'?'Unavailable (255)':text('模式未知','Unknown mode');
+    const reason=torque?text('位置模式仅支持反馈','Position mode supports feedback only'):
+      text('控制模式未确认','Control mode is unverified');
+    return {mode:name,field:torque?'effort_Nm':'effort_raw',unit:torque?'N·m':'',
+      label:torque?text('力矩 N·m','Torque N·m'):text('原始值（单位未知）','Raw (unit unknown)'),
+      blocked:name+' · '+reason+text('，实机试动、播放和跟随不可用。',' · Hardware tests, playback and following unavailable.')};
+  }
+  function describeControl(frame,profile,hardware){
+    const r=describeEffort(frame,profile);
+    if(!['hand2_left','hand2_right'].includes(profile)||r.blocked)return r;
+    const mode=hardware?.control_mode,unit=hardware?.effort_unit;
+    const config=hardware?.commissioning_policy;
+    if(r.mode==='MIT_V2'){
+      const limit=config?.torque_limit_Nm;
+      const valid=['MitV2','mit_v2'].includes(mode)&&['N·m','N*m'].includes(unit)&&
+        Number.isFinite(limit)&&limit>0&&hardware.torque_limit_Nm===limit&&
+        Number.isFinite(config.kp)&&config.kp>0&&Number.isFinite(config.kd)&&config.kd>=0;
+      return {...r,blocked:valid?'':text('MIT_V2 控制模式或力矩参数未核实，实机动作不可用。','MIT_V2 mode or torque settings unverified. Hardware motion unavailable.')};
+    }
+    if(!frame||mode!=null&&!['mit','Mit','legacy','Legacy'].includes(mode)||unit!=null&&unit!=='A'){
+      return {...r,blocked:text('控制模式与反馈未匹配，实机动作不可用。','Control mode and feedback do not match. Hardware motion unavailable.')};
+    }
+    return r;
+  }
+  function readEffort(frame,profile,owner=frame){
+    const r=describeEffort(frame,profile),live=frame?.joints||[];
+    if(!r.unit||frame?.effort_verified!==false&&owner?.effort_verified!==false)return {...r,joints:live};
+    const sample=frame?.effort_sample,raw={...r,joints:live,field:'effort_raw',unit:'',
+      label:text('原始值（单位未知）','Raw (unit unknown)')};
+    if(!sample||sample.control_mode!==frame.control_mode||!Number.isSafeInteger(sample.seq)||sample.seq<0||
+      !Number.isSafeInteger(frame.seq)||sample.seq>=frame.seq||!Number.isFinite(sample.host_s)||sample.host_s<0||
+      !Number.isFinite(frame.host_s)||frame.host_s<sample.host_s||frame.host_s-sample.host_s>.25||
+      owner?.effort_verified===false&&(!owner.effort_sample||!Number.isFinite(owner.host_s)||owner.host_s-sample.host_s>.25)||
+      !Array.isArray(sample.joints)||sample.joints.length!==live.length||!live.length)return raw;
+    const required=new Set(live.map(j=>j.nid));
+    for(const j of sample.joints){
+      if(!Number.isInteger(j?.nid)||!required.delete(j.nid)||!Number.isFinite(j[r.field])||
+        j.effort_raw!=null||(r.unit==='A'?j.effort_Nm:j.effort_A)!=null)return raw;
+    }
+    // This older sample supplies effort only. Position and velocity remain live.
+    return {...r,joints:sample.joints,delay:Math.round((frame.host_s-sample.host_s)*1000)};
+  }
+  function labelEffort(frame,profile,owner){
+    const readout=readEffort(frame,profile,owner);
+    byId('joint-effort-label').textContent=readout.label;
+    const message=(readout.blocked||readout.mode)+(readout.delay==null?'':text(' · 已核验值早 ',' · Verified reading precedes frame by ')+readout.delay+' ms');
+    byId('joint-mode').textContent=message?message+' · ':'';
+    return readout;
+  }
   function decodeFrame(image,signal,deadline){
     return new Promise((resolve,reject)=>{
       let timer,settled=false;
@@ -186,6 +284,9 @@
       Promise.resolve().then(()=>image.decode()).then(()=>finish(resolve),error=>finish(reject,error));
     }).catch(error=>{image.src='';throw error;});
   }
+  // Keep the same row nodes for keyboard focus and scroll anchoring. A
+  // change of source clears this cache before any new frame can paint.
+  const detailRows=new Map();
   async function showFrame(payload, current, started=performance.now(), deadline=started+2500, signal=null) {
     if(!current())return;
     const meta=payload?.meta||{},service=typeof state?.csrf==='string'&&state.csrf?state.csrf:null;
@@ -219,23 +320,40 @@
     // The dock hides both diagnostics. A floating panel still needs them.
     if(virtualTeleoperation()&&byId('joint-grid').closest?.('#page-glove'))return;
     const rates=new Map((meta.feedback?.joint_rates||[]).map(r=>[r.nid,r]));
-    const readings=new Map((meta.feedback?.latest?.joints||[]).map(r=>[r.nid,r]));
+    const owner=meta.mode==='glove_live'?state.glove?.feedback:state;
+    const latest=owner?.connection==='connected'&&owner.stale===false&&meta.feedback?.stale===false&&
+      owner.device_id&&meta.feedback.device_id===owner.device_id&&meta.feedback.latest?.control_mode===owner.latest?.control_mode?
+      meta.feedback.latest:null;
+    const effort=labelEffort(latest,meta.device_profile,owner?.latest);
+    const effortByNid=new Map(effort.joints.map(j=>[j.nid,j]));
+    const readings=new Map((latest?.joints||[]).map(r=>[r.nid,r]));
+    const showPosition=window.WujiPoseWorkspace?.positionMode();
     for(const j of meta.joints||[]) {
-      const c=cells[j.index],r=rates.get(j.nid),live=['live','provisional'].includes(j.status);
-      c.value.textContent=live?`${fmt(j.hz)} Hz`:'—';
+      const c=cells[j.index],live=['live','provisional'].includes(j.status);
+      const rate=live&&Number.isFinite(j.hz)?`${fmt(j.hz)} Hz`:'—';
+      if(!showPosition&&c.value.textContent!==rate)c.value.textContent=rate;
       c.status.textContent=live?(english()?`ID ${j.nid}${j.status==='provisional'?' · Unverified':''}`:`编号 ${j.nid}${j.status==='provisional'?' · 待核对':''}`):({demo:text('编排姿态','Preview pose'),unmapped:text('待核对','Unverified'),stale:text('无新反馈','No fresh feedback'),out_of_range:text('角度超出模型范围','Angle outside model range')}[j.status]||text('待核对','Unverified'));
       c.button.classList.toggle('provisional',j.status==='provisional');
       c.button.classList.toggle('live',live);c.bar.hidden=!live||j.hz==null;if(!c.bar.hidden)c.bar.value=j.hz;
-      c.button.title=english()?`${j.label}, ${c.status.textContent}, received ${c.value.textContent}`:`${j.label}，${c.status.textContent}，回报率 ${c.value.textContent}`;
+      if(!showPosition)c.button.title=english()?`${c.button.getAttribute('aria-label')}, ${c.status.textContent}, received ${rate}`:`${j.label}，${c.status.textContent}，回报率 ${rate}`;
     }
     const rows=[];
     for(const r of rates.values()) {
-      const q=readings.get(r.nid),tr=document.createElement('tr');
-      const values=[String(r.nid),fmt(r.host_hz),fmt(r.device_hz),fmt(r.age_ms,1),`${r.missing_in_received_frames??'—'} / ${r.missing_stream_slots??'—'}`,fmt(q?.position_rad,3),fmt(q?.velocity_rad_s,3),fmt(q?.effort_A,3)];
-      for(const value of values){const td=document.createElement('td');td.textContent=value;tr.append(td);}rows.push(tr);
+      const q=readings.get(r.nid),tr=detailRows.get(r.nid)||document.createElement('tr');
+      detailRows.set(r.nid,tr);
+      const values=[String(r.nid),fmt(r.host_hz),fmt(r.device_hz),fmt(r.age_ms,1),`${r.missing_in_received_frames??'—'} / ${r.missing_stream_slots??'—'}`,fmt(q?.position_rad,3),fmt(q?.velocity_rad_s,3),fmt(effort.field&&effortByNid.get(r.nid)?.[effort.field],3)];
+      values.forEach((value,i)=>{
+        let td=tr.children[i];
+        if(!td){td=document.createElement('td');tr.append(td);}
+        if(td.textContent!==value)td.textContent=value;
+      });
+      rows.push(tr);
     }
+    for(const nid of detailRows.keys())if(!rates.has(nid))detailRows.delete(nid);
     if(!rows.length){const tr=document.createElement('tr'),td=document.createElement('td');td.colSpan=8;td.textContent=text('尚无实机数据','No measured hand data');tr.append(td);rows.push(tr);}
-    byId('joint-detail-body').replaceChildren(...rows);
+    const body=byId('joint-detail-body');
+    if(rows.length!==body.children.length||rows.some((tr,i)=>tr!==body.children[i]))body.replaceChildren(...rows);
+    window.WujiPoseWorkspace?.frame({meta,latest,readings,rates,effort,effortByNid,selected,detailRows});
   }
   function mappingContext(value){
     if(value?.connection!=='connected'||typeof value.csrf!=='string'||!value.csrf

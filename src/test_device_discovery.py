@@ -61,15 +61,19 @@ class DiscoveryTests(unittest.TestCase):
     def test_auto_routes_try_both_factory_addresses_and_close(self):
         m=manager()
         with patch.object(d,'DeviceRoute') as cls:
-            a,b=MagicMock(),MagicMock();a.open.side_effect=RuntimeError('offline');cls.side_effect=[a,b]
+            routes=[MagicMock() for _ in range(4)]
+            routes[0].open.side_effect=RuntimeError('offline');cls.side_effect=routes
             h,r,p=d.connect_discovered(m,use_routes=True)
-            self.assertEqual([c.args[0] for c in cls.call_args_list],['192.168.1.110:7447','192.168.1.111:7447'])
-        a.close.assert_not_called();r.close();a.close.assert_called_once();b.close.assert_called_once()
+            self.assertEqual([c.args[0] for c in cls.call_args_list],
+                ['192.168.1.110:50001','192.168.1.110:7447','192.168.1.111:50001','192.168.1.111:7447'])
+        for route in routes:route.close.assert_not_called()
+        r.close()
+        for route in routes:route.close.assert_called_once()
     def test_explicit_failed_address_does_not_fall_back(self):
         m=manager()
         with patch.object(d,'DeviceRoute') as cls:
             cls.return_value.open.side_effect=RuntimeError('offline')
-            with self.assertRaisesRegex(RuntimeError,'specified'):d.connect_discovered(m,'192.168.1.112',use_routes=True)
+            with self.assertRaisesRegex(RuntimeError,'specified'):d.connect_discovered(m,'192.168.1.112:7447',use_routes=True)
             self.assertEqual(cls.call_count,1);m.scan.assert_not_called();m.connect.assert_not_called()
     def test_new_sdk_locator_scheme_still_filters_the_explicit_endpoint_and_serial(self):
         address = '192.0.2.119:7447'

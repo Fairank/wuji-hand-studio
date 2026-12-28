@@ -13,6 +13,17 @@ def use_native(config):
             and config.get('cli','wuji') in ('wuji','/usr/local/bin/wuji'))
 
 
+def use_mac_native(config):
+    if sys.platform!='darwin' or config.get('mode')!='macvm':return False
+    from macos_runtime import supported
+    return config.get('cli','wuji') in ('wuji','/usr/local/bin/wuji') and supported()
+
+
+def use_host_cli(config):
+    """Discovery and Viewer only. Windows-specific writes still use use_native."""
+    return use_native(config) or use_mac_native(config)
+
+
 class DiscoveryDeferred(ValueError):
     """A finite read yielded to an explicitly requested device operation."""
 
@@ -189,7 +200,10 @@ def sdk_preview_scan_allowed(state):
 
 
 def _cancellable_read(command,cancelled):
-    from windows_process_job import OwnedProcess
+    if sys.platform=='darwin':
+        from native_cli_macos import OwnedProcess
+    else:
+        from windows_process_job import OwnedProcess
     from native_environment import official_cli_environment
     owned=None
     try:
@@ -209,7 +223,7 @@ def _cancellable_read(command,cancelled):
                 return subprocess.CompletedProcess(command,owned.process.returncode,out,err)
             except subprocess.TimeoutExpired:continue
     finally:
-        # This private job contains only `devices`, never a Viewer or firmware
+        # This private job contains only a scan, never a Viewer or firmware
         # writer. A user action may cancel it, but must prove the whole read
         # tree exited before another owner is admitted.
         if owned is not None:
@@ -239,13 +253,20 @@ def device_list_response(code, out, err):
 
 
 def native_devices(*,cancelled=None):
-    from native_cli import prepare
+    if sys.platform=='darwin':
+        from native_cli_macos import prepare
+    else:
+        from native_cli import prepare
     from native_environment import official_cli_environment
+    if cancelled is not None and cancelled():raise DiscoveryDeferred('Device discovery paused for your operation')
     component=prepare(strict=True)
+    # 12.21 validates --no-probe at install time. A plain 'device list' opens
+    # a session on each device, which is never appropriate for discovery.
+    scan = ['device', 'list', '--no-probe'] if component.get('version') == '2026.12.21' else ['devices']
     # A just-closed UDP preview can yield one empty discovery interval. Retry
     # once, never invent an identity or keep polling without an operator action.
     for attempt in range(2):
-        command=[component['binary'],'--json','devices']
+        command=[component['binary'],'--json',*scan]
         if cancelled is None:
             result=subprocess.run(command,capture_output=True,
                 text=True,encoding='utf-8',errors='replace',timeout=20,

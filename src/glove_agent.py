@@ -181,7 +181,7 @@ def paired_hand_worker(address, serial, selected, requests, events, factory, sou
 def worker_glove(requests,events,continuation=None,sdk_requirement=None,selected_route=None):
     import collections
     from device_profiles import controller_profile
-    selected=controller_profile();source=GloveSource();glove=sub=session=None
+    selected=controller_profile();source=GloveSource();glove=sub=session=health=None
     hand_thread=None;hand_requests=queue.Queue();hand_events=queue.Queue()
     hand_state={};hand_identity={};hand_error='';hand_requested_serial='';manager=None;previous_user=None
     hand_control_dispatched=False
@@ -379,6 +379,8 @@ def worker_glove(requests,events,continuation=None,sdk_requirement=None,selected
                         glove=candidate;glove_sn=c['serial'];opened_user_id=user_id;source=GloveSource(c['timeout_ms'])
                         from glove_discovery import read_glove_version
                         device_version=read_glove_version(glove,glove_sn)
+                        from glove_health import GloveHealth
+                        health=GloveHealth(glove,glove_sn)
                         mapping=OutputMapping(c.get('retarget',defaults()));last_source_seq=None
                         state='receiving';message='已连接手套，灵巧手未启用 / Glove connected; hand not enabled'
                     elif name=='glove_solver':
@@ -420,9 +422,16 @@ def worker_glove(requests,events,continuation=None,sdk_requirement=None,selected
                             raise ValueError('开源映射仅用于调参预览，请切回官方 SDK 后再启动灵巧手 / Open mapping is preview only; switch to the official SDK before following')
                         if not hand_thread or not hand_thread.is_alive():raise ValueError('先连接灵巧手反馈 / Prepare hand feedback first')
                         source.target(now)
+                        start=dict(name='hardware_start',lease=c['lease'],workspace_clear=c['workspace_clear'])
+                        if selected['generation']=='hand2':
+                            # Bind the internal queue entry to the current feedback,
+                            # never to a control mode or a timestamp from the browser.
+                            from capture import canonical_motion_mode
+                            start.update(issued_at=now,expected_control_mode=canonical_motion_mode(
+                                (hand_state.get('latest') or {}).get('control_mode')))
                         follow_dispatch_attempted=True
                         hand_control_dispatched=True
-                        hand_requests.put(dict(name='hardware_start',lease=c['lease'],workspace_clear=c['workspace_clear']))
+                        hand_requests.put(start)
                     elif name=='glove_keepalive':hand_requests.put(dict(name='hardware_keepalive',lease=c.get('lease')))
                     elif name=='glove_stop':
                         if hand_thread is not None and hand_thread.is_alive():hand_control_dispatched=True
@@ -527,12 +536,13 @@ def worker_glove(requests,events,continuation=None,sdk_requirement=None,selected
                     feedback['metrics']['age_ms']=max(0,now-feedback['latest']['host_s'])*1000
                 events.put(dict(type='glove_state',state=dict(version=1,connection=state,message=message,
                     devices=devices,devices_at=devices_at,hands=hands,hands_at=hands_at,users=users,user=current,profile=selected['id'],glove_serial=glove_sn,device_version=device_version,
-                    stream=snapshot,hardware=hw,feedback=feedback,hand_error=hand_error,hand_scan_error=hand_scan_error,
+                    stream=snapshot,health=health.snapshot(now) if health else None,
+                    hardware=hw,feedback=feedback,hand_error=hand_error,hand_scan_error=hand_scan_error,
                     hand_scanning=hand_scan_thread is not None,
                     can_prepare=can_prepare,prepare_blocked_reason=prepare_reason,
                     hand_cleanup_confirmed=hand_state.get('cleanup_confirmed'),
                     hand_unpairing=hand_unpairing,hand_unpaired=hand_unpaired,
-                    parameters=__import__('official_policy').settings(),
+                    parameters=hw.get('commissioning_policy') or __import__('official_policy').settings(),
                     model_provenance=copy.deepcopy(model_provenance),
                     source='official_open_live_retarget' if solver_engine=='official_open' else 'official_sdk_live_retarget',hardware_validated=False)))
                 last_emit=now
@@ -541,7 +551,8 @@ def worker_glove(requests,events,continuation=None,sdk_requirement=None,selected
     except Exception as e:events.put(dict(type='glove_error',message=str(e)))
     finally:
         source.invalidate('连接已结束 / Session closed')
-        subscription_closed=sub is None
+        skeleton_closed=sub is None
+        health_closed=health is None
         solver_cleanup='not_open'
         ownership_released=glove_ownership is None
         profile_lease_released=profile_lease is None
@@ -568,11 +579,14 @@ def worker_glove(requests,events,continuation=None,sdk_requirement=None,selected
             scan_finished=scan_finished and hand_scan_cleanup is None
             if hand_thread and hand_thread.is_alive():
                 hand_requests.put(dict(name='disconnect'));hand_thread.join(timeout=4)
-            if scan_finished and not subscription_closed:
+            if scan_finished and not health_closed:
+                health_closed=health.close()
+            if scan_finished and not skeleton_closed:
                 try:
                     if sub.close() is False:raise ValueError('Subscription close was not acknowledged')
-                    subscription_closed=True
+                    skeleton_closed=True
                 except Exception:pass
+            subscription_closed=skeleton_closed and health_closed
             if scan_finished and not glove_disconnected and not glove_disconnect_needs_retry:
                 try:
                     if glove.disconnect() is False:raise ValueError('Glove disconnect was not acknowledged')

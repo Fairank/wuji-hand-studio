@@ -4,6 +4,9 @@ Pillow>=11.3,<13
 paramiko>=3.5,<5
 scipy>=1.14,<2
 PyYAML>=6,<7
+mcap==1.7.0
+lz4==4.4.5
+zstandard==0.26.0
 
 pywebview==6.2.1; sys_platform == "win32" or sys_platform == "darwin"
 pywinpty==3.1.0; sys_platform == "win32"

@@ -20,6 +20,7 @@ def classify_device_error(code,severity,name):
     if code==0:return 'none'
     if not isinstance(name,str) or not name.strip() or name.lower().startswith('unknown'):
         return 'unknown'
+    if severity=='Info':return 'info'
     if severity=='Warning':return 'warning'
     if severity in {'DeferredStop','ImmediateStop','Fatal'}:return 'stop'
     return 'unknown'
@@ -32,5 +33,5 @@ def settings():
         gains_basis='documented_power_on_defaults' if (KP,KD)==(5.,.01) else 'user_configuration',
         editable_parameters={key:value for key,value in vars(user_parameters).items() if key.isupper()},
         warning_behavior='record_without_software_stop',
-        fault_behavior='request_disable_on_nonwarning_fault_or_unknown',
+        fault_behavior='request_disable_on_stop_fault_or_unknown',
         firmware_deferred_stop_emulated=False)

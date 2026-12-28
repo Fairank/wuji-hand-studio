@@ -48,7 +48,9 @@
   motionLayout.append(motionControls,motionDock);views.motion.append(motionLayout);
   const history=get('motion-history').closest('.hardware-controls');history.parentElement.remove();views.records.append(history);
   for(const child of [...bottom.children])views.records.append(child);
-  views.connection.append(get('probe-joint').closest('details'));
+  // Keep the original disclosure and its controls inside hardware mode.
+  real.append(get('probe-joint').closest('details'));
+  get('probe-joint').parentElement.querySelector('p').id='probe-parameters';
   const mapping=get('mapping-editor');mapping.classList.add('panel','folded-panel');mapping.querySelector('summary').id='mapping-tools-title';mapping.querySelector('summary').textContent='三维显示映射（首次校准）';views.connection.append(mapping);
   const feedbackPanel=document.querySelector('.feedback-panel');views.feedback.append(feedbackPanel);
   const pose=get('pose-console');const feedbackDock=get('visual-slot');

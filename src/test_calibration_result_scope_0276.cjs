@@ -23,6 +23,23 @@ function fixture(){
  vm.createContext(ctx);vm.runInContext(source.slice(start,end)+'\nthis.render=renderGuidedCalibration;',ctx);
  return {ctx,data,field,calib,preparation,previous,guideHost,parts,render:()=>ctx.render(data),viewer:value=>viewer=value,guide:()=>lastGuide,meta:()=>lastMeta,newViewer:()=>viewer={fresh:true,state:{active:true,phase:'running',session_id:'b'.repeat(32),reported_device:device}}};
 }
+test('stale glove recovery only opens the glove list. A fresh choice restores normal gates',()=>{
+ const f=fixture(),choices=[];
+ f.data.run={running:false};f.ctx.gloveFresh=()=>false;
+ f.ctx.window.WujiDeviceUse.choose=kind=>choices.push(kind);
+ f.render();
+ assert.match(f.field('hub-calib-ready-note').textContent,/stale/);
+ assert.equal(f.field('hub-calib-next').hidden,false);
+ assert.equal(f.meta().ready,false);assert.deepEqual(choices,[]);
+ f.ctx.nextAction();assert.deepEqual(choices,['glove']);
+ f.ctx.gloveFresh=()=>true;f.render();
+ assert.equal(f.ctx.nextAction,null);assert.equal(f.field('hub-calib-next').hidden,true);
+ assert.equal(f.meta().ready,false);
+ assert.match(f.field('hub-calib-ready-note').textContent,/Confirm replacement/);
+ f.field('hub-replace').checked=true;f.render();
+ assert.equal(f.meta().ready,true);
+ assert.match(f.field('hub-calib-ready-note').textContent,/Morgan.+right.+Start calibration/i);
+});
 test('same service complete then stale SDK then a new exact CLI session moves the old result into history',()=>{
  const f=fixture();f.render();assert.equal(f.calib.dataset.currentResult,'true');assert.equal(f.previous.hidden,true);
  f.ctx.consoleState.calibrated_teleoperation={run_id:ID,connected:true,busy:false};f.render();assert.equal(f.calib.dataset.currentResult,'true');

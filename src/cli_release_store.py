@@ -30,6 +30,7 @@ REPOSITORY = 'wuji-technology/wuji-cli'
 REPO_URL = 'https://github.com/' + REPOSITORY
 API_URL = 'https://api.github.com/repos/' + REPOSITORY
 GIT_URL = REPO_URL + '.git'
+DECEMBER_CLI_VERSIONS = ('2026.12.7', '2026.12.21')
 MAX_METADATA = 2 * 1024 * 1024
 MAX_ARCHIVE = 512 * 1024 * 1024
 MAX_EXTRACTED = 2 * 1024 * 1024 * 1024
@@ -39,6 +40,49 @@ _DIGEST = re.compile(r'[a-fA-F0-9]{64}')
 
 class ReleaseStoreError(ValueError):
     """The requested release could not be prepared with verified provenance."""
+
+
+def cli_help_requirements(version):
+    """Additional help-only probes shared by Windows and Linux CLI installers."""
+    if version not in DECEMBER_CLI_VERSIONS:
+        return {}
+    required = {
+        'firmware check': ('--sn', '--json'),
+        'firmware update': ('--sn', '--yes'),
+    }
+    if version == '2026.12.21':
+        required.update({
+            'firmware update': ('--sn', '--yes', '--json', '--dry-run'),
+            'device list': ('--json', '--no-probe'),
+            'device check': ('--json', '--sn'),
+            'system check': ('--json',),
+            'user import': ('--json', '--as', '--preview'),
+            'user export': ('--json',),
+        })
+    return required
+
+
+def cli_software_probes(version, *, calibration=True):
+    """Never pass a selector or an action to a software-only compatibility check."""
+    yield 'version', ['--version']
+    yield 'help', ['--help']
+    yield 'viz', ['viz', '--help']
+    if calibration:
+        yield 'calibration', ['calib', 'hand-model', '--help']
+    for command in cli_help_requirements(version):
+        yield command.replace(' ', '_'), [*command.split(), '--help']
+
+
+def verify_cli_help(version, evidence):
+    required = cli_help_requirements(version)
+    if version == '2026.12.21':
+        required['calibration'] = ('--sn', '--handedness', '--timeout-s', '--jsonl')
+        required['viz'] = ('--sn', '--no-open', '--no-zero', '--json')
+    for command, flags in required.items():
+        output = evidence.get(command.replace(' ', '_')) if isinstance(evidence, dict) else None
+        tokens = output.split() if isinstance(output, str) else []
+        if not all(flag in tokens for flag in flags):
+            raise ReleaseStoreError('Incompatible CLI interface: ' + command)
 
 
 def _version(value):

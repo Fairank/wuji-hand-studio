@@ -372,7 +372,7 @@ def build_inventory(viz=None, controller=None, glove=None, *, now=None, ttl=30):
     reported=viz.get('reported_device') or {}
     reported_serial=reported.get('sn') or reported.get('serial')
     if (viz.get('active') is True and viz.get('busy') is False and viz.get('phase')=='running'
-            and viz.get('backend')=='windows_native' and isinstance(viz.get('session_id'),str)
+            and viz.get('backend') in ('windows_native','macos_native') and isinstance(viz.get('session_id'),str)
             and re.fullmatch(r'[0-9a-f]{32}',viz['session_id'])
             and isinstance(reported_serial,str) and _SERIAL.fullmatch(reported_serial)
             and active_serial in (None,reported_serial)):

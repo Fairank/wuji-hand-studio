@@ -53,6 +53,9 @@ class OfficialExecutionTests(unittest.TestCase):
     def test_complete_official_path_requires_tracking_and_return(self):
         d=self.driver(False)
         self.hand.joints=lambda:[SimpleNamespace(index=i,label=x) for i,x in enumerate(LABELS)]
+        # Like the controller worker, provide a new sample after planning.
+        # Parsing the long recording can outlive the initial 100 ms sample.
+        d.refresh_before_enable=lambda:(feedback(1.01),self.ready_diag(1.01),1.01)
         d.command(dict(name='hardware_trial',action='official_opposition',amplitude=.25,cycles=1,
             workspace_clear=True,lease='a'*32),feedback(1.),self.ready_diag(1.),1.)
         self.assertEqual(len(d.holds),3)

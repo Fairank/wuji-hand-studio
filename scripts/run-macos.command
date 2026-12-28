@@ -9,7 +9,7 @@
 #
 # What it does
 #   1. Locates the clone this file lives in (safe with spaces / Unicode paths).
-#   2. Finds a Python 3.10–3.13 interpreter on PATH, in standard Homebrew
+#   2. Finds a Python 3.11–3.13 interpreter on PATH, in standard Homebrew
 #      locations, or in python.org framework locations — and verifies the
 #      version BEFORE touching anything.
 #   3. Creates / reuses ONLY <clone>/.venv-macos.
@@ -23,9 +23,9 @@
 #   hardware start. It never `source`s any file (no activate scripts).
 #
 # Hardware note
-#   The robot-hand SDK/CLI officially targets Ubuntu 22.04+. This launcher
-#   starts the local loopback UI / MuJoCo preview only. It neither provides nor
-#   implies native macOS hand control.
+#   Source checkouts need scripts/prepare_macos_payload.py for the Apple
+#   Silicon CLI and Linux SDK guest. The distributed app includes both.
+#   This launcher does not download the VM or start a device session.
 #
 # Environment toggles (all optional, all read-only knobs for this script)
 #   WUJI_PYTHON=/path/to/python3.12   pin the base interpreter (still verified)
@@ -45,7 +45,7 @@ set -o pipefail
 
 SCHEMA_VERSION="1"
 VENV_NAME=".venv-macos"
-PY_MIN_MINOR=10
+PY_MIN_MINOR=11
 PY_MAX_MINOR=13
 APP_REL="src/desktop.py"
 REQ_REL="requirements.txt"
@@ -186,17 +186,17 @@ add_candidate() {
 collect_candidates() {
     local v="" prefix="" brew=""
     if [ -n "${WUJI_PYTHON:-}" ]; then add_candidate "$WUJI_PYTHON"; return; fi
-    for v in 3.13 3.12 3.11 3.10; do
+    for v in 3.12 3.13 3.11; do
         add_candidate "$(command -v "python$v" 2>/dev/null || true)"
     done
     for brew in "${HOMEBREW_PREFIX:-}" /opt/homebrew /usr/local; do
         [ -n "$brew" ] || continue
-        for v in 3.13 3.12 3.11 3.10; do
+        for v in 3.12 3.13 3.11; do
             add_candidate "$brew/bin/python$v"
             add_candidate "$brew/opt/python@$v/bin/python$v"
         done
     done
-    for v in 3.13 3.12 3.11 3.10; do
+    for v in 3.12 3.13 3.11; do
         add_candidate "/Library/Frameworks/Python.framework/Versions/$v/bin/python$v"
     done
     add_candidate "$(command -v python3 2>/dev/null || true)"

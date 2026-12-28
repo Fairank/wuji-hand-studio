@@ -126,7 +126,8 @@ def official_failure_detail(output,sn):
 
 def uses_firmware_commands(component):
     """12.7 retired the legacy file option and split online check/update."""
-    return isinstance(component, dict) and component.get('version') == '2026.12.7'
+    from cli_release_store import DECEMBER_CLI_VERSIONS
+    return isinstance(component, dict) and component.get('version') in DECEMBER_CLI_VERSIONS
 
 
 def _identity(value):
@@ -194,7 +195,7 @@ class FirmwareService:
         self._preview = None
         self._cancelled = False
         self.state = dict(busy=False, locked=False, phase='idle', device=None, compatibility_issue=None,
-                          preview=None, check_report=None, catalog_report=None,
+                          preview=None, check_report=None, catalog_report=None, preflight_report=None,
                           result=None, error=None, events=[], checked_at=None, verification_report=None,
                           finished_at=None, recovery_required=False,
                           notification=None, current_version=None, target_version=None,
@@ -265,7 +266,7 @@ class FirmwareService:
         with self.lock:
             if self.state['busy'] or self.state['locked'] or self._reservation is not None:
                 raise ValueError('固件操作尚未结束 / Firmware operation has not finished')
-            self.state.update(busy=True, phase=phase, error=None, result=None, verification_report=None,
+            self.state.update(busy=True, phase=phase, error=None, result=None, verification_report=None, preflight_report=None,
                               events=[], finished_at=None, recovery_required=False,
                               operation_generation=self.state.get('operation_generation', 0)+1, compatibility_issue=None)
 
@@ -348,7 +349,7 @@ class FirmwareService:
             cli = _identity(component)
             if uses_firmware_commands(component) and device.get('generation') == 'hand1':
                 with self.lock:self.state.update(device=copy.deepcopy(device), compatibility_issue='hand1_legacy_firmware')
-                raise ValueError('CLI 2026.12.7 不支持 Hand 1 固件更新 / CLI 2026.12.7 cannot update Hand 1')
+                raise ValueError('当前 CLI 不支持 Hand 1 固件更新 / This CLI cannot update Hand 1')
             # Acquire can retain a never-started read reservation if its final
             # idle check and release both fail. Recovery still needs the exact
             # server-observed device in that case.
@@ -399,11 +400,11 @@ class FirmwareService:
             expected_type='wuji_glove' if device.get('kind')=='glove' else 'wuji_hand_2' if device.get('generation')=='hand2' else 'wuji_hand' if device.get('generation')=='hand1' else None
             failed = observe_official_check_failure(check['stdout'],sn,expected_type) if expected_type else None
             report = parse_official_check_report(check['stdout'],sn,expected_type) if expected_type else None
-            # CLI 12.7 cannot update Hand 2 firmware through 2.6.0. A
-            # successful check must not be mistaken for permission to launch.
+            # Only CLI 12.7 had the Hand 2 <= 2.6.0 online upgrade regression.
             observed = failed or (report if not check['returncode'] else None)
             current = observed and observed['current']
-            if modern and expected_type == 'wuji_hand_2' and current and tuple(map(int,current.split('.'))) <= (2,6,0):
+            if (modern and component['version'] == '2026.12.7' and expected_type == 'wuji_hand_2'
+                    and current and tuple(map(int,current.split('.'))) <= (2,6,0)):
                 with self.lock:
                     self.state.update(compatibility_issue='hand2_legacy_firmware', current_version=current,
                                       checked_at=self._now(), check_observation=failed)
@@ -562,7 +563,8 @@ class FirmwareService:
         try:
             # The exact CLI and server inventory are rechecked immediately before
             # launch, after obtaining the shared reservation.
-            if _identity(self.cli_identity()) != preview['cli'] or self._preview_device(preview) != device:
+            component = self.cli_identity()
+            if _identity(component) != preview['cli'] or self._preview_device(preview) != device:
                 self._finish('failed', '设备或官方 CLI 已变化 / Device or official CLI changed')
                 return
             archive = preview.get('archive')
@@ -570,6 +572,18 @@ class FirmwareService:
                 raise ValueError('Official package changed before launch')
             argv = ['upgrade', '--sn', device['sn']]
             if archive is not None:argv += ['--file', archive['path']]
+            elif isinstance(component, dict) and component.get('version') == '2026.12.21':
+                # The official dry run can download a package. Do it only on
+                # explicit opening of the upgrade, never during a version check.
+                from device_versions import matches_firmware_preflight
+                with self.lock:self.state.update(phase='preparing')
+                report = self._query([*argv, '--dry-run', '--json'])
+                with self.lock:self.state['preflight_report'] = report
+                if report['returncode'] or not matches_firmware_preflight(report['stdout'], preview['checked_device']):
+                    raise FirmwareNotStarted('官方预检未通过或版本已变化，请查看详情并重新检查 / Official preflight failed or versions changed. Review details and check again.')
+                if _identity(self.cli_identity()) != preview['cli'] or self._preview_device(preview) != device:
+                    raise FirmwareNotStarted('设备或官方 CLI 已变化 / Device or official CLI changed')
+                with self.lock:self.state.update(phase='upgrading')
             limit = dict(deadline=preview['deadline']) if self.refresh_device is not None and archive is None else {}
             attempted = True
             value = self.executor(argv, mutating=True,
@@ -605,7 +619,7 @@ class FirmwareService:
             else:self._verify_upgrade(device, preview)
         except Exception as error:
             if isinstance(error, FirmwareNotStarted):attempted = False
-            if isinstance(error, FirmwareWriterUnconfirmed):attempted = True
+            if isinstance(error, (FirmwareWriterUnconfirmed, ReadOnlyQueryUnconfirmed, _UnconfirmedProcess)):attempted = True
             self._finish('unknown' if attempted else 'failed',
                          '固件升级结束状态未确认，请核验设备 / Firmware completion is unconfirmed; verify the device' if attempted else str(error)[:800],
                          unknown=attempted)

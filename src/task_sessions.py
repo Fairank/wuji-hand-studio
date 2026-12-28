@@ -223,7 +223,7 @@ class TaskSessions:
                               page='glove', source='sdk', session=glove.get('session_id')))
         reported = object_value(viewer.get('reported_device'))
         native_sn = serial(reported.get('sn') or reported.get('serial'))
-        if (viewer.get('backend') == 'windows_native' and viewer.get('active') is True
+        if (viewer.get('backend') in ('windows_native','macos_native') and viewer.get('active') is True
                 and viewer.get('phase') == 'running' and native_sn):
             kind = 'glove' if 'glove' in str(reported.get('kind') or reported.get('type') or reported.get('model')).lower() or native_sn.startswith('WG') else 'hand'
             found.append(dict(kind=kind, hand=native_sn if kind == 'hand' else None,

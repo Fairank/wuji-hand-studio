@@ -55,8 +55,24 @@
  $('pe-amplitude').value=amplitude.value;
  $('pe-amplitude').onchange=()=>{amplitude.value=$('pe-amplitude').value;amplitude.dispatchEvent(new Event('change',{bubbles:true}));};
  amplitude.addEventListener('change',()=>{$('pe-amplitude').value=amplitude.value;});
- $('pe-clear').onchange=()=>{$('trial-clear').checked=$('pe-clear').checked;$('trial-clear').dispatchEvent(new Event('change',{bubbles:true}));update();};
- $('trial-clear').addEventListener('change',()=>{$('pe-clear').checked=$('trial-clear').checked;update();});
+ // A playlist confirmation belongs to one hand, settings snapshot and start.
+ // It never checks the separate trial control, even when both views are open.
+ const clearance=$('pe-clear');
+ let confirmed=null,runHand=null;
+ function handScope(s){
+  const h=s?.hardware,p=h?.commissioning_policy;
+  if(s?.connection!=='connected'||s.stale!==false||typeof s.csrf!=='string'||!s.csrf||
+     typeof s.device_id!=='string'||!s.device_id||!Number.isSafeInteger(s.session_generation)||s.session_generation<0||
+     !['hand2_left','hand2_right'].includes(s.device_profile?.id))return null;
+  return JSON.stringify([s.csrf,s.device_id,s.session_generation,s.device_profile.id,s.latest?.control_mode,
+   h?.control_mode,h?.effort_unit,h?.torque_limit_Nm,p?.kp,p?.kd,p?.current_limit_A,p?.torque_limit_Nm]);
+ }
+ function disarm(){confirmed=null;clearance.checked=false;}
+ clearance.onchange=()=>{
+  confirmed=clearance.checked&&!clearance.disabled&&mode==='hardware'&&!locked()&&!blocker()?handScope(state):null;
+  update();
+ };
+ for(const event of ['demonstration-profile','demonstration-target'])window.addEventListener(event,()=>{disarm();update();});
  for(const m of ['preview','hardware'])$('pe-mode-'+m).onclick=()=>{if(locked())return;mode=m;error='';update();};
  function blocker(){
   if(loadError)return t('动作目录暂不可用，请重试。','The routine catalog is unavailable. Retry loading it.');
@@ -65,18 +81,29 @@
   if(state.hardware?.active!==false||state.glove?.busy)return t('请先结束当前实机动作或手套会话。','Finish the current hand action or glove session first.');
   if(mode==='preview')return '';
   if(state?.connection!=='connected')return t('关闭节目单后，在展示页选择实机目标，再点「连接灵巧手」。','Close the playlist, choose a physical hand on Hand demonstrations, then select Connect hand.');
-  if(state?.stale)return t('正在等待最新设备反馈。','Waiting for fresh device feedback.');
+  if(state.stale!==false)return t('正在等待最新设备反馈。','Waiting for fresh device feedback.');
   if(state?.device_profile?.generation!=='hand2')return t('当前节目单实机播放支持二代手。','Playlist playback on hardware supports Hand 2.');
-  if(!$('pe-clear').checked)return t('确认工作区已清空后，即可开始。','Confirm that the workspace is clear to start.');
+  const demo=window.WujiDemonstration,h=state.hardware;
+  if(!handScope(state)||demo?.profile?.()!==state.device_profile.id||demo?.selectedHand?.()!==state.device_id||
+     demo.connectionMatches&&demo.connectionMatches(state)!==true)
+   return t('请在展示页选择当前连接的手型和设备。','Select the connected model and device in Hand demonstrations.');
+  const control=window.WujiJointFeedback?.control?.(state.latest,state.device_profile.id,h);
+  if(control?.blocked)return control.blocked;
+  if(state.recording?.active)return t('请先结束采集。','Finish recording first.');
+  if(!control?.mode||h.trial_ready!==true||h.start_pending||$('trial-clear').disabled||state.unconfirmed_devices?.length)
+   return t('请在展示页核对实机试运行状态。','Check hardware trial readiness in Hand demonstrations.');
   return '';
  }
  function update(){
   const active=!!state?.program?.active,busy=locked();
   if(active&&['preview','hardware'].includes(state.program.mode))mode=state.program.mode;
-  const reason=blocker();
+  let reason=blocker();
   $('wb-program-count').textContent=t(`${entries.length} 个动作`,`${entries.length} routines`);
   rows.setDisabled(busy);
   for(const el of program.querySelectorAll('.pe-settings input,.pe-settings select,.pe-mode button'))el.disabled=busy;
+  clearance.disabled=busy||mode!=='hardware'||!!reason;
+  if(clearance.disabled||!clearance.checked||!confirmed||confirmed!==handScope(state))disarm();
+  if(mode==='hardware'&&!reason&&!confirmed)reason=t('确认工作区已清空后，即可开始。','Confirm that the workspace is clear to start.');
   $('wb-repeats').disabled=busy||$('pe-forever').checked;
   $('pe-random').hidden=$('wb-order').value!=='shuffle';
   $('wb-seed').disabled=busy||$('wb-order').value!=='shuffle';
@@ -126,7 +153,9 @@
   const scoped=['program_pause','program_resume','program_stop'].includes(name),expected=state?.program?.run_id;
   if(scoped){if(typeof expected!=='string'||!expected)return;payload={...payload,expected_run:expected};}
   const own=++commandRevision,epoch=serviceEpoch;let response=null;pending=true;error='';if(name==='program_start')runEpoch++;update();
-  try{const v=await request(name,payload);if(own!==commandRevision)return;response=v;if(epoch!==serviceEpoch)return;if(v.program_lease){lease=v.program_lease;runId=typeof v.program_run_id==='string'?v.program_run_id:null;}if(name==='program_stop'){lease=null;runId=null;runEpoch++;starting=false;}
+  try{const v=await request(name,payload);if(own!==commandRevision)return;response=v;if(epoch!==serviceEpoch)return;
+   if(name==='program_start'&&state?.program?.run_id!==expected&&state?.program?.run_id!==v.program_run_id)return;
+   if(v.program_lease){lease=v.program_lease;runId=typeof v.program_run_id==='string'?v.program_run_id:null;}if(name==='program_stop')releaseRun();
    if(name==='program_start'){starting=state?.program?.run_id!==runId||state?.program?.active!==true;$('mode-'+payload.mode)?.click();sheet?.close();}
   }catch(e){if(own===commandRevision)error=e.message;}finally{
    if(own===commandRevision){
@@ -134,19 +163,30 @@
      // Only a poll begun after the command can unlock its next control. Stop
      // supersedes a pending pause/resume and owns the final reconciliation.
      const current=await window.WujiConnection.refresh();if(own!==commandRevision)return;
-     if(!current)throw Error(t('暂时无法核对节目单状态，请稍后重试。','Playlist status is unavailable. Retry shortly.'));
-     state=current;uncertain=false;
+     // refresh() publishes console-state first. A late return cannot replace that state.
+     if(!current||!state||current.csrf!==state.csrf||current.program?.run_id!==state.program?.run_id||
+        runHand&&runHand!==handScope(current))throw Error(t('暂时无法核对节目单状态，请稍后重试。','Playlist status is unavailable. Retry shortly.'));
+     uncertain=false;
      if(epoch!==serviceEpoch&&name==='program_start'&&response?.program_lease){if(current.program?.active===true&&current.program.run_id===response.program_run_id){lease=response.program_lease;runId=response.program_run_id;starting=false;}else if(current.program?.run_id!==response.program_run_id)error=t('节目单已切换，请核对当前播放后重试。','The playlist changed. Check the current run and retry.');}
      if(scoped&&!error&&current.program?.run_id!==expected)error=t('节目单已切换，请核对当前播放后重试。','The playlist changed. Check the current run and retry.');
     }catch(e){if(own===commandRevision){uncertain=true;error=error||e.message;}}
-    if(own===commandRevision){pending=false;update();}
+    if(own===commandRevision){pending=false;if(!lease)runHand=null;update();}
    }
   }
  }
  function start(target){
-  if(locked()||blocker())return;
+  update();
+  if(target!==mode||locked()||blocker()||target==='hardware'&&!confirmed)return;
   for(const id of ['wb-repeats','wb-seed'])if(!$(id).disabled&&!$(id).reportValidity())return;
-  command('program_start',{mode:target,plan:plan(),amplitude:target==='hardware'?Number(amplitude.value||1):1,workspace_clear:target==='hardware'&&!!$('trial-clear').checked});
+  const physical=target==='hardware',payload={mode:target,plan:plan(),amplitude:physical?Number(amplitude.value||1):1,workspace_clear:physical};
+  if(physical){
+   payload.expected_profile=state.device_profile.id;
+   payload.expected_serial=state.device_id;
+   payload.expected_generation=state.session_generation;
+   if(state.hardware.control_mode)payload.expected_control_mode=state.hardware.control_mode;
+  }
+  runHand=physical?confirmed:null;
+  command('program_start',payload);
  }
  $('wb-program-preview').onclick=()=>start('preview');$('wb-program-hardware').onclick=()=>start('hardware');
  $('wb-program-pause').onclick=()=>command(state?.program?.paused?'program_resume':'program_pause');
@@ -155,7 +195,8 @@
  // Identify both the issued lease and its public run before accepting a late
  // heartbeat result. A fresh, exact-run end state is the only completion proof.
  const ended=(value,id)=>!!id&&value?.program?.run_id===id&&value.program.active===false;
- function releaseRun(){lease=null;runId=null;runEpoch++;starting=false;}
+ function releaseRun(){lease=null;runId=null;runHand=null;runEpoch++;starting=false;}
+ function retireCommands(){commandRevision++;pending=false;releaseRun();}
  let beating=null;setInterval(async()=>{
   if(!lease||!state?.csrf||beating?.epoch===runEpoch)return;
   const beat={lease,id:runId,epoch:runEpoch,service:serviceEpoch};beating=beat;
@@ -167,15 +208,31 @@
     const r=await fetch('/api/state',{cache:'no-store',signal:AbortSignal.timeout(2500)});
     const value=r.ok?await r.json():null;
     if(!current())return;
-    if(ended(value,beat.id)){state=value;releaseRun();update();return;}
+    if(value?.csrf===state?.csrf&&ended(value,beat.id)){releaseRun();update();return;}
    }catch{}
    if(!current())return;
-   lease=null;starting=false;error=e.message;update();
+   releaseRun();error=e.message;update();
   }finally{if(beating===beat)beating=null;}
  },250);
- window.addEventListener('pagehide',()=>{if(lease)request('program_stop').catch(()=>{});});
- window.addEventListener('console-state',e=>{state=e.detail;uncertain=false;if(runId&&state?.program?.run_id!==runId)releaseRun();else if(runId&&state?.program?.run_id===runId){if(state.program.active===true)starting=false;else if(ended(state,runId)&&!pending)releaseRun();}update();});
- window.addEventListener('console-offline',()=>{serviceEpoch++;state=null;uncertain=true;update();});
+ window.addEventListener('pagehide',()=>{
+  if(lease&&runId&&state?.program?.active&&state.program.run_id===runId)request('program_stop',{expected_run:runId}).catch(()=>{});
+  retireCommands();disarm();
+ });
+ window.addEventListener('console-state',e=>{
+  const next=e.detail;
+  if((state&&state.csrf!==next?.csrf)||(runHand&&runHand!==handScope(next)))retireCommands();
+  state=next;uncertain=false;
+  if(runId&&state?.program?.run_id!==runId)releaseRun();
+  else if(runId&&state.program.active===true)starting=false;
+  else if(ended(state,runId)&&!pending)releaseRun();
+  update();
+ });
+ window.addEventListener('console-offline',e=>{
+  // Starting a run changes task ownership. Only that revalidation can bridge a
+  // pending reply, after the fresh poll above confirms the identical run.
+  if(e.detail?.task_scope!==true)retireCommands();
+  serviceEpoch++;state=null;uncertain=true;update();
+ });
  function labels(){
   const text={
    'pe-queue-title':['动作列表','Routines'],'pe-add-label':['添加动作','Add a routine'],'wb-dance-add-button':['添加','Add'],'wb-dance-all':['补齐全部动作','Add missing routines'],'pe-autosave':['编辑自动保存','Edits saved automatically'],

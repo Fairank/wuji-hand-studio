@@ -19,6 +19,7 @@
  const notice=make('p','di-notice',root);notice.id='di-notice';notice.setAttribute('role','status');notice.setAttribute('aria-live','polite');
  const selectedArea=make('section','di-selected',root),selectionCopy=make('div','di-selection-copy',selectedArea),selectionTitle=make('strong','',selectionCopy),selectionNote=make('span','',selectionCopy),actions=make('div','di-actions',selectedArea);
  actions.id='di-maintenance-actions';
+ const selectionHelp=make('span','cg-selection-help',selectionCopy);
  const buttons={};for(const mode of ['hand','official','preview','calibration']){const button=make('button',mode==='official'?'primary':'',actions);button.type='button';button.dataset.use=mode;button.onclick=event=>{if(event?.detail>1)return;use(mode);};buttons[mode]=button;}
  const handDisconnect=make('button','',actions);handDisconnect.id='di-hand-disconnect';handDisconnect.type='button';handDisconnect.hidden=true;handDisconnect.onclick=()=>disconnectHand();
  const useStatus=make('p','di-use-status',selectedArea);useStatus.setAttribute('role','status');useStatus.setAttribute('aria-live','polite');
@@ -96,6 +97,19 @@
   if(activeSerial&&filter!=='all'&&selected()?.kind!==filter){
    activeSerial='';consumerError='';render();informSelection();
   }else render();
+ }
+ // Quick search moves focus only. Explicit radio activation owns the selection.
+ function locate(serial){
+  if(!online||destroyed||!serial||typeof serial!=='string')return false;
+  const item=rows().find(row=>sn(row)===serial);
+  if(!item)return false;
+  if(filter!=='all'&&filter!==item.kind)setFilter('all');
+  if(location.hash!=='#home'){location.hash='#home';window.WujiWorkspace?.showPage?.();}
+  const entry=cards.get(serial);if(!entry)return false;
+  if(entry.radio.disabled)entry.card.tabIndex=-1;
+  (entry.radio.disabled?entry.card:entry.radio).focus?.({preventScroll:true});
+  entry.card.scrollIntoView?.({block:'nearest',inline:'nearest'});
+  return true;
  }
  function select(serial){
   if(!serial){
@@ -259,6 +273,11 @@
   discoveryState.title=completed?t('上次查找结束于 ','Last checked at ')+new Date(completed).toLocaleTimeString(window.WujiLocale?.lang==='en'?'en-US':'zh-CN'):'';
   for(const entry of statRows){setText(entry.value,String(all.filter(d=>d.kind===entry.kind&&d.side===entry.side).length));setText(entry.label,t((entry.side==='left'?'左':'右')+(entry.kind==='hand'?'灵巧手':'手套'),(entry.side==='left'?'Left ':'Right ')+(entry.kind==='hand'?'hand':'glove')));}
   filters.setAttribute('aria-label',t('筛选设备','Filter devices'));for(const button of filterButtons){setText(button,button.dataset.filter==='all'?t('全部','All'):button.dataset.filter==='hand'?t('灵巧手','Hands'):t('手套','Gloves'));button.setAttribute('aria-pressed',String(button.dataset.filter===filter));}
+  for(const button of filterButtons){
+   const kind=button.dataset.filter,count=String(kind==='all'?all.length:all.filter(item=>item.kind===kind).length);
+   if(button.dataset.count!==count)button.dataset.count=count;
+   button.setAttribute('aria-label',button.textContent+' '+count);
+  }
   const blocked=!busy&&inventory?.scan_allowed===false?(inventory.blocked_reason||t('当前环境暂不能查找，请检查官方组件和控制环境。','Discovery is unavailable in the current environment. Check official components and the controller setup.')):'',error=localError||inventory?.error||(busy?lastScanError:'');
   const conflictingIp=all.some(item=>fresh(item)&&addressConflict(item));
   const ipNotice=conflictingIp?t('有设备使用相同 IP 地址。请为它们设置不同地址后重新查找。','Some devices share an IP address. Give them distinct addresses, then find devices again.'):'';
@@ -271,7 +290,8 @@
    icon.hidden=true;icon.replaceChildren();icon.dataset.kind=item.kind||'unknown';
    const owner=ownerLabel(item),ipConflict=fresh(item)&&addressConflict(item)?t('IP 地址冲突','IP address conflict'):'';
    setText(name,deviceName(item));setText(meta,sideLabel(item)+(item.side_source==='serial_hint'?t(' · 待核对',' · Unverified'):'')+(owner&&ipConflict?' · '+ipConflict:'')+(owner&&!fresh(item)?t(' · 发现记录已过期',' · Discovery record expired'):''));setText(identity,serial);
-   setText(status,owner||ipConflict||(item.pending_review===true?t('待复查','Awaiting rediscovery'):!fresh(item)?t('已过期','Stale'):item.kind==='unknown'?t('待识别','Unidentified'):item.selectable!==true?t('暂不可用','Unavailable'):t('已发现','Discovered')));status.dataset.state=owner?'busy':ipConflict||item.pending_review===true||!fresh(item)||item.kind==='unknown'?'muted':'ready';
+   const unavailable=item.selectable!==true||item.conflict===true;
+   setText(status,owner||ipConflict||(item.pending_review===true?t('待复查','Awaiting rediscovery'):!fresh(item)?t('已过期','Stale'):item.kind==='unknown'?t('待识别','Unidentified'):unavailable?t('暂不可用','Unavailable'):t('已发现','Discovered')));status.dataset.state=owner?'busy':ipConflict||unavailable||item.pending_review===true||!fresh(item)||item.kind==='unknown'?'muted':'ready';
    const calibration=calibrationOwner();calibrationLink.hidden=calibration?.serial!==serial;setText(calibrationLink,t('查看标定','View calibration'));
    if(list.children[index]!==card)list.insertBefore(card,list.children[index]||null);
   }
@@ -292,6 +312,12 @@
   const currentHand=mainHand();setText(handDisconnect,currentHand?.recovery?t('结束反馈任务','Close feedback task'):t('断开','Disconnect'));handDisconnect.hidden=!currentHand||!hasSelection||row.kind!=='hand'||sn(row)!==currentHand.serial;handDisconnect.disabled=using||globalBusy||busy||!handDisconnectable();
   buttons.calibration.hidden=!hasSelection||row.kind!=='glove';buttons.calibration.disabled=!canConnect;
   selectedArea.hidden=!hasSelection;
+  const help=hasSelection&&!using&&!consumerError&&!globalBusy&&window.WujiConnectionGuide?.selection({
+   kind:row.kind,canConnect,owner:!!selectedOwner,firstGeneration:row.generation==='hand1',
+   staleFeedback:handView&&consoleState?.connection==='connected'&&consoleState.device_id===sn(row)&&consoleState.stale!==false,
+   interrupted:row.cleanup_only===true,canDisconnect:!handDisconnect.hidden&&!handDisconnect.disabled,
+  });
+  setText(selectionHelp,help||'');selectionHelp.hidden=!help;
   const preparing={official:['正在准备官方画面…','Preparing official view…'],preview:['正在打开遥操作…','Opening teleoperation…'],hand:['正在连接所选灵巧手反馈…','Connecting the selected hand feedback…'],'hand-view':['正在打开灵巧手展示…','Opening the hand demonstration…'],calibration:['正在打开所选手套的标定设置…','Opening calibration settings for the selected glove…'],disconnect:['正在断开所选灵巧手反馈…','Disconnecting the selected hand feedback…']};
   setText(useStatus,noticeText(consumerError)||(using&&preparing[pendingMode]?t(...preparing[pendingMode]):''));useStatus.hidden=!useStatus.textContent;useStatus.dataset.error=String(!!consumerError);
   setText(advancedLabel,t('高级连接设置','Advanced connection settings'));setText(advancedNote,t('手动地址与兼容选项','Manual addresses and compatibility options'));advanced.hidden=!advancedBody.children.length;
@@ -411,7 +437,7 @@
   },
   mount(target){if(target){if(root.parentElement!==target)target.append(root);}else if(root.previousSibling!==anchor)anchor.after(root);render();visibilityChanged();},
   canLocate(serial){return !using&&!window.WujiConnectionSwitch?.busy()&&usable(rows().find(row=>sn(row)===serial));},
-  select,refresh,findMore,scan:()=>scan(true),snapshot:()=>inventory?JSON.parse(JSON.stringify(inventory)):null,
+  select,locate,refresh,findMore,scan:()=>scan(true),snapshot:()=>inventory?JSON.parse(JSON.stringify(inventory)):null,
   pauseDiscovery(reason){if(typeof reason!=='string'||!reason)return;const changed=!discoveryHolds.has(reason);discoveryHolds.add(reason);if(changed)render();},
   resumeDiscovery(reason){if(discoveryHolds.delete(reason)){render();schedule(0);}},
   show(kind='all'){setFilter(['hand','glove'].includes(kind)?kind:'all');location.hash='#home';window.WujiWorkspace.showPage();render();schedule(0);scanButton.focus();},

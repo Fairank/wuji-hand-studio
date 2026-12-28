@@ -33,11 +33,9 @@
   function adapterSelected(){
     const adapter=choice.value&&current?.candidates?.find(a=>a.id===choice.value);
     if(!adapter)return null;
-    // The Windows bridge supplies a concrete endpoint and setup type. macOS
-    // uses a separate interface-name-only API for Ethernet aliases.
-    if(current.platform!=='macos'&&(!Array.isArray(current.network_targets)||!current.network_targets.includes(selectedTarget)||
+    if(!Array.isArray(current.network_targets)||!current.network_targets.includes(selectedTarget)||
        !Number.isInteger(adapter.index)||adapter.index<1||!['address','route'].includes(adapter.setup_kind)||
-       typeof current.target!=='string'||!current.target))return null;
+       typeof current.target!=='string'||!current.target)return null;
     return adapter;
   }
   function showCandidates(next){
@@ -140,7 +138,7 @@
     const args=networkArgs(),adapter=adapterSelected(),own={scope:context(),revision};manual=own;const owns=()=>manual===own&&own.revision===revision&&own.scope===context();
     busy=true;errorText='';render();
     try{
-      const setup=current.platform==='macos'?args:[args[0],selectedTarget,adapter.index,adapter.setup_kind,current.target];
+      const setup=[args[0],selectedTarget,adapter.index,adapter.setup_kind,current.target];
       await window.pywebview.api.configure_device_network(adapter.id,...setup);
       if(!owns())return;
       for(let n=0;n<90;n++){await new Promise(r=>setTimeout(r,1000));if(!owns())return;const value=await window.pywebview.api.network_status(...args);if(!owns())return;showCandidates(value);current=value;render();if(current.setup?.state!=='pending')break;}
@@ -153,10 +151,6 @@
   },async prepare(value){
     const result=await refresh();if(!result||!['wsl','macvm'].includes(mode)||result.code==='usb_device')return value;
     if(result.setup?.state==='pending')throw Error(en()?'System network setup is still running.':'系统仍在配置网络，请稍候。');
-    if(mode==='macvm'&&result.code==='subnet_mismatch'&&result.candidates?.length===1){
-      const configured=await window.pywebview.api.configure_device_network(result.candidates[0].id,address());
-      if(configured.code==='subnet_ready')return value;
-    }
     if(result.code!=='subnet_ready')throw Error(Object.hasOwn(copy,result.code)?t(...copy[result.code]):t('请重新检查设备网络。','Check the device network again.'));return value;
   }};
   window.addEventListener('console-state',event=>{

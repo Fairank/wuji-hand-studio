@@ -23,11 +23,19 @@ def interpreter_facts():
 
 def _missing_api(sdk, version):
     required = _APIS
+    missing = []
     # Older image proofs remain usable during an upgrade and rollback. Modern
     # packages must provide the typed API used for Glove 1.3 identification.
-    if re.fullmatch(r'20[0-9]{2}\.[0-9]{1,2}\.[0-9]{1,2}', version) and tuple(map(int, version.split('.'))) >= (2026, 12, 7):
+    date = tuple(map(int, version.split('.'))) if re.fullmatch(r'20[0-9]{2}\.[0-9]{1,2}\.[0-9]{1,2}', version) else ()
+    if date >= (2026, 12, 7):
         required = dict(_APIS, WujiGlove=(*_APIS['WujiGlove'], 'hw_version'), HwVersionResource=('get',))
-    missing = []
+    if date >= (2026, 12, 21):
+        required.update(WujiHand2=(*_APIS['WujiHand2'], 'control_mode', 'describe_error'),
+                        ControlModeResource=('get',))
+        for member, code in (('Mit', 1), ('Unavailable', 255)):
+            value = getattr(getattr(sdk, 'ControlMode', None), member, None)
+            if isinstance(value, bool) or value != code:
+                missing.append('ControlMode.' + member)
     for owner, members in required.items():
         cls = getattr(sdk, owner, None)
         if cls is None:
@@ -73,9 +81,8 @@ def probe_runtime():
     return result
 
 
-def verify_proof(proof,expected):
-    from sdk_release import validate_requirement
-    expected=validate_requirement(expected)
+def verify_import(proof):
+    """Check the interpreter, imports and API independently of release selection."""
     if (not isinstance(proof,dict) or type(proof.get('proof_version')) is not int or proof.get('proof_version')!=PROOF_VERSION
             or proof.get('available') is not True or proof.get('api_compatible') is not True
             or proof.get('platform')!='linux' or proof.get('implementation')!='cpython'
@@ -84,6 +91,13 @@ def verify_proof(proof,expected):
             or any(not isinstance(key,str) or not isinstance(value,str) or not re.fullmatch(r'[0-9a-f]{64}',value) for key,value in proof.get('native_sha256',{}).items())
             or not proof.get('executable') or not proof.get('import_path')):
         raise ValueError('控制端未通过 SDK 检查，请在设置中修复组件；外部控制端需更新官方 SDK / Repair SDK components in Settings or update the external controller SDK')
+    return dict(proof)
+
+
+def verify_proof(proof,expected):
+    from sdk_release import validate_requirement
+    expected=validate_requirement(expected)
+    proof=verify_import(proof)
     if proof.get('version')!=expected['version']:
         raise ValueError('控制端 SDK 不是已核定的官方稳定版 '+expected['version']+'，请在设置中更新组件；外部控制端需更新对应 Python 环境 / Update the actual controller SDK environment to '+expected['version'])
     return dict(proof)

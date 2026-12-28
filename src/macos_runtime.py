@@ -4,6 +4,8 @@ import json
 import os
 import platform
 from pathlib import Path, PurePosixPath
+import re
+import secrets
 import shutil
 import subprocess
 import sys
@@ -54,7 +56,10 @@ def command(*parts):
 
 
 def run(*parts, timeout=30):
-    p = subprocess.run(command(*parts), env=env(), capture_output=True,
+    argv = command(*parts)
+    # Recheck the executable before even listing a previously verified VM.
+    _verify_file(payload(), 'lima/bin/limactl', manifest()['files'].get('lima/bin/limactl'))
+    p = subprocess.run(argv, env=env(), capture_output=True,
                        text=True, encoding='utf-8', errors='replace', timeout=timeout)
     if p.returncode:
         raise RuntimeError((p.stderr or p.stdout)[-900:])
@@ -73,57 +78,140 @@ def status():
         result['installed'] = (ROOT / 'lima' / NAME / 'lima.yaml').is_file()
         if marker.is_file() and result['installed']:
             saved = json.loads(marker.read_text(encoding='utf-8'))
-            result.update(ready=saved.get('payload_id') == m['payload_id'],
-                          runtime_version=m['payload_id'], sdk_version=m['sdk_version'])
-    except (OSError, ValueError, KeyError) as e:
+            owner = json.loads((ROOT / 'owner.json').read_text(encoding='utf-8'))
+            ready = (result['supported'] and owner.get('product') == NAME
+                     and saved.get('payload_id') == m['payload_id'] and saved.get('verified') is True
+                     and saved.get('cli_version') == m['cli_version']
+                     and _version(saved.get('sdk_version')) >= _version(m['sdk_version']))
+            result.update(ready=ready, runtime_version=saved.get('payload_id'),
+                          sdk_version=saved.get('sdk_version'), cli_version=saved.get('cli_version'))
+    except (OSError, ValueError, KeyError, AttributeError) as e:
         result.update(bundled=False, error=str(e))
     return result
+
+
+def _version(value):
+    from sdk_release import stable_version
+    return tuple(map(int, stable_version(value).split('.')))
+
+
+def _verify_file(root, name, digest):
+    path = root / name
+    if path.is_symlink() or not path.resolve().is_relative_to(root.resolve()) or not path.is_file():
+        raise ValueError('Invalid runtime payload path')
+    with path.open('rb') as stream:
+        if hashlib.file_digest(stream, 'sha256').hexdigest() != digest:
+            raise ValueError('Runtime integrity check failed: ' + name)
 
 
 def verify_payload():
     root, m = payload(), manifest()
     if m['arch'] != 'aarch64':
         raise ValueError('Wrong Linux image architecture')
+    _version(m['sdk_version'])
+    wheel = 'wuji_sdk-' + m['sdk_version'] + '-cp312-cp312-manylinux_2_17_aarch64.manylinux2014_aarch64.whl'
+    if (m.get('sdk_wheel') != wheel
+            or not {wheel, 'wuji-cli.tar.gz', m['image'], 'lima/bin/limactl'} <= m['files'].keys()):
+        raise ValueError('Missing verified Mac SDK, CLI, Linux image or Lima executable')
     for name, digest in m['files'].items():
-        path = (root / name).resolve()
-        if not path.is_relative_to(root.resolve()) or not path.is_file():
-            raise ValueError('Invalid runtime payload path')
-        h = hashlib.sha256()
-        with path.open('rb') as stream:
-            for block in iter(lambda: stream.read(1024 * 1024), b''):
-                h.update(block)
-        actual = h.hexdigest()
-        if actual != digest:
-            raise ValueError('Runtime integrity check failed: ' + name)
+        _verify_file(root, name, digest)
     return m
 
 
 def configuration(root, m):
     """JSON is also valid YAML. No home mount, agent forwarding or Docker daemon."""
+    # Provision explicitly after an install request. A persistent system
+    # provision step could replay an obsolete SDK installer on every boot.
     return dict(vmType='vz', arch='aarch64', cpus=2, memory='2GiB', disk='12GiB',
                 images=[dict(location=str(root / m['image']), arch='aarch64',
                              digest='sha256:' + m['files'][m['image']])],
                 mounts=[dict(location=str(ROOT / 'controller'), mountPoint=AGENT, writable=True)],
                 mountType='virtiofs', networks=[dict(vzNAT=True)],
                 containerd=dict(system=False, user=False),
-                ssh=dict(loadDotSSHPubKeys=False, forwardAgent=False, forwardX11=False),
-                provision=[dict(mode='system', script=(RESOURCE / 'macos_provision.sh').read_text(encoding='utf-8'))])
+                ssh=dict(loadDotSSHPubKeys=False, forwardAgent=False, forwardX11=False))
 
 
-def _stage_controller():
-    target = ROOT / 'controller'
-    target.mkdir(parents=True, exist_ok=True)
+def _deploy_controller():
+    from controller_bundle import ensure_version
     source = RESOURCE / 'controller-source'
-    if not source.is_dir():
+    if not source.is_dir() and not getattr(sys, 'frozen', False):
         source = RESOURCE
-    for path in source.iterdir():
-        if path.is_file() and path.suffix in ('.py', '.json') and not path.name.startswith('test_'):
-            if path.name == 'motion_parameters.py' and (target / path.name).exists():
-                continue
-            shutil.copy2(path, target / path.name)
-    for name in ('assets', 'official_data'):
-        shutil.copytree(RESOURCE / name, target / name, dirs_exist_ok=True)
-    shutil.copy2(payload() / 'wuji-cli.tar.gz', target / 'wuji-cli.tar.gz')
+    for name in ('agent_bootstrap.py', 'console_agent.py', 'sdk_runtime.py'):
+        if not (source / name).is_file():
+            raise ValueError('Controller source missing: ' + name)
+    with Files() as remote:
+        return ensure_version(source, remote, asset_root=RESOURCE)
+
+
+def _stage_controller(m):
+    controller = _deploy_controller()
+    with Files() as remote:
+        for name in ('wuji-cli.tar.gz', m['sdk_wheel'], 'macos_provision.sh'):
+            source = (RESOURCE if name == 'macos_provision.sh' else payload()) / name
+            digest = hashlib.sha256(source.read_bytes()).hexdigest() if name == 'macos_provision.sh' else m['files'][name]
+            target = remote.path(AGENT + '/' + name)
+            pending = target.with_name(name + '.' + secrets.token_hex(8) + '.partial')
+            try:
+                with source.open('rb') as incoming, pending.open('xb') as outgoing:
+                    shutil.copyfileobj(incoming, outgoing)
+                with pending.open('rb') as stream:
+                    if hashlib.file_digest(stream, 'sha256').hexdigest() != digest:
+                        raise ValueError('Transferred runtime component does not match: ' + name)
+                pending.replace(target)
+            finally:
+                pending.unlink(missing_ok=True)
+    return controller
+
+
+def _guest(argv, timeout):
+    p = subprocess.run(args(argv), env=env(), capture_output=True, text=True,
+                       encoding='utf-8', errors='replace', timeout=timeout)
+    if p.returncode:
+        raise RuntimeError('Linux controller setup failed: ' + (p.stderr or p.stdout)[-700:])
+    return p.stdout
+
+
+def _sdk_version(proof):
+    from sdk_runtime import verify_import
+    verify_import(proof)
+    if (proof.get('machine') != 'aarch64' or proof.get('python_tag') != 'cp312'
+            or proof['executable'] != PYTHON
+            or not PurePosixPath(proof['import_path']).is_relative_to('/opt/hand-workbench-venv/lib')):
+        raise ValueError('Unexpected SDK architecture or interpreter on Mac controller')
+    return proof['version']
+
+
+def _verify_guest(m, controller):
+    code = ('import sys,json;sys.path.insert(0,' + repr(controller) + ');'
+            'import console_agent;from sdk_runtime import probe_runtime;print(json.dumps(probe_runtime()))')
+    output = _guest([PYTHON, '-I', '-B', '-c', code], 60)
+    actual = _sdk_version(json.loads(output))
+    if _version(actual) < _version(m['sdk_version']):
+        raise ValueError('Official SDK is older than the bundled version: ' + actual)
+    cli = _guest(['/usr/bin/env', 'WUJI_NO_UPDATE_CHECK=1', CLI, '--version'], 25)
+    match = re.search(r'\b(20\d{2}\.\d{1,2}\.\d{1,2}(?:[.+-][\w.-]+)?)\b', cli)
+    if not match or match[1] != m['cli_version']:
+        raise ValueError('Official CLI version check failed')
+    return dict(payload_id=m['payload_id'], installed=time.time(), verified=True,
+                sdk_version=actual, cli_version=match[1])
+
+
+def record_sdk(proof):
+    """Refresh only the last verified version after a managed change or recovery."""
+    marker = ROOT / 'runtime-info.json'
+    pending = ROOT / 'runtime-info.pending'
+    with _lock:
+        try:
+            version = _sdk_version(proof)
+            if _version(version) < _version(manifest()['sdk_version']):
+                return
+            saved = json.loads(marker.read_text(encoding='utf-8'))
+            if saved.get('verified') is True and saved.get('sdk_version') != version:
+                pending.write_text(json.dumps(dict(saved, sdk_version=version)), encoding='utf-8')
+                pending.replace(marker)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            # A display cache failure must not undo or obscure guest recovery.
+            return
 
 
 def check_ready():
@@ -131,12 +219,14 @@ def check_ready():
         raise ValueError('请先安装内置控制环境 / Set up the built-in controller first')
 
 
-def ensure_running():
+def ensure_running(*, deploy=False):
     check_ready()
     with _boot_lock:
         records = [json.loads(line) for line in run('list', '--json', NAME).splitlines() if line.strip()]
         if not any(row.get('name') == NAME and row.get('status') == 'Running' for row in records):
             run('start', '--tty=false', NAME, timeout=240)
+        if deploy:
+            return _deploy_controller()
 
 
 def args(command_args, user='workbench'):
@@ -152,12 +242,8 @@ def select():
     from parameter_file import parse_parameters
     parameters = DATA / 'motion_parameters.py'
     if parameters.is_file():
-        source = parameters.read_text(encoding='utf-8-sig')
-        parse_parameters(source)
-        target = Files().path(AGENT + '/motion_parameters.py')
-        staged = target.with_suffix('.pending')
-        staged.write_text(source, encoding='utf-8')
-        staged.replace(target)
+        # Each worker receives a checked parameter snapshot in its environment.
+        parse_parameters(parameters.read_text(encoding='utf-8-sig'))
     save_config(dict(DEFAULT, mode='macvm', agent_directory=AGENT, python=PYTHON, cli=CLI))
 
 
@@ -177,20 +263,27 @@ def start_install():
             if existing.is_file() and (not owner.is_file() or json.loads(owner.read_text()).get('product') != 'hand-workbench'):
                 raise ValueError('An unowned VM occupies the controller directory; it was not changed')
             owner.write_text(json.dumps(dict(product='hand-workbench')), encoding='utf-8')
-            _stage_controller()
+            controller = _stage_controller(m)
             config = ROOT / 'controller.yaml'
             config.write_text(json.dumps(configuration(payload(), m), indent=2), encoding='utf-8')
-            _state['stage'] = 'importing'
-            run('start', '--tty=false', NAME if existing.exists() else '--name=' + NAME,
-                *([] if existing.exists() else [str(config)]), timeout=900)
-            _state['stage'] = 'verifying'
-            p = subprocess.run(args([PYTHON, '-c', 'from wuji_sdk import SdkManager; import console_agent']),
-                               env=env(), capture_output=True, text=True, timeout=45)
-            if p.returncode:
-                raise RuntimeError('Official SDK check failed: ' + p.stderr[-500:])
+            # An interrupted repair must not leave a previous "ready" marker.
+            marker = ROOT / 'runtime-info.json'
             pending = ROOT / 'runtime-info.pending'
-            pending.write_text(json.dumps(dict(payload_id=m['payload_id'], installed=time.time())), encoding='utf-8')
-            pending.replace(ROOT / 'runtime-info.json')
+            if marker.is_file():
+                marker.replace(ROOT / 'runtime-info.previous')
+            _state['stage'] = 'importing'
+            if existing.is_file():
+                records = [json.loads(line) for line in run('list', '--json', NAME).splitlines() if line.strip()]
+                if not any(row.get('name') == NAME and row.get('status') == 'Running' for row in records):
+                    run('start', '--tty=false', NAME, timeout=900)
+                _state['stage'] = 'upgrading'
+            else:
+                run('start', '--tty=false', '--name=' + NAME, str(config), timeout=900)
+            _guest(['sudo', '-n', '--', '/bin/sh', AGENT + '/macos_provision.sh'], 900)
+            _state['stage'] = 'verifying'
+            verified = _verify_guest(m, controller)
+            pending.write_text(json.dumps(verified), encoding='utf-8')
+            pending.replace(marker)
             select()
             _state['stage'] = 'ready'
         except Exception as error:
@@ -208,6 +301,8 @@ def start_install():
 class Files:
     def __init__(self):
         self.root = ROOT / 'controller'
+        if self.root.is_symlink():
+            raise ValueError('Controller directory is redirected')
     def path(self, value):
         p = PurePosixPath(value)
         if not p.is_absolute() or '..' in p.parts or '\\' in str(p) or not p.is_relative_to(AGENT):
@@ -228,13 +323,13 @@ class MacController:
     def __init__(self, config, profile_id):
         from device_profiles import profile
         profile(profile_id)
-        ensure_running()
-        self.agent_directory, self.process = AGENT, None
+        self.agent_directory, self.process = ensure_running(deploy=True), None
         from controller_launch import parameter_environment
         self.parameters_in_launch = True
+        self.recording_session = os.environ.get('WUJI_FLEET_ID','')
         self.agent_command = args(['/usr/bin/env', parameter_environment(), 'WUJI_HAND_PROFILE=' + profile_id,
-                                   'WUJI_SESSION_ID='+os.environ.get('WUJI_FLEET_ID',''),
-                                   'WUJI_MANAGED_RUNTIME=macvm', PYTHON, '-u', AGENT + '/agent_bootstrap.py'])
+                                   'WUJI_SESSION_ID='+self.recording_session,
+                                   'WUJI_MANAGED_RUNTIME=macvm', PYTHON, '-u', self.agent_directory + '/agent_bootstrap.py'])
     def open_sftp(self): return Files()
     def exec_command(self, command_args, timeout=None):
         from local_controller import ReadStream

@@ -29,9 +29,91 @@
   function renderCapture(rec){
     const recording=t(`正在采集 ${labelOf(rec.label)} · ${fmt(rec.elapsed_s,1)} / ${rec.seconds} 秒 · ${rec.frames} 帧`,`Recording ${labelOf(rec.label)} · ${fmt(rec.elapsed_s,1)} / ${rec.seconds} s · ${rec.frames} frames`);
     el('record-progress').textContent=(rec.summary_pending===true?t('采集已停止，录制摘要尚未保存。检查存储后点击“重试保存”。','Capture stopped. The recording summary is not saved. Check storage, then choose Retry save.'):rec.active?recording:t('未在采集 · 可选择任务和时长','Not recording · Choose a task and duration'))+(rawUnconfirmed(rec)?' '+rawWarning():'');
+    if(rec.mcap&&(rec.active||rec.frames>0))el('record-progress').textContent+=' · '+
+      (rec.mcap.status==='complete'?t('MCAP 已录制，请到“记录与回放”查看本机副本。','MCAP recorded. Check Records & replay for the local copy.'):recordingLabel(rec.mcap));
     for(const option of el('annotation').options)if(Object.hasOwn(labels,option.value))option.textContent=labelOf(option.value);
     for(const option of el('duration').options)option.textContent=option.value+' '+t('秒','s');
   }
+  function recordingKey(item){
+    const m=item?.mcap;
+    return m?.available===true&&m.status==='complete'&&Number.isSafeInteger(m.file_size)&&m.file_size>16&&m.file_size<=128*1024*1024&&
+      typeof item.device_id==='string'&&!!item.device_id&&m.device_id===item.device_id&&
+      typeof m.sha256==='string'&&/^[0-9a-f]{64}$/.test(m.sha256)&&typeof item.id==='string'&&/^[0-9a-f]{32}$/.test(item.id)?
+      JSON.stringify([item.id,item.device_id,m.device_id,m.sha256,m.file_size]):null;
+  }
+  function recordingLabel(m){
+    if(m?.status==='recording')return t('MCAP 录制中','MCAP recording');
+    if(m?.copying===true)return t('正在获取 MCAP…','Retrieving MCAP…');
+    if(m?.copy_error===true)return t('MCAP 获取失败，原件保留在控制端。','MCAP retrieval failed. The original remains on the controller.');
+    if(m?.status==='complete'&&m.available===true&&Number.isSafeInteger(m.file_size)&&m.file_size>0)
+      return 'MCAP · '+(m.file_size<1024?m.file_size+' B':m.file_size<1048576?(m.file_size/1024).toFixed(1)+' KiB':(m.file_size/1048576).toFixed(2)+' MiB');
+    const reason=typeof m?.error==='string'&&m.error?' · '+m.error:'';
+    return (m?.status==='error'?t('MCAP 录制失败','MCAP recording failed'):t('MCAP 不可用','MCAP unavailable'))+reason;
+  }
+  async function readRecording(item,signal){
+    const key=recordingKey(item),token=state?.csrf,revision=serviceRevision;
+    function check(){
+      if(!key||!token||!service||signal.aborted||revision!==serviceRevision||state?.csrf!==token||
+        !state.sessions.some(entry=>recordingKey(entry)===key))throw Error(t('记录已变化，请重新选择。','The recording changed. Select it again.'));
+    }
+    check();
+    const response=await fetch('/api/recording?id='+item.id,{headers:{'X-Console-Token':token},cache:'no-store',redirect:'error',signal});
+    check();
+    if(!response.ok)throw Error('HTTP '+response.status);
+    const bytes=await response.arrayBuffer();check();
+    if(bytes.byteLength!==item.mcap.file_size)throw Error(t('文件大小不符','File size mismatch'));
+    const digest=await crypto.subtle.digest('SHA-256',bytes);check();
+    if(Array.from(new Uint8Array(digest),v=>v.toString(16).padStart(2,'0')).join('')!==item.mcap.sha256)
+      throw Error(t('文件校验失败','File verification failed'));
+    return bytes;
+  }
+  const recordingDownloads=new Map();
+  function recordingControls(box,item){
+    const key=recordingKey(item);
+    if(!key)return;
+    const task=recordingDownloads.get(key)||{pending:null,error:''};
+    recordingDownloads.set(key,task);
+    const link=document.createElement('button'),replay=document.createElement('button'),status=document.createElement('p');
+    link.type=replay.type='button';link.className='record-mcap-save';replay.className='record-mcap-replay';
+    status.setAttribute('role','status');replay.textContent=t('回放 MCAP','Replay MCAP');
+    box.classList.add('record-actions');box.append(link,replay,status);
+    task.render=()=>{
+      link.disabled=!!task.pending||!service;
+      link.textContent=task.pending?t('下载中…','Downloading…'):t('下载 MCAP','Download MCAP');
+      replay.hidden=!window.WujiOfflineLab;
+      replay.disabled=!service||!window.WujiOfflineLab?.available();
+      replay.title=replay.disabled?t('请先结束设备会话','End the device session first'):'';
+      status.hidden=!task.error;status.textContent=task.error;
+    };
+    replay.onclick=()=>{
+      if(recordingDownloads.get(key)!==task||replay.disabled)return;
+      window.WujiOfflineLab?.open({serial:item.device_id,read:signal=>readRecording(item,signal),
+        current:()=>recordingDownloads.get(key)===task});
+    };
+    link.onclick=async()=>{
+      if(task.pending||!service||recordingDownloads.get(key)!==task)return;
+      const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),60000);
+      const current=()=>recordingDownloads.get(key)===task&&task.pending===controller;
+      task.pending=controller;task.error='';task.render();
+      try{
+        const bytes=await readRecording(item,controller.signal);
+        if(!current())return;
+        const a=document.createElement('a'),url=URL.createObjectURL(new Blob([bytes],{type:'application/octet-stream'}));
+        a.href=url;a.download='feedback-'+item.id+'.mcap';document.body.append(a);
+        try{a.click();}finally{a.remove();setTimeout(()=>URL.revokeObjectURL(url),30000);}
+      }catch(error){if(current())task.error=t('下载失败，请重试。','Download failed. Retry. ')+error.message;}
+      finally{clearTimeout(timer);if(current()){task.pending=null;task.render();}}
+    };
+    task.render();
+  }
+  function refreshRecordings(){
+    for(const task of recordingDownloads.values())task.render();
+  }
+  window.addEventListener('offline-replay-availability',refreshRecordings);
+  window.addEventListener('console-offline',()=>{
+    for(const task of recordingDownloads.values()){task.pending?.abort();task.render();}
+    recordingDownloads.clear();sessionsKey='';
+  });
   function reportControls(item,unavailable){
     const box=document.createElement('div'),link=document.createElement('a'),status=document.createElement('p'),details=document.createElement('details');
     const summary=document.createElement('summary'),raw=document.createElement('pre');
@@ -77,11 +159,16 @@
   function renderSessions(sessions){
     const key=JSON.stringify([window.WujiLocale?.lang,sessions]);if(key===sessionsKey)return;sessionsKey=key;
     const reports=new Set(sessions.map(item=>item.id));
+    const recordings=new Set(sessions.map(recordingKey));
+    for(const [key,task] of recordingDownloads)if(!recordings.has(key)){task.pending?.abort();recordingDownloads.delete(key);}
     for(const id of reportDownloads.keys())if(!reports.has(id))reportDownloads.delete(id);
     const rows=sessions.map(item=>{const row=document.createElement('div');row.className='session-row';const p=document.createElement('p'),storage=item.workbench_storage,unsaved=storage?.saved===false,memory=storage?.memory_available===true;
       const saving=unsaved?' '+(memory?t('报告未保存到本机，可从内存导出。','Report not saved locally; export the in-memory report.'):t('报告未保存到本机，内存副本不可用。','Report not saved locally; the in-memory copy is unavailable.')):'';
       p.textContent=t(`${labelOf(item.label)} · ${item.frames} 帧 · ${fmt(item.seconds,1)} 秒 · ${reasonOf(item.reason)}`,`${labelOf(item.label)} · ${item.frames} frames · ${fmt(item.seconds,1)} s · ${reasonOf(item.reason)}`)+(rawUnconfirmed(item)?' '+rawWarning():'')+saving;
-      row.append(p,reportControls(item,unsaved&&!memory));return row;});el('sessions').replaceChildren(...rows);if(!rows.length)el('sessions').textContent=t('尚无采集记录','No capture records yet');
+      p.textContent+=' · '+recordingLabel(item.mcap&&{...item.mcap,available:!!recordingKey(item)});
+      const actions=reportControls(item,unsaved&&!memory);
+      recordingControls(actions,item);
+      row.append(p,actions);return row;});el('sessions').replaceChildren(...rows);if(!rows.length)el('sessions').textContent=t('尚无采集记录','No capture records yet');
   }
   function controls(){
     const connected=service&&state?.connection==='connected',connecting=service&&state?.connection==='connecting';

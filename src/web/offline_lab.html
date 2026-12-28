@@ -13,6 +13,35 @@
 <body>
  <p id="startup" role="status">正在准备轨迹回放… / Preparing replay…</p>
  <main id="replay" inert aria-busy="true">
+  <section id="import" aria-labelledby="importTitle">
+   <label id="local-import" hidden><span id="localFile"></span><input type="file" id="file" accept=".jsonl"></label>
+   <div class="tools">
+    <div class="record-info">
+     <h2 id="importTitle"></h2>
+     <p id="record-name"></p>
+    </div>
+    <label id="channel-label"><span id="nodeLabel"></span><select id="nid" disabled aria-describedby="message"></select></label>
+    <button id="clear" type="button" disabled></button>
+   </div>
+   <p id="message" role="status"></p>
+   <section id="record-data" hidden>
+    <div class="readings">
+     <p id="record-value"></p>
+     <span id="record-frame"></span>
+    </div>
+    <canvas id="record-plot" role="img"></canvas>
+    <div class="controls">
+     <button id="record-play" type="button" disabled></button>
+     <button id="record-back" type="button" disabled></button>
+     <button id="record-next" type="button" disabled></button>
+     <input type="range" id="record-seek" min="0" max="0" value="0" step="1" disabled>
+     <output for="record-seek" id="record-time" aria-live="off"></output>
+    </div>
+   </section>
+  </section>
+  <details id="simulation" open>
+   <summary id="simulation-title"></summary>
+   <p id="instructions"></p>
   <div class="top">
    <label><span id="modelLabel"></span><select id="model"></select></label>
    <button id="link" type="button" disabled></button>
@@ -23,6 +52,7 @@
    <canvas id="hand" role="img"></canvas>
    <div class="chart">
     <label><span id="jointLabel"></span><select id="joint"></select></label>
+    <label id="compare-label" hidden><input type="checkbox" id="compare-channel"><span id="compare-name"></span></label>
     <div id="values"><span id="target"></span><span id="sim"></span><span id="measured"></span></div>
     <canvas id="plot" role="img"></canvas>
     <p id="difference"></p>
@@ -31,19 +61,10 @@
   <div class="controls">
    <button id="play" type="button" disabled></button>
    <input type="range" id="seek" min="0" max="199" value="0" step="1" disabled>
-   <output for="seek" id="time"></output>
+   <output for="seek" id="time" aria-live="off"></output>
   </div>
-  <details>
-   <summary id="importTitle"></summary>
-   <p id="instructions"></p>
-   <div class="tools">
-    <label><span id="localFile"></span><input type="file" id="file" accept=".jsonl"></label>
-    <label><span id="nodeLabel"></span><select id="nid" disabled></select></label>
-    <button id="clear" type="button"></button>
-   </div>
-   <p id="message" role="status"></p>
-  </details>
   <div class="end"><p id="source"></p><button type="button" id="export"></button></div>
+  </details>
  </main>
 </body>
 </html>

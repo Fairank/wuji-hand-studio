@@ -51,11 +51,11 @@ def controller_args(config, args):
 
 
 def cli_json(config, *args, cancelled=None):
-    from official_device_discovery import use_native
+    from official_device_discovery import use_native, use_host_cli
+    if args==('devices',) and use_host_cli(config):
+        from official_device_discovery import native_devices
+        return native_devices() if cancelled is None else native_devices(cancelled=cancelled)
     if use_native(config):
-        if args==('devices',):
-            from official_device_discovery import native_devices
-            return native_devices() if cancelled is None else native_devices(cancelled=cancelled)
         from native_cli import json_command
         return json_command(*args)
     from official_cli import cli_path

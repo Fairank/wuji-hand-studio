@@ -53,11 +53,15 @@ class HandFeedbackReleaseTests(unittest.TestCase):
 
     def test_enable_boundary_is_recorded_before_publisher_or_enable_can_fail(self):
         with tempfile.TemporaryDirectory() as tmp:
-            hand=N(joint_command=Mock(side_effect=RuntimeError('Synthetic publisher refused')))
+            from test_hardware_showcase import FakeHand,HardwareTests,feedback
+            hand=FakeHand()
+            hand.joint_command=Mock(side_effect=RuntimeError('Synthetic publisher refused'))
             motion=HardwareShowcase(hand,'HAND-SYNTHETIC',Mock(),Path(tmp)/'missing.json')
             self.assertIs(motion.status().get('enable_attempted'),False)
-            with self.assertRaisesRegex(RuntimeError,'publisher refused'):motion.enable_verified([0.]*20,1.)
+            with self.assertRaisesRegex(RuntimeError,'publisher refused'):
+                motion.start_probe(HardwareTests().probe_command(),feedback(1.),HardwareTests().ready_diag(1.),1.)
             self.assertIs(motion.status().get('enable_attempted'),True)
+            self.assertIn(('disable',),hand.calls)
 
     def run_readonly_worker(self,generation,fail_close=False,*,resolved=False,failing_outer=None,direct=False,serial='HAND-SYNTHETIC'):
         calls=[];sub=N(recv=lambda:None,close=lambda:calls.append('subscription') or (False if fail_close else True))

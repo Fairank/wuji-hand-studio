@@ -58,7 +58,7 @@ html body #page-glove[data-teleop-mode=virtual] #pose-console .pose-screen{backg
 html body #page-glove[data-teleop-mode=virtual] #pose-frame{background:#0e182dcc;font-size:11px}
 html body #page-glove[data-teleop-mode=virtual] .glove-display .vp-resize{background:var(--ui-card);color:var(--ui-sub)}
 html body #page-records>.page-body>.panel>h2{margin:0 0 10px}
-@media(min-width:701px) and (max-width:960px){
+@media(min-width:701px) and (max-width:900px){
  html body .app>.directory{align-items:center;gap:3px;padding:6px 8px}
  html body .app>.directory>a[data-page]{min-height:36px;gap:5px;padding:7px 9px;font-size:12px}
  html body .app>.directory .nav-advanced{margin:0;padding:0;border:0}
@@ -104,7 +104,20 @@ html body #page-glove[data-teleop-mode=virtual] .glove-display{align-self:start;
  html body #page-glove[data-teleop-mode=virtual] .glove-layout[data-action-first=true] .glove-controls{grid-row:3}
 }
 html body #offline-sheet.hws-sheet{width:min(890px,calc(100% - 32px));height:min(790px,calc(100% - 36px));max-height:calc(100% - 36px)}
-#offline-sheet .hws-body{display:flex;overflow:hidden;padding:0}
+#offline-sheet .hws-body{display:flex;flex-direction:column;overflow:hidden;padding:0}
+#offline-sheet .mcap-tools{display:flex;align-items:center;gap:8px 12px;flex-wrap:wrap;padding:10px 24px 14px;border-bottom:1px solid var(--hws-line,var(--ui-line));font-size:13px}
+#offline-sheet .mcap-tools label{position:relative;padding:6px 12px;margin:0;overflow:hidden;font-size:13px;font-weight:500;color:var(--ui-blue);border:1px solid var(--ui-line);border-radius:9px;cursor:pointer}
+#offline-sheet .mcap-tools label:hover{background:var(--ui-hover)}
+#offline-sheet .mcap-tools label:focus-within{outline:2px solid var(--ui-blue);outline-offset:2px}
+#offline-sheet .mcap-tools input{position:absolute;inset:0;width:100%;height:100%;cursor:pointer;opacity:0}
+#offline-sheet .mcap-tools select{min-width:0;max-width:100%;font-size:12px}
+#offline-sheet .mcap-tools p{margin:0;overflow-wrap:anywhere;color:var(--hws-fg2);font-size:12px}
+@media(max-width:620px){#offline-sheet .mcap-tools{padding:8px 14px 10px}}
+#sessions .record-actions{display:flex;flex-wrap:wrap;gap:6px 12px;min-width:0;align-items:center}
+#sessions .session-row:has(.record-actions){display:block}
+#sessions .record-actions{margin-top:8px}
+#sessions .session-row .record-actions button,#offline-sheet .mcap-tools button{padding:5px 10px;border-radius:8px;background:var(--ui-fill);color:var(--ui-blue);border:1px solid var(--ui-line);font-size:12px}
+#sessions .session-row .record-actions button:disabled{color:var(--ui-sub)}
 #offline-sheet iframe{width:100%;height:100%;border:0;flex:1;min-width:0;min-height:0}
 #health-bar,#health-actions{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
 #health-bar span{font-size:13px;color:var(--hws-fg2)}

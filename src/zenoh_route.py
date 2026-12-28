@@ -10,6 +10,14 @@ import os
 import re
 import time
 
+DATA_PORT = 50001
+LEGACY_PORT = 7447
+DISCOVERY_PORT = 50000
+
+
+def valid_data_port(port):
+    return 1 <= port <= 65535 and port != DISCOVERY_PORT
+
 
 def managed_wsl():
     return (os.environ.get('WSL_DISTRO_NAME') == 'HandWorkbenchControl'
@@ -26,14 +34,29 @@ def strip_udp_prefix(address):
 def endpoint(address, side):
     if side not in ('left', 'right'):
         raise ValueError('Unknown hand side')
-    value = address.strip() or ('192.168.1.110:7447' if side == 'left' else '192.168.1.111:7447')
+    value = address.strip() or ('192.168.1.110' if side == 'left' else '192.168.1.111')
     host, sep, port = strip_udp_prefix(value).partition(':')
     ip = ipaddress.IPv4Address(host)
-    if ip.is_multicast or ip.is_loopback or ip.is_unspecified or ip.is_link_local:
+    if ip.is_multicast or ip.is_loopback or ip.is_unspecified or ip.is_link_local or str(ip)=='255.255.255.255':
         raise ValueError('Expected a device Ethernet address')
-    if sep and (not port.isascii() or not port.isdecimal() or not 1 <= int(port) <= 65535):
+    if sep and (not port.isascii() or not port.isdecimal() or not valid_data_port(int(port))):
         raise ValueError('Invalid device port')
-    return f'{ip}:{int(port) if sep else 7447}'
+    return f'{ip}:{int(port) if sep else DATA_PORT}'
+
+
+def route_endpoints(address, side, serial=''):
+    """Factory hints only. Explicit data ports always take precedence."""
+    primary = endpoint(address, side)
+    if ':' in strip_udp_prefix(address):
+        return [primary]
+    legacy = primary.partition(':')[0] + ':' + str(LEGACY_PORT)
+    if re.fullmatch(r'WH2[JK][A-Z][0-9]{11}', serial):
+        if serial[4:7] == 'A00':
+            return [legacy]
+        if serial[4:7] == 'E16':
+            return [primary]
+    # Hand 2.2 exists on both sides of the data-port change.
+    return [primary, legacy]
 
 
 def configuration(address):
@@ -96,9 +119,21 @@ class DeviceRoute:
 
 
 def connect_managed_hand(manager, address, side, device_name='wuji_hand_2'):
-    route = DeviceRoute(address, side)
+    # The legacy side-only entry point has no serial hint. Only a failed
+    # protocol open permits a second factory port, never a failed identity
+    # check or an SDK open with an uncertain outcome.
+    choices = route_endpoints(address, side)
+    for value in choices:
+        route = DeviceRoute(value, side)
+        try:
+            route.open()
+            break
+        except Exception as error:
+            if route.close() is False:
+                raise RuntimeError('Hand route cleanup unconfirmed') from error
+            if not isinstance(error, RuntimeError) or value == choices[-1]:
+                raise
     try:
-        route.open()
         serial = route.find_serial(manager)
         hand = manager.connect(sn=serial, device_name=device_name)
         return hand, route

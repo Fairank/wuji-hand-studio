@@ -23,6 +23,7 @@
 .official-tools .ot-runtime span{color:var(--wb-sub);text-align:right}
 .official-tools .ot-runtime p,.official-tools .ot-meta{font-size:12px;line-height:1.6}
 .official-tools .ot-meta{margin-top:14px;font-variant-numeric:tabular-nums}
+#ot-checked-at{white-space:pre-line;overflow-wrap:anywhere}
 .official-tools #ot-status{margin-bottom:0;font-size:12px;line-height:1.6}
 .official-tools #ot-error{color:#a43d32;white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px;margin:10px 0 0}
 .official-tools #ot-error:empty{display:none}

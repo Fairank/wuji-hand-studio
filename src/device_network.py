@@ -13,6 +13,7 @@ import sys
 import threading
 import time
 import uuid
+from zenoh_route import endpoint as hand_endpoint
 
 _cache = None
 _cache_at = 0.0
@@ -36,16 +37,9 @@ def target_address(address='', side='left', *, target='hand'):
         return GLOVE_ENDPOINTS[target]
     if target != 'hand':
         raise ValueError('Unknown device network target')
-    if side not in ('left', 'right'):
-        raise ValueError('Unknown hand side')
-    value = address.strip() or ('192.168.1.110:7447' if side == 'left' else '192.168.1.111:7447')
-    host, sep, port = value.partition(':')
-    ip = ipaddress.IPv4Address(host)
-    if ip.is_loopback or ip.is_multicast or ip.is_unspecified or ip.is_link_local:
+    if '/' in address:
         raise ValueError('Enter the device Ethernet IPv4 address')
-    if sep and (not port.isascii() or not port.isdecimal() or not 1 <= int(port) <= 65535):
-        raise ValueError('Invalid device port')
-    return f'{ip}:{int(port) if sep else 7447}'
+    return hand_endpoint(address, side)
 
 
 def analyse(adapters, address='', side='left', *, target='hand'):

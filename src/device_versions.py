@@ -42,16 +42,8 @@ def read_handle_version(handle, expected_sn):
         return None
 
 
-def parse_official_check_json(text, expected_sn, expected_type=None):
-    """Recognize the pinned CLI's captured exact-SN read-only check envelope.
-
-    The ``devices``/``current_version`` contract was verified against the real
-    2026.10.12 native CLI report. CLI 2026.12.7 documents snake_case
-    status values. This produces a reminder, never a flash plan.
-    Catalog/download/manifests are intentionally not interpreted here.
-    """
-    if (not _plain(expected_sn, 128) or type(text) is not str or len(text) > 262144
-            or (expected_type is not None and (type(expected_type) is not str or expected_type not in _DEVICE_TYPES))):
+def _firmware_report(text):
+    if type(text) is not str or len(text) > 262144:
         return None
     def unique(pairs):
         result = {}
@@ -64,22 +56,42 @@ def parse_official_check_json(text, expected_sn, expected_type=None):
         value = json.loads(text, object_pairs_hook=unique, parse_constant=invalid)
     except (TypeError, ValueError, RecursionError):
         return None
-    if type(value) is not dict or set(value) != {'devices'}:
+    if type(value) is not dict:
         return None
-    devices = value['devices']
+    devices = value.get('devices')
     # --sn is an exact single-device operation. A broader/mixed report is not
     # accepted as authority for either a reminder or the confirmation entry.
     if type(devices) is not list or len(devices) != 1 or type(devices[0]) is not dict:
         return None
-    row = devices[0]
+    return value
+
+
+def _check_row(text, expected_sn, expected_type):
+    if (not _plain(expected_sn, 128)
+            or (expected_type is not None and (type(expected_type) is not str or expected_type not in _DEVICE_TYPES))):
+        return None
+    value = _firmware_report(text)
+    # 12.21 may suggest a command. It never determines our arguments or scope.
+    if (value is None or set(value) - {'devices', 'next_command'}
+            or value.get('next_command') is not None and not _plain(value['next_command'], 2048)):
+        return None
+    row = value['devices'][0]
+    kind = row.get('device_type')
+    if (row.get('sn') != expected_sn or type(kind) is not str or kind not in _DEVICE_TYPES
+            or (expected_type is not None and kind != expected_type)):
+        return None
+    return row
+
+
+def parse_official_check_json(text, expected_sn, expected_type=None):
+    """Read an exact-SN version notice, with no error or mixed component versions."""
+    row = _check_row(text, expected_sn, expected_type)
     fields = {'sn', 'device_type', 'current_version', 'latest_version', 'status', 'error'}
-    if set(row) != fields or row['error'] is not None:
+    if row is None or set(row) != fields or row['error'] is not None:
         return None
     serial, kind = row['sn'], row['device_type']
     current, latest, status = row['current_version'], row['latest_version'], row['status']
-    if (serial != expected_sn or type(kind) is not str or kind not in _DEVICE_TYPES
-            or (expected_type is not None and kind != expected_type)
-            or type(current) is not str or type(latest) is not str
+    if (type(current) is not str or type(latest) is not str
             or _VERSION.fullmatch(current) is None or _VERSION.fullmatch(latest) is None):
         return None
     before, after = tuple(map(int,current.split('.'))), tuple(map(int,latest.split('.')))
@@ -103,38 +115,56 @@ def observe_official_check_failure(text, expected_sn, expected_type):
     separate observation must not enter the success/reminder/recovery parsers.
     In particular, a missing latest version cannot mean "up to date".
     """
-    if (not _plain(expected_sn, 128) or type(expected_type) is not str or expected_type not in _DEVICE_TYPES
-            or type(text) is not str or len(text) > 262144):
-        return None
-    def unique(pairs):
-        result = {}
-        for key, value in pairs:
-            if key in result:raise ValueError('Duplicate official report field')
-            result[key] = value
-        return result
-    def invalid(value):raise ValueError('Non-finite official report value')
-    try:
-        value = json.loads(text, object_pairs_hook=unique, parse_constant=invalid)
-    except (TypeError, ValueError, RecursionError):
-        return None
-    if type(value) is not dict or set(value) != {'devices'}:
-        return None
-    rows = value['devices']
-    if type(rows) is not list or len(rows) != 1 or type(rows[0]) is not dict:
-        return None
-    row = rows[0]
-    if (set(row) != {'sn', 'device_type', 'current_version', 'latest_version', 'status', 'error'}
-            or row['sn'] != expected_sn or row['device_type'] != expected_type
-            or row['status'] != 'failed'):
+    row = _check_row(text, expected_sn, expected_type)
+    required = {'sn', 'device_type', 'current_version', 'latest_version', 'status', 'error'}
+    if expected_type is None or row is None or not required <= set(row):
         return None
     current, latest, error = row['current_version'], row['latest_version'], row['error']
+    extra = set(row) - required
+    reason = row['status']
+    if reason == 'last_update_failed':
+        history = {'last_update_target', 'last_update_result', 'last_failed_stage', 'last_failure_cause'}
+        if (extra - history - {'hint'} or row.get('last_update_result') not in ('failed','unknown','incomplete')
+                or any(type(row[key]) is not str for key in extra)
+                or 'last_update_target' in row and not _VERSION.fullmatch(row['last_update_target'])):
+            return None
+        error = 'Last update failed: ' + ' / '.join(row[key] for key in
+            ('last_update_result', 'last_update_target', 'last_failed_stage', 'last_failure_cause') if key in row)
+    elif reason in ('busy', 'unreachable', 'no_firmware', 'unavailable', 'not_checked'):
+        if extra - {'hint'} or error is not None and type(error) is not dict:
+            return None
+        error = error.get('message') if error else reason
+    elif reason != 'failed' or extra:
+        return None
     if (current is not None and (type(current) is not str or _VERSION.fullmatch(current) is None)
             or latest is not None and (type(latest) is not str or _VERSION.fullmatch(latest) is None)
             or type(error) is not str or not error.strip() or len(error) > 8192
             or any(ord(c) < 32 and c not in '\n\t' or ord(c) == 127 for c in error)):
         return None
-    return dict(serial=expected_sn, device_type=expected_type, current=current,
-                latest=None, status='failed', error=error, catalog_available=False)
+    result = dict(serial=expected_sn, device_type=expected_type, current=current,
+                  latest=None, status='failed', error=error, catalog_available=False)
+    if reason != 'failed':
+        result['reason'] = reason
+    return result
+
+
+def matches_firmware_preflight(text, checked):
+    """Require one 12.21 dry run matching both versions in the selected check."""
+    report = _firmware_report(text)
+    if (not checked or checked.get('update_available') is not True or report is None
+            or set(report) - {'devices', 'dry_run', 'status', 'reason'}
+            or report.get('dry_run') is not True or report.get('status') != 'would_update'
+            or report.get('reason') is not None):
+        return False
+    row = report['devices'][0]
+    return (not set(row) - {'sn', 'status', 'firmware_before', 'firmware_after', 'target_version',
+                            'firmware_git_hash_before', 'duration_s', 'detail', 'joints_disabled'}
+            and row.get('sn') == checked['serial'] and row.get('status') == 'would_update'
+            and row.get('firmware_before') == checked['current'] and row.get('target_version') == checked['latest']
+            and row.get('joints_disabled') is None and row.get('duration_s') is None
+            and (row.get('detail') is None or type(row['detail']) is str)
+            and ('firmware_git_hash_before' not in row or _plain(row['firmware_git_hash_before'],128))
+            and 'firmware_after' in row and row['firmware_after'] is None)
 
 
 def parse_official_resource_json(text, expected_path):

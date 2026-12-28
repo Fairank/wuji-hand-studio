@@ -6,6 +6,49 @@ from runtime_paths import DATA
 from bridge_config import load_config,ssh_client
 
 MAX_OUTPUT=2*1024*1024
+_host_check_lock=threading.Lock()
+
+
+def native_host_check():
+    """Host-only overview. Never discover or open a device."""
+    from cli_release_store import DECEMBER_CLI_VERSIONS
+    from doctor_report import flatten_report
+    from official_device_discovery import use_host_cli,use_mac_native
+    config=load_config()
+    mac=use_mac_native(config)
+    if mac:
+        from native_cli_macos import prepare as current_info
+    else:
+        from native_cli import current_info
+    if not use_host_cli(config) or not _host_check_lock.acquire(blocking=False):
+        return None
+    try:
+        cli=current_info(strict=True)
+        if cli['version'] not in DECEMBER_CLI_VERSIONS:return None
+        code,raw,_=local_run([cli['binary'],'system','check','--json'],timeout=10)
+        if code not in (0,3):return None
+        data=json.loads(raw)
+        if (not isinstance(data,dict) or data.get('item')!='host' or data.get('error') is not None
+                or not isinstance(data.get('checks'),list) or not data['checks']
+                or data.get('verdict') not in (('fail',) if code==3 else ('pass','warn','skip'))):
+            return None
+        statuses={row['status'] for row in flatten_report(data)}-{'group'}
+        verdict=data['verdict']
+        if ('unknown' in statuses or verdict not in statuses
+                or ('fail' in statuses and verdict!='fail')
+                or ('warn' in statuses and verdict not in ('warn','fail'))
+                or ('skip' in statuses and verdict=='pass')):
+            return None
+        active=current_info(strict=True)
+        if config!=load_config() or not use_host_cli(config) or any(cli[k]!=active[k] for k in ('version','binary','binary_sha256')):
+            return None
+        result=dict(version=cli['version'],verdict=data['verdict'])
+        if mac:result['platform']='macos'
+        return result
+    except (OSError,ValueError,RecursionError,subprocess.SubprocessError):
+        return None
+    finally:
+        _host_check_lock.release()
 
 
 def report_identity(report):
@@ -44,9 +87,19 @@ def sdk_command(config, command):
     """The CLI must inspect the Python environment used by this controller."""
     from bridge_config import controller_executable
     python=controller_executable(config,config.get('python',''))
+    managed_wsl=(config.get('mode')=='wsl' and command and re.fullmatch(
+        r'/opt/hand-workbench/components/cli/versions/20[0-9]{2}\.[0-9]{1,2}\.[0-9]{1,2}/wuji',command[0]))
+    if managed_wsl and python in ('','python3'):
+        from managed_runtime import PYTHON
+        python=PYTHON
     directory=str(PurePosixPath(python).parent) if python.startswith('/') else ''
     if directory and directory!='/' and config.get('mode') in ('wsl','macvm','ssh','local'):
-        return ['/usr/bin/env','PATH='+directory+':/usr/local/bin:/usr/bin:/bin',*command]
+        path=directory+':/usr/local/bin:/usr/bin:/bin'
+        # The CLI checks its own version by looking up 'wuji' on PATH.
+        # Follow the resolved command, including after a managed rollback.
+        if managed_wsl:
+            path=str(PurePosixPath(command[0]).parent)+':'+path
+        return ['/usr/bin/env','PATH='+path,*command]
     return list(command)
 def doctor_args(config,operation,serial='',address=''):
     if operation not in ('version','diagnose'):raise ValueError('Unsupported diagnostic operation')
@@ -55,13 +108,15 @@ def doctor_args(config,operation,serial='',address=''):
     from official_cli import cli_path
     args=[cli_path(config)]
     if operation=='version':return args+['--version']
+    # Permanent alias of 'device check', also supported by older and custom CLIs.
     args+=['doctor','--json']
     if address:
+        from zenoh_route import valid_data_port
         host,sep,port=address.partition(':')
         try:ip=ipaddress.IPv4Address(host)
         except ValueError:raise ValueError('Expected device IPv4:port') from None
         if (ip.is_loopback or ip.is_multicast or ip.is_unspecified or ip.is_link_local
-                or not sep or not port.isascii() or not port.isdecimal() or not 1<=int(port)<=65535):
+                or not sep or not port.isascii() or not port.isdecimal() or not valid_data_port(int(port))):
             raise ValueError('Expected device IPv4:port')
         if serial:raise ValueError('Choose either serial number or address')
         args+=['--address',address]
@@ -167,15 +222,22 @@ class Doctor:
         return self.snapshot()
     def work(self,config,args,operation):
         try:
-            actual=sdk_command(config,args)
-            if config['mode'] in ('macvm','wsl','local'):
+            from official_device_discovery import use_mac_native
+            mac=use_mac_native(config)
+            if mac:
+                from native_cli_macos import prepare
+                actual=[prepare()['binary'],*args[1:]]
+                code,out,err=local_run(actual)
+            elif config['mode'] in ('macvm','wsl','local'):
                 from calibration_cli import controller_args
                 # Resolve a custom local CLI before sdk_command wraps it in env.
                 command=controller_args(config,args) if config['mode']=='local' else args
                 actual=sdk_command(config,command)
                 code,out,err=local_run(controller_args(config,actual))
-            else:code,out,err=remote_run(config,actual)
-            report=dict(operation=operation,command=args,execution_command=actual,controller=config['mode'],sdk_python=config.get('python',''),exit_code=code,stdout=out,stderr=err,finished=time.time(),motor_commands_sent=False,cli_result_unmodified=True)
+            else:
+                actual=sdk_command(config,args)
+                code,out,err=remote_run(config,actual)
+            report=dict(operation=operation,command=args,execution_command=actual,controller='macos_native' if mac else config['mode'],sdk_python='' if mac else config.get('python',''),exit_code=code,stdout=out,stderr=err,finished=time.time(),motor_commands_sent=False,cli_result_unmodified=True)
             if operation=='diagnose':
                 from doctor_report import flatten_report
                 try:

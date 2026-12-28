@@ -96,7 +96,8 @@
    $('ov-focus').disabled=!frame;$('ov-reload').disabled=blank?!!offlineLoading:!fresh||!active||phase!=='running';$('ov-stop').hidden=!scanCleanup&&!active&&!s.reserved&&!['starting','running','stopping'].includes(phase);
    $('ov-start-note').hidden=true;$('ov-message').hidden=false;connectDevice.hidden=!blank||calibrating;connectDevice.textContent=t('选择设备','Choose device');
    const d=s.device||{},identity=d.sn?[text(d.model,100),text(d.sn,160),d.handedness==='left'?t('左手','Left'):d.handedness==='right'?t('右手','Right'):''].filter(Boolean).join(' · '):'';
-   setText('ov-identity',identity?(liveOwned?'':active?t('启动报告：','Startup report: '):t('上次启动：','Previous startup: '))+identity:'');setText('ov-version','CLI '+(text(s.cli_version,80)||t('版本未核对','version unverified'))+(s.backend==='windows_native'?t(' · Windows 原生',' · Native Windows'):''));
+   const platform=s.backend==='macos_native'?t(' · Mac 原生',' · Native Mac'):s.backend==='windows_native'?t(' · Windows 原生',' · Native Windows'):'';
+   setText('ov-identity',identity?(liveOwned?'':active?t('启动报告：','Startup report: '):t('上次启动：','Previous startup: '))+identity:'');setText('ov-version','CLI '+(text(s.cli_version,80)||t('版本未核对','version unverified'))+platform);
    setText('ov-message',calibrationRunning?t('完成或取消标定后，可以打开设备画面。','Finish or cancel calibration to open the live view.'):!calibrationVerified&&!active?t('请刷新官方状态，核对标定会话。','Refresh the official status to verify the calibration session.'):!fresh?'':noticeText(text(s.blocked_reason))||(active&&!liveOwned?t('请核对当前会话和设备反馈。','Verify the current session and device feedback.'):''));
    if(blank){
     setText('ov-message',active||s.reserved?t('设备会话仍在运行，切回实时设备可查看或停止。','The device session is still running. Return to Live device to view or stop it.'):'');

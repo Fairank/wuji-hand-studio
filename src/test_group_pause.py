@@ -16,7 +16,7 @@ class HardwarePauseTests(unittest.TestCase):
     def driver(self,tmp):
         hand,m=fixtures.GroupHardwareTests().driver(tmp)
         m.start_trial(dict(action='pair_wave_left',amplitude=.25,cycles=1,speed=1,
-            lease='a'*32,workspace_clear=True,group_sync={'token':'b'*32}),feedback(1.,.1),diagnostics(1.),1.)
+            lease='a'*32,workspace_clear=True,group_sync={'token':'b'*32}),feedback(1.,.1),fixtures.ready_diag(1.),1.)
         self.tick(m,1.01)
         m.command(dict(name='hardware_group_commit',lease='a'*32,token='b'*32,start_s=2.,timing=metadata(m.run_profile)),feedback(1.2,.1),diagnostics(1.2),1.2)
         self.tick(m,2.)

@@ -116,7 +116,11 @@
   const page=document.createElement('section');page.id='page-'+key;page.className='workspace-page';page.hidden=true;
   page.innerHTML='<header class="page-heading"><h2></h2><p></p></header><div class="page-body"></div>';
   document.querySelector('.page-area').append(page);ws.views[key]=page.querySelector('.page-body');
-  const link=document.createElement('a');link.href='#'+key;link.dataset.page=key;link.innerHTML='<svg viewBox="0 0 26 24" aria-hidden="true"><circle cx="13" cy="12" r="8"/><circle cx="13" cy="12" r="2"/></svg><span></span>';
+  const link=document.createElement('a');link.href='#'+key;link.dataset.page=key;
+  const symbol=key==='settings'
+    ? '<path d="M11 2h4l.6 2.6 2.5 1.5 2.6-.8 2 3.4-2 1.9v2.8l2 1.9-2 3.4-2.6-.8-2.5 1.5L15 22h-4l-.6-2.6-2.5-1.5-2.6.8-2-3.4 2-1.9v-2.8l-2-1.9 2-3.4 2.6.8 2.5-1.5Z"/><circle cx="13" cy="12" r="3.5"/>'
+    : '<circle cx="13" cy="12" r="8"/><circle cx="13" cy="12" r="2"/>';
+  link.innerHTML='<svg viewBox="0 0 26 24" aria-hidden="true">'+symbol+'</svg><span></span>';
   document.querySelector('.directory').append(link);
   const label=()=>{page.querySelector('h2').textContent=link.lastElementChild.textContent=t(zh,en);page.querySelector('header p').textContent=description[L.lang]};
   label();window.addEventListener('wuji-language',label);return page.querySelector('.page-body');

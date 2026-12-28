@@ -70,11 +70,20 @@
    'ot-runtime-label':['内置控制组件','Built-in control components'],'ot-system-title':['Windows 系统支持','Windows system support'],
    'ot-system-note':['首次使用可能需要安装 Windows 系统组件。若系统要求重启，请重启后返回这里继续安装。','First use may require Windows components. If Windows requests a restart, return here afterwards to continue setup.'],
    'ot-system-install':['安装 Windows 系统组件','Install Windows components']};
+  if(r.mode==='macvm'){
+   labels['ot-description']=['Mac 可直接查找设备和打开官方视图。标定、连接与遥操作需要内置 Linux 或外部控制端。','Find devices and open the official viewer directly on Mac. Use built-in or external Linux for calibration, control and teleoperation.'];
+   labels['ot-runtime-label']=['内置 Linux · Apple 芯片','Built-in Linux · Apple silicon'];
+  }
   for(const [id,text] of Object.entries(labels))$(id).textContent=t(...text);
-  $('ot-sdk').parentElement.hidden=true;
+  $('ot-sdk').parentElement.hidden=false;
   $('ot-cli').textContent=version(check.cli_version);$('ot-sdk').textContent=version(check.sdk_version);
   $('ot-cli-target').textContent=target.cli_version||'—';$('ot-sdk-target').textContent=target.sdk_version||'—';
-  $('ot-checked-at').textContent=t('检查时间：','Checked: ')+timestamp(check.checked_at);
+  const paths=[t('上次检查时间 ','Last checked ')+timestamp(check.checked_at)];
+  if(fresh&&!busy&&check.status==='ready'&&check.available===true){
+   if(check.cli_path)paths.push('CLI · '+check.cli_path);
+   if(check.sdk_path)paths.push('SDK · '+check.sdk_path);
+  }
+  $('ot-checked-at').textContent=paths.join('\n');
   const phaseLabels={checking:['正在校验组件','Verifying components'],importing:['正在安装控制组件','Installing control components'],upgrading:['正在更新至配套版本','Updating to the bundled version'],verifying:['正在验证安装','Verifying installation']};
   $('ot-runtime-state').textContent=!fresh?t('状态待核对','Status unconfirmed'):r.busy?t(...(phaseLabels[r.stage]||['正在准备组件','Preparing components'])):r.ready?t('配套环境已安装','Bundled environment installed'):installed?t('已有环境，待更新','Environment installed; update required'):t('尚未安装','Not installed');
   $('ot-runtime-note').textContent=t('安装状态来自环境记录；上方版本只显示实际软件检查结果。','Installation status comes from environment records. Versions above come only from an actual software check.');
@@ -103,7 +112,7 @@
  }
  function renderCli(){
   const u=cliData?.update||{},current=cliData?.current||{},previous=cliData?.previous||{},busy=!!cliPending||!!pending||cliFresh&&(!!cliData?.busy||!!u.checking||!!u.preparing);
-  const managed=u.update_method==='managed_native',unverified=managed&&current.validated===false,phase=cliPending==='official_cli_check'?'checking':cliPending==='official_cli_update'?'checking':cliPending==='official_cli_rollback'?'verifying':u.phase;
+  const bundledMac=u.update_method==='bundled_macos',managed=u.update_method==='managed_native',unverified=(managed||bundledMac)&&current.validated===false,phase=cliPending==='official_cli_check'?'checking':cliPending==='official_cli_update'?'checking':cliPending==='official_cli_rollback'?'verifying':u.phase;
   const waiting=cliFresh&&phase==='requires_workbench',compatible=u.upstream_version&&u.upstream_version!==u.latest_version;
   const canSwitch=typeof current.version==='string'&&!!current.version&&typeof previous.version==='string'&&!!previous.version&&previous.version!==current.version;
   const restore=canSwitch&&previous.version.localeCompare(current.version,'en',{numeric:true})>0;
@@ -117,9 +126,13 @@
   $('ot-cli-check').textContent=!cliFresh?t('重新读取 CLI 状态','Reload CLI status'):u.recovery_required?t('核对上次 CLI 更新','Verify previous CLI update'):t('检查更新','Check updates');$('ot-cli-update').textContent=phase==='error'?t('重试更新','Retry update'):t('更新 CLI','Update CLI');
   $('ot-cli-rollback').textContent=(restore?t('恢复至 ','Restore to '):t('回滚至 ','Roll back to '))+version(previous.version);
   $('ot-cli-check').disabled=busy;
-  $('ot-cli-update').hidden=sameTarget||waiting||!u.available&&!u.preparing&&cliPending!=='official_cli_update';
+  if(bundledMac&&cliFresh){
+   $('ot-cli-check').textContent=t('核验 Mac CLI','Verify Mac CLI');
+   if(!busy&&!unverified&&!u.error)label=t('Mac 原生 CLI · 随工作台更新','Native Mac CLI · Updated with the workbench');
+  }
+  $('ot-cli-update').hidden=bundledMac||sameTarget||waiting||!u.available&&!u.preparing&&cliPending!=='official_cli_update';
   $('ot-cli-update').disabled=!cliFresh||busy||waiting||sameTarget||u.available!==true;
-  $('ot-cli-rollback').hidden=!canSwitch;$('ot-cli-rollback').disabled=!cliFresh||busy||!canSwitch;
+  $('ot-cli-rollback').hidden=bundledMac||!canSwitch;$('ot-cli-rollback').disabled=bundledMac||!cliFresh||busy||!canSwitch;
   window.WujiSettings?.setCheck?.($('ot-cli-check'),cliFresh&&!u.recovery_required?()=>cliAction('official_cli_check'):null);
   $('ot-cli-auto-row').hidden=!managed;$('ot-cli-auto-label').textContent=t('自动更新 CLI','Update CLI automatically');$('ot-cli-auto-note').textContent=cliPending==='official_cli_auto_update'?t('正在保存…','Saving…'):t('设备空闲时安装工作台支持的官方稳定版。','Install supported official stable releases when devices are idle.');
   $('ot-cli-auto').setAttribute('aria-checked',String(u.auto_update===true));$('ot-cli-auto').disabled=!cliFresh||!!cliPending;
@@ -139,14 +152,26 @@
   releases.dataset.phase=cliFresh?phase||'unchecked':'unknown';
   $('ot-cli-release-details-label').textContent=t('版本详情','Version details');
   const errors=[...new Set([cliTransportError,cliActionError,u.error,unverified&&current.validation_error].filter(Boolean))];
+  if(bundledMac){
+   $('ot-cli-release-details').textContent=['macOS arm64 · '+version(current.version),
+    cliFresh&&!busy&&current.validated===true&&current.binary?'CLI · '+current.binary:'',
+    t('上次核验 ','Last verified ')+timestamp(u.checked_at),t('随 Mac 应用一起更新。','Included in Mac application updates.'),...errors].filter(Boolean).join('\n');
+   return;
+  }
   $('ot-cli-release-details').textContent=[t(!cliFresh||unverified?'上次记录：':'当前：',!cliFresh||unverified?'Last recorded: ':'Current: ')+version(current.version)+(current.commit?' · '+String(current.commit).slice(0,12):''),t('官方最新版本 ','Latest upstream version ')+version(u.upstream_version||u.latest_version),t('上次检查：','Last checked: ')+timestamp(u.checked_at),t('上一版：','Previous: ')+version(previous.version),u.update_method==='workbench'?t('原版 CLI 随工作台软件更新，设备与标定共用同一版本。','The original CLI updates with the workbench. Discovery and calibration use the same version.'):u.auto_update===true?t('自动更新已开启','Automatic updates enabled'):t('自动更新未开启','Automatic updates not enabled'),...errors].filter(Boolean).join('\n');
+  if(managed&&cliFresh&&!busy&&current.validated===true&&current.binary){
+   $('ot-cli-release-details').textContent+='\nWindows CLI · '+current.binary+'\n'+
+    t('工作台使用此程序。PowerShell 中的 wuji 可能指向其他版本。','Workbench uses this executable. PowerShell may resolve wuji to another version.');
+  }
  }
  async function loadCli({afterAction=false}={}){
+  if(offline)return;
   if(cliPending&&!afterAction)return;if(cliPromise)return cliPromise;const own=cliEpoch;
   const request=(async()=>{try{const response=await fetch('/api/official-cli',{cache:'no-store',signal:AbortSignal.timeout(6000)});if(!response.ok)throw Error(t('无法读取 CLI 版本状态。','CLI version status is unavailable.'));const next=await response.json();if(!next||!next.update||!next.current)throw Error(t('CLI 版本状态不完整。','CLI version status is incomplete.'));if(own!==cliEpoch)return;cliData=next;cliFresh=true;cliTransportError='';cliLastRefresh=Date.now();if(cliUnconfirmedPreference!==null&&next.update.auto_update===cliUnconfirmedPreference){cliUnconfirmedPreference=null;cliActionError='';}}catch(error){if(own===cliEpoch){cliFresh=false;cliTransportError=error.message;}}finally{if(cliPromise===request)cliPromise=null;renderCli();}})();cliPromise=request;return request;
  }
  async function cliAction(name,extra={}){
   if(cliPending||!cliFresh)return;const update=cliData?.update||{},busy=cliData?.busy===true||update.checking===true||update.preparing===true;
+  if(update.update_method==='bundled_macos'&&name!=='official_cli_check')return;
   if(name==='official_cli_auto_update'){if(update.update_method!=='managed_native'||typeof extra.enabled!=='boolean')return;}
   else if(pending||busy||name==='official_cli_update'&&$('ot-cli-update').disabled||name==='official_cli_rollback'&&$('ot-cli-rollback').disabled)return;
   if(name==='official_cli_rollback')extra={expected_current:cliData.current.version,expected_previous:cliData.previous.version};
@@ -166,6 +191,7 @@
   catch(error){if(own!==cliEpoch)return;await loadCli({afterAction:true});if(own!==cliEpoch)return;const confirmed=name==='official_cli_auto_update'&&cliFresh&&cliData.update.auto_update===extra.enabled;if(name==='official_cli_auto_update'&&!confirmed&&!rejected)cliUnconfirmedPreference=extra.enabled;cliActionError=name==='official_cli_auto_update'?(confirmed?'':rejected?t('自动更新设置未保存，请重试。','Automatic update setting was not saved. Try again.'):t('暂无法确认设置是否保存，请重新读取。','Unable to confirm whether the setting was saved. Reload status.')):error.message;}finally{if(own===cliEpoch){cliPending='';renderCli();}}
  }
  async function load({afterAction=false}={}){
+  if(offline)return;
   if(pending&&!afterAction)return;if(pollPromise)return pollPromise;const own=environmentEpoch;
   const request=(async()=>{
    try{

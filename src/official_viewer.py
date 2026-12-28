@@ -49,6 +49,14 @@ def asset(name):
     return body, row['mime']
 
 
+def registered_port(parent_port):
+    """Look up an existing offline viewer without starting a server on navigation."""
+    with _server_lock:
+        if _server is not None and parent_port in _server.parent_ports:
+            return _server.server_address[1]
+    return None
+
+
 def snapshot(parent_port=None):
     try:
         parent_port = PORT if parent_port is None else parent_port

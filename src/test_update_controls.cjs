@@ -67,6 +67,36 @@ async function mount(script, initialCsrf = null) {
   return {el, events, window, requests, cli, app, state, reply, tools, calls, hold};
 }
 
+test('component details distinguish the host executable and checked Linux paths, clearing on service loss', async () => {
+  const {el, window, events, cli, tools, requests} = await mount('official_tools','synthetic');
+  cli.current={version:'2026.12.21',validated:true,binary:'C:/managed/wuji.exe'};
+  tools.runtime={installed:true,ready:true,supported:true};
+  tools.check={status:'ready',available:true,compatible:true,cli_path:'/selected/wuji',sdk_path:'/python/wuji_sdk/__init__.py',
+    cli_version:'2026.12.21',sdk_version:'2026.12.21',checked_at:1};
+  await window.WujiOfficialTools.refresh();
+  assert.match(el('ot-cli-release-details').textContent,/C:\/managed\/wuji.exe/);
+  assert.equal(el('ot-sdk').parentElement.hidden,false);
+  assert.match(el('ot-checked-at').textContent,/\/selected\/wuji/);
+  assert.match(el('ot-checked-at').textContent,/\/python\/wuji_sdk/);
+  cli.current.validated=false;
+  await window.WujiOfficialTools.refresh();
+  assert.doesNotMatch(el('ot-cli-release-details').textContent,/managed\/wuji/);
+  cli.update.update_method='bundled_macos';
+  delete cli.current.validated;
+  await window.WujiOfficialTools.refresh();
+  assert.doesNotMatch(el('ot-cli-release-details').textContent,/managed\/wuji/);
+  events['console-offline']();
+  assert.doesNotMatch(el('ot-checked-at').textContent,/selected|wuji_sdk/);
+  cli.current.validated=true;
+  await window.WujiOfficialTools.refresh();
+  assert.doesNotMatch(el('ot-checked-at').textContent,/selected|wuji_sdk/);
+  assert.doesNotMatch(el('ot-cli-release-details').textContent,/managed\/wuji/);
+  events['console-state']({detail:{csrf:'synthetic'}});
+  await tick();
+  assert.match(el('ot-checked-at').textContent,/selected\/wuji/);
+  assert.equal(requests.length,0);
+});
+
 test('CLI keeps one offline restore action when an online update targets the same version', async () => {
   const {el, window, requests, cli} = await mount('official_tools');
   const rollback = el('ot-cli-rollback'), update = el('ot-cli-update');

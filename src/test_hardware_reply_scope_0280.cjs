@@ -22,8 +22,9 @@ function fixture(){
   matchesDisplayHand:()=>true,tr:(zh,en)=>en,performance,crypto:crypto.webcrypto,TextEncoder,render(){},previewUIEpoch:0,
   setTimeout:fn=>timers.push(fn),AbortSignal,Event,
   fetch:async(url,options)=>{assert.equal(url,'/api/action');const command=JSON.parse(options.body);let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b;});requests.push({command,headers:options.headers,resolve:value=>resolve({ok:value.ok!==false,json:async()=>value}),reject});if(command.name==='hardware_stop'&&!Object.hasOwn(command,'lease'))resolve({ok:true,json:async()=>({ok:true})});return promise;}};
- vm.createContext(ctx);vm.runInContext(actions+'\nrenderHardware=()=>{};'+beat+observations,ctx);
- return {requests,nodes,get,timers,ctx,action(name){if(name==='hardware_trial')get('trial-clear').checked=true;return ctx.hardwareAction(name);},beat:()=>ctx.beat(),
+ const selection=source.slice(source.indexOf("  window.addEventListener('demonstration-profile',"),source.indexOf("  window.addEventListener('demonstration-catalog',"));
+ vm.createContext(ctx);vm.runInContext(actions+'\nrenderHardware=()=>{};'+beat+observations+selection,ctx);
+ return {requests,nodes,get,timers,ctx,select:type=>listeners[type].forEach(fn=>fn()),action(name){if(name==='hardware_trial')get('trial-clear').checked=true;return ctx.hardwareAction(name);},beat:()=>ctx.beat(),
   status:()=>vm.runInContext('({lease:ownedLease,pending:hardwarePending,generation:hardwareGeneration})',ctx),
   publish(changes={}){const next={...structuredClone(ctx.state),...changes};for(const fn of listeners['console-state']||[])fn({detail:next});},
   offline(){for(const fn of listeners['console-offline']||[])fn({});},
@@ -31,6 +32,16 @@ function fixture(){
   stopped(){this.publish({hardware_control_id:null,hardware:{active:false,stop_confirmed:true}});},
   accept(index,lease){requests[index].resolve({ok:true,...lease?{lease}:{}});}};
 }
+
+test('selection changes clear both consents and mismatched targets cannot dispatch a hardware start',async()=>{
+ for(const event of ['demonstration-profile','demonstration-target']){
+  const f=fixture();f.select(event);
+  for(const id of ['probe-clear','trial-clear'])assert.equal(f.get(id).checked,false,id);
+  f.ctx.matchesDisplayHand=()=>false;
+  for(const name of ['hardware_trial','hardware_probe','hardware_start'])f.action(name);
+  await flush();assert.equal(f.requests.length,0);
+ }
+});
 
 async function stoppedStart(f){
  const first=f.action('hardware_trial');await flush();assert.equal(f.requests.length,1);
@@ -106,6 +117,16 @@ test('a transport failure cannot reuse the confirmation sent with the trial',asy
  assert.deepEqual(trial.events,['change']);
  f.requests[0].reject(Error('response unavailable'));await attempt;
  assert.equal(trial.checked,false);
+});
+
+test('feedback loss, a new control mode or changed effort settings retire both confirmations',()=>{
+ for(const change of [{stale:true},{connection:'disconnected'},{latest:{control_mode:'mit_v2'}},
+   {hardware:{active:false,control_mode:'MitV2',torque_limit_Nm:.08}},{hardware:{active:false,trial_ready:false,probe_ready:false}}]){
+  const f=fixture();f.publish(change);
+  assert.equal(f.get('trial-clear').checked,false);
+  assert.equal(f.get('probe-clear').checked,false);
+  assert.equal(f.requests.length,0);
+ }
 });
 
 test('a confirmed retry clears only the previous trial error it owns',async()=>{

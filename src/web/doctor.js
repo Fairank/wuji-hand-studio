@@ -65,6 +65,11 @@
    :t('尚未运行。控制端和 CLI 路径在“连接与校准”设置。','Not run. Set the controller and CLI path in Connection.');
   showDiagnosticDetails(diagnosticBusy?'':diagnosticFailure,detailsLabel);
   const report=result?.report,container=$('doctor-rows');container.replaceChildren();
+  const summary=Array.isArray(report?.official?.checks)?report.official.summary:null;
+  if(summary){
+   const text=[summary.label,summary.message,summary.next_action].filter(s=>typeof s==='string'&&s.trim()).join(' · ');
+   if(text){const note=document.createElement('p');note.className='hint';note.textContent=text;container.append(note);}
+  }
   bindReportExports(report);
   const date=report?.finished?new Date(report.finished*1000):null;
   const labels={pass:t('通过','Pass'),warn:t('警告','Warning'),fail:t('失败','Fail'),skip:t('跳过','Skipped'),unknown:t('未知','Unknown')};

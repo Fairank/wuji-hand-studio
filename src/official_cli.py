@@ -13,11 +13,24 @@ import threading
 import time
 
 from cli_coordination import root_folder,gate,reserve,release,atomic,reservation
-from cli_release_store import CLIReleaseStore
+from cli_release_store import CLIReleaseStore, DECEMBER_CLI_VERSIONS, cli_software_probes, verify_cli_help
 
 # A CLI release can change device, calibration or update output without
 # changing any of the command-line help used by the installation probe.
-LATEST_COMPATIBLE_CLI='2026.12.7'
+LATEST_COMPATIBLE_CLI=DECEMBER_CLI_VERSIONS[-1]
+
+
+def _mac_host():
+    if sys.platform!='darwin':return False
+    from bridge_config import load_config
+    from official_device_discovery import use_mac_native
+    return use_mac_native(load_config())
+
+
+def _require_mutable():
+    if _mac_host():
+        from native_cli_macos import BUNDLED
+        raise ValueError(BUNDLED)
 
 
 def selected(folder=None):
@@ -33,13 +46,20 @@ def version_order(value):
     return tuple(map(int,value.split('.')))
 
 
+def compatible_version(value):
+    # December moved firmware and calibration to version-specific contracts.
+    order = version_order(value)
+    return order <= version_order(LATEST_COMPATIBLE_CLI) and (
+        order < (2026, 12, 1) or value in DECEMBER_CLI_VERSIONS)
+
+
 def compatible_previous(saved):
     """A downgrade can leave a verified, newer selection from a later workbench."""
     previous=saved.get('previous')
     if not isinstance(previous,dict):return None
-    try:version=version_order(previous.get('version'))
+    try:allowed=compatible_version(previous.get('version'))
     except ValueError:return None
-    return previous if version<=version_order(LATEST_COMPATIBLE_CLI) else None
+    return previous if allowed else None
 
 
 def cli_path(config,folder=None):
@@ -84,23 +104,33 @@ class OfficialCLI:
         self._set(phase=progress['stage'],progress=progress)
 
     def set_auto_update(self,enabled):
+        _require_mutable()
         from native_cli_maintenance import set_preference
         return set_preference(self,enabled)
 
     def snapshot(self):
-        from managed_runtime import image_manifest
-        saved=selected(self.folder);manifest=image_manifest() or {}
         from bridge_config import load_config
-        from official_device_discovery import use_native
-        native=use_native(load_config())
+        from official_device_discovery import use_native,use_mac_native
+        config=load_config()
         with self.lock:
             update=copy.deepcopy(self.state)
-        current=saved.get('current') or dict(version=manifest.get('cli_version'),source='bundled',validated=False)
-        if native:
+        if use_mac_native(config):
+            from native_cli_macos import prepare
+            update.update(auto_update=False,update_method='bundled_macos',available=False)
+            try:current=prepare(strict=False)
+            except (ValueError,OSError) as error:
+                current=dict(mode='macos_native',source='bundled',version=None,validated=False)
+                update.update(phase='error',error=str(error)[:700])
+            return dict(update=update,current=current,previous=None,versions=[current],
+                        busy=bool(self.thread and self.thread.is_alive()) or update['checking'])
+        if use_native(config):
             from native_cli_maintenance import snapshot,preference
             current,previous=snapshot(self)
             update.update(auto_update=preference(self),update_method='managed_native')
             return dict(update=update,current=current,previous=previous,versions=[v for v in (current,previous) if v],busy=bool(self.thread and self.thread.is_alive()) or update['checking'] or update['preparing'])
+        from managed_runtime import image_manifest
+        saved=selected(self.folder);manifest=image_manifest() or {}
+        current=saved.get('current') or dict(version=manifest.get('cli_version'),source='bundled',validated=False)
         previous=compatible_previous(saved)
         versions=[v for v in (current,previous) if v]
         return dict(update=update,current=current,previous=previous,versions=versions,busy=bool(self.thread and self.thread.is_alive()) or update['checking'] or update['preparing'])
@@ -109,14 +139,14 @@ class OfficialCLI:
         with self.lock:self.state.update(**values)
 
     def require_workbench_for(self,version):
-        if version_order(version)<=version_order(LATEST_COMPATIBLE_CLI):
+        if compatible_version(version):
             return False
         self._set(phase='requires_workbench',latest_version=version,upstream_version=version,available=False,newer_cli_available=False,
             checked_at=time.time(),checking=False,preparing=False,auto_update_pending=False,progress=None,error=None)
         return True
 
     def startup(self):
-        if os.environ.get('WUJI_FLEET_ID') or os.environ.get('WUJI_CLI_AUTO_CHECK')=='0':return
+        if os.environ.get('WUJI_FLEET_ID') or os.environ.get('WUJI_CLI_AUTO_CHECK')=='0' or _mac_host():return
         with self.lock:
             if self.started:return
             self.started=True
@@ -165,6 +195,8 @@ class OfficialCLI:
                     except ValueError:pass
 
     def start(self,check_only=False,automatic=False):
+        if not check_only:_require_mutable()
+        target=self._check_mac if _mac_host() else self._work
         with self.lock:
             if self.thread and self.thread.is_alive():raise ValueError('CLI 更新检查正在进行 / CLI update already in progress')
             if automatic and self.state.get('recovery_required') is True:
@@ -172,19 +204,31 @@ class OfficialCLI:
             if automatic and self.closed.is_set():raise ValueError('CLI 维护正在结束，请明确重试 / CLI maintenance is closing; retry explicitly')
             self.closed.clear();self.state.update(phase='checking',checking=True,preparing=False,error=None)
             try:
-                self.thread=threading.Thread(target=self._work,args=(check_only,automatic),name='Official CLI update',daemon=True);self.thread.start()
+                self.thread=threading.Thread(target=target,args=(check_only,automatic),name='Official CLI update',daemon=True);self.thread.start()
             except Exception as error:
                 self.thread=None
                 self.state.update(phase='error',checking=False,preparing=False,error=str(error)[:700])
                 raise
         return self.snapshot()
 
+    def _check_mac(self,check_only,automatic=False):
+        try:
+            if not check_only:raise ValueError('Mac CLI updates require the complete application')
+            from native_cli_macos import check_software
+            current=check_software()
+            self._set(phase='checked',checked_at=time.time(),latest_version=current['version'],error=None)
+        except Exception as error:
+            self._set(phase='error',error=str(error)[:700])
+        finally:self._set(checking=False,preparing=False)
+
     def _work(self,check_only,automatic=False):
         try:
             if self.closed.is_set():return
             from bridge_config import load_config
-            from official_device_discovery import use_native
-            if use_native(load_config()):
+            from official_device_discovery import use_native,use_mac_native
+            config=load_config()
+            if use_mac_native(config):return self._check_mac(check_only,automatic)
+            if use_native(config):
                 from native_cli_maintenance import run
                 run(self,check_only,automatic)
                 return
@@ -267,10 +311,12 @@ class OfficialCLI:
         from doctor import local_run
         from calibration_cli import controller_args
         evidence={}
-        for label,arguments in [('version',['--version']),('help',['--help']),('viz',['viz','--help']),('calibration',['calib','hand-model','--help'])]:
+        for label,arguments in cli_software_probes(version):
+            if self.closed.is_set():raise ValueError('CLI preparation cancelled')
             code,out,err=local_run(controller_args(config,[target,*arguments]),timeout=30)
             if code:raise ValueError('New CLI software compatibility check failed: '+label)
             evidence[label]=out
+        verify_cli_help(version, evidence)
         found=re.search(r'\b(20\d{2}\.\d{1,2}\.\d{1,2})\b',evidence['version'])
         if not found or found[1]!=version or '--no-zero' not in evidence['viz'] or '--no-open' not in evidence['viz'] or '--jsonl' not in evidence['help']:
             raise ValueError('New CLI version or required interfaces do not match')
@@ -295,6 +341,7 @@ class OfficialCLI:
         self._set(error=None)
 
     def rollback(self,*,expected_current=None,expected_previous=None):
+        _require_mutable()
         from bridge_config import load_config
         from official_device_discovery import use_native
         if use_native(load_config()):
