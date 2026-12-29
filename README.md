@@ -2,7 +2,7 @@
 
 [English](#english) · [Mac 构建与安装](docs/MACOS.md) · [Linux 安装 / Installation](docs/LINUX.md) · [Ubuntu CLI 操作指南](docs/UBUNTU_CLI_QUICKSTART_ZH.md) · [更新记录 / Changelog](docs/CHANGELOG.md)
 
-**开发版 0.2.110** · Windows 版新增单台和逐台固件更新。进入“设备 → 固件更新”后自动检查，工作台为每台设备准备官方固件，刷写前请在官方提示里核对序列号和版本并确认一次。Windows 公开安装包仍为下方版本。[查看开发记录](docs/PROJECT_STATUS.md)
+**开发版 0.2.111** · “灵巧手展示”新增 Hand 2 左右手的“官方对指 · 新版”，原版动作保留。在“参数调节 → 电机响应”中可分别调整 MIT_V2 和 MIT 的 Kp、Kd。保存只更新本机设置。已连接时，同步会重新接入同一台手，动作仍需手动启动。Windows 公开安装包仍为下方版本。[查看开发记录](docs/PROJECT_STATUS.md)
 
 **Windows 0.2.104** · [下载与校验文件](https://github.com/Fairank/wuji-hand-studio/releases/tag/v0.2.104) · [项目状态与验收范围](docs/PROJECT_STATUS.md)
 

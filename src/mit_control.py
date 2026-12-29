@@ -13,8 +13,6 @@ from capture import canonical_motion_mode, read_hand_mode
 # https://docs.wuji.tech/zh/wuji-hand2/v2.2/sdk-practice/mit-sweep
 # https://docs.wuji.tech/zh/wuji-hand2/v2.3/sdk-practice/mit-sweep
 TORQUE_LIMIT_NM = .08
-MIT_V2_KP = 1.
-MIT_V2_KD = .02
 _FLOAT32_MAX = float.fromhex('0x1.fffffep+127')
 
 
@@ -36,8 +34,11 @@ def motion_settings(mode, *, current_limit_A=None, legacy_gains=None):
     if mode == 'MitV2':
         if current_limit_A is not None or legacy_gains is not None:
             raise ValueError('MIT_V2 不可混用旧版电流或增益 / Do not mix MIT and MIT_V2 settings')
+        from parameter_file import mit_v2_gains
+        import motion_parameters
+        kp,kd=mit_v2_gains(vars(motion_parameters))
         return dict(control_mode=mode, effort_unit='N·m', torque_limit_Nm=TORQUE_LIMIT_NM,
-                    kp=MIT_V2_KP, kd=MIT_V2_KD)
+                    kp=kp, kd=kd)
     if mode != 'Mit':
         raise ValueError('仅支持已确认的 MIT 或 MIT_V2 / Verify the active MIT or MIT_V2 mode')
     from motion_parameters import CURRENT_LIMIT_A, KP, KD
@@ -53,6 +54,8 @@ def motion_settings(mode, *, current_limit_A=None, legacy_gains=None):
 def _validated_settings(profile):
     if not isinstance(profile, dict):
         raise ValueError('MIT 配置缺失 / Missing MIT configuration')
+    if any(key in profile for key in ('MIT_V2_KP','MIT_V2_KD','mit_v2_kp','mit_v2_kd','KP','KD')):
+        raise ValueError('不可混用不同模式的增益 / Conflicting gain fields')
     mode = profile.get('control_mode')
     if type(mode) is str and mode == 'MitV2' and 'current_limit_A' not in profile:
         expected = motion_settings(mode)

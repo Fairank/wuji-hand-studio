@@ -4,7 +4,6 @@ This selects the control guide's initial-debug current example and documented
 power-on gains. It is not a force calibration or a copy of a factory test.
 """
 import math
-import motion_parameters as user_parameters
 from motion_parameters import CURRENT_LIMIT_A,KP,KD
 
 CONTROL_SOURCE='https://docs.wuji.tech/docs/en/wuji-hand/latest/control-guide/'
@@ -27,11 +26,15 @@ def classify_device_error(code,severity,name):
 
 
 def settings():
+    import motion_parameters as user_parameters
+    from parameter_file import MIT_V2_DEFAULTS
+    editable={key:value for key,value in vars(user_parameters).items() if key.isupper()}
+    if not editable.keys() & MIT_V2_DEFAULTS.keys():editable.update(MIT_V2_DEFAULTS)
     return dict(id=POLICY_ID,current_limit_A=CURRENT_LIMIT_A,kp=KP,kd=KD,
         parameter_source=CONTROL_SOURCE,fault_source=FAULT_SOURCE,
         current_basis='official_initial_debug_example' if CURRENT_LIMIT_A==.5 else 'user_configuration',
         gains_basis='documented_power_on_defaults' if (KP,KD)==(5.,.01) else 'user_configuration',
-        editable_parameters={key:value for key,value in vars(user_parameters).items() if key.isupper()},
+        editable_parameters=editable,
         warning_behavior='record_without_software_stop',
         fault_behavior='request_disable_on_stop_fault_or_unknown',
         firmware_deferred_stop_emulated=False)

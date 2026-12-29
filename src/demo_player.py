@@ -4,7 +4,8 @@ import secrets
 import threading
 import time
 from datetime import datetime
-from gesture_library import CATALOG as GESTURES,CUSTOM_IDS,route,opposition_metadata
+from gesture_library import CATALOG as GESTURES,CUSTOM_IDS,route,opposition_metadata,NEW_TITLE
+from official_replay import NEW_OPPOSITION,NEW_DURATION,OPPOSITION_ACTIONS
 from performance_program import PROGRAM_IDS, program, sample
 from playback_rates import PLAYBACK_SPEEDS
 
@@ -14,6 +15,7 @@ CATALOG = {
     'thumb':'拇指活动', 'index':'食指活动', 'middle':'中指活动',
     'ring':'无名指活动', 'little':'小指活动',
     'official_opposition':'官方左手对指录制',
+    NEW_OPPOSITION:NEW_TITLE,
 }
 CATALOG.update({x['id']:x['zh'] for x in GESTURES if x['id'] in CUSTOM_IDS})
 CATALOG['touch_flow']='轻触反应流程 · 编排预览'
@@ -21,6 +23,7 @@ CATALOG['sequence']='组合展示'
 PERIOD = {key:6. for key in CATALOG}
 PERIOD.update(opposition=20., wave=15., joints=60., all=53.)
 PERIOD['official_opposition']=30.999
+PERIOD[NEW_OPPOSITION]=NEW_DURATION
 for _key in CUSTOM_IDS-PROGRAM_IDS:PERIOD[_key]=max(6.,len(route(_key))*3.)
 from bimanual_program import INTERNAL_IDS
 for _key in INTERNAL_IDS:
@@ -127,8 +130,8 @@ class DemoPlayer:
             phase_label=CATALOG[self.action]
             provenance={}
             source='scripted_mujoco_pose_preview'
-            if self.action=='official_opposition':
-                metadata=opposition_metadata(profile_id)
+            if self.action in OPPOSITION_ACTIONS:
+                metadata=opposition_metadata(profile_id,self.action)
                 phase_label=metadata['zh']
                 provenance={key:value for key,value in metadata.items() if key.startswith('source_') or key=='recording_side'}
                 source=('official_'+metadata['recording_side']+'_recording_model_preview'
@@ -197,9 +200,9 @@ class PoseLibrary:
             t=elapsed%8.
             blend=0. if t<2 else min(1.,(t-2)/1.5) if t<3.5 else 1. if t<4 else max(0.,1-(t-4)/1.5)
             return self.open*(1-blend)+self.pairs[0]*blend
-        if action=='official_opposition':
+        if action in OPPOSITION_ACTIONS:
             from official_replay import preview_pose
-            return np.array(preview_pose(elapsed,self.side))
+            return np.array(preview_pose(elapsed,self.side,action))
         if action=='all':
             elapsed%=53.
             for key in ('open','splay','opposition','fist','wave'):

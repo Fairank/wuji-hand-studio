@@ -6,13 +6,19 @@ const source=require('node:fs').readFileSync(require('node:path').join(__dirname
 test('MIT_V2 does not present saved MIT gains or current as active parameters',()=>{
  const js=require('node:fs').readFileSync(require('node:path').join(__dirname,'web/parameters.js'),'utf8');
  const render=js.slice(js.indexOf('    const connected=state?.connection'),js.indexOf('    const count=Object.keys(inputs)'));
- const editable_parameters={KP:5,KD:.01,CURRENT_LIMIT_A:.5,COMMAND_RATE_HZ:500};
+ const editable_parameters={KP:5,KD:.01,CURRENT_LIMIT_A:.5,COMMAND_RATE_HZ:500,MIT_V2_KP:.83,MIT_V2_KD:.016};
  const outputs=Object.keys(editable_parameters).map(loaded=>({dataset:{loaded}}));
  const state={connection:'connected',latest:{control_mode:'mit_v2'},hardware:{commissioning_policy:{editable_parameters}}};
  const read=()=>{vm.runInNewContext(render,{state,root:{querySelectorAll:()=>outputs}});return outputs.map(x=>x.textContent);};
- assert.deepEqual(read(),['—','—','—','500']);
+ assert.deepEqual(read(),['—','—','—','500','0.83','0.016']);
  state.latest.control_mode='mit';
- assert.deepEqual(read(),['5','0.01','0.5','500']);
+ assert.deepEqual(read(),['5','0.01','0.5','500','—','—']);
+ for(const mode of ['Position','Unknown',null]){
+  state.latest.control_mode=mode;
+  assert.deepEqual(read(),['—','—','—','500','—','—']);
+ }
+ state.latest.control_mode='MitV2';state.stale=true;
+ assert.deepEqual(read(),Array(6).fill('—'));
 });
 
 function fixture(mode='glove_preview'){

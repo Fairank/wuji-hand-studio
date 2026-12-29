@@ -29,6 +29,7 @@ from motion_history import summarize as summarize_motion
 from view_camera import DEFAULT as DEFAULT_CAMERA, validate_camera
 from parameter_store import ParameterStore
 from gesture_library import catalog,CATALOG,CUSTOM_IDS
+from official_replay import NEW_OPPOSITION,check_preview_recording
 from performance_program import PROGRAM_IDS, NEW_DANCE_IDS, DANCES
 from playback_rates import PLAYBACK_SPEEDS
 
@@ -1334,10 +1335,22 @@ class Controller:
                             raise ValueError('一代实机暂不支持超过1倍；可用画面预览 / Hand 1 supports up to 1x on hardware')
                         action_id=command.get('action','')
                         revised=action_id in DANCES or action_id in {'count_digits','clock','text_sequence','splay'} or str(action_id).startswith('digit_')
-                        required=4 if revised else 3 if fast else 2 if action_id in PROGRAM_IDS else 1
+                        required=5 if action_id==NEW_OPPOSITION else 4 if revised else 3 if fast else 2 if action_id in PROGRAM_IDS else 1
                         version=hardware.get('gesture_library_version',0)
-                        if (fast or command.get('action') in CUSTOM_IDS) and (type(version) is not int or version<required):
+                        if (fast or action_id in CUSTOM_IDS or action_id==NEW_OPPOSITION) and (type(version) is not int or version<required):
                             raise ValueError('控制端需升级到对应动作库版本，再重新连接 / Update the controller gesture library, then reconnect')
+                        if action_id==NEW_OPPOSITION:
+                            # Bind the UI's confirmation to the original hand and session.
+                            # Never infer missing intent from a replacement connection.
+                            from capture import canonical_motion_mode
+                            identity=self.state.get('identified_device')
+                            required_target={'expected_profile','expected_serial','expected_generation','expected_control_mode'}
+                            if (not required_target.issubset(command)
+                                    or not isinstance(identity,dict) or identity.get('source')!='sdk_identity'
+                                    or identity.get('serial')!=command['expected_serial']
+                                    or identity.get('profile')!=command['expected_profile']
+                                    or canonical_motion_mode(command['expected_control_mode']) not in ('Mit','MitV2')):
+                                raise ValueError('请重新核对灵巧手、连接与控制模式 / Confirm the hand, session and control mode again')
                         from bimanual_program import INTERNAL_IDS
                         grouped=self.group.active and self.group.internal and self.group.mode=='hardware'
                         if (command.get('action') not in ({x['id'] for x in CATALOG} | (INTERNAL_IDS if grouped else set())) or
@@ -1427,6 +1440,8 @@ class Controller:
         if isinstance(command, dict) and str(command.get('name','')).startswith('demo_'):
             if command['name']=='demo_start' and (self.hardware_lease or self.state['hardware'].get('active') is not False):
                 raise ValueError('先停止实机展示，再播放仿真预览')
+            if command['name']=='demo_start' and command.get('action')==NEW_OPPOSITION:
+                check_preview_recording(self.state['device_profile']['id'],NEW_OPPOSITION)
             self.player.command(command)
             with self.lock:
                 if command['name']=='demo_start':self.state['view_source']='preview'

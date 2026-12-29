@@ -51,12 +51,19 @@ class OfficialExecutionTests(unittest.TestCase):
     ready_diag=fixtures.HardwareTests.ready_diag
 
     def test_complete_official_path_requires_tracking_and_return(self):
+        self.check_recording('official_opposition',LEFT_SHA256)
+
+    def test_new_recording_also_requires_tracking_and_three_verified_holds(self):
+        from official_replay import NEW_OPPOSITION,NEW_SHA256
+        self.check_recording(NEW_OPPOSITION,NEW_SHA256['left'])
+
+    def check_recording(self,action,sha):
         d=self.driver(False)
         self.hand.joints=lambda:[SimpleNamespace(index=i,label=x) for i,x in enumerate(LABELS)]
         # Like the controller worker, provide a new sample after planning.
         # Parsing the long recording can outlive the initial 100 ms sample.
         d.refresh_before_enable=lambda:(feedback(1.01),self.ready_diag(1.01),1.01)
-        d.command(dict(name='hardware_trial',action='official_opposition',amplitude=.25,cycles=1,
+        d.command(dict(name='hardware_trial',action=action,amplitude=.25,cycles=1,
             workspace_clear=True,lease='a'*32),feedback(1.),self.ready_diag(1.),1.)
         self.assertEqual(len(d.holds),3)
         q=[0.]*20
@@ -71,7 +78,8 @@ class OfficialExecutionTests(unittest.TestCase):
         self.assertEqual(len(result['pose_checks']),3)
         self.assertEqual(result['finished_cycles'],1)
         self.assertGreater(result['tracking_samples'],0)
-        self.assertEqual(result['source_sha256'],LEFT_SHA256)
+        self.assertEqual(result['source_sha256'],sha)
+        self.assertEqual(result['action'],action)
         self.assertFalse(result['physical_contact_verified'])
         self.assertFalse(result['full_action_calibrated'])
 

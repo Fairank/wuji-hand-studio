@@ -9,6 +9,7 @@ import json
 import math
 from pathlib import Path
 from performance_program import DANCES, PROGRAM_IDS, DANCE_REFERENCES, SIGN_REFERENCE
+from official_replay import ORIGINAL, NEW_OPPOSITION, OPPOSITION_ACTIONS, NEW_SOURCE_URL, recording_metadata
 from chinese_digits import digit, DESCRIPTIONS as DIGIT_DESCRIPTIONS, REFERENCE as DIGIT_REFERENCE, CONVENTION
 
 LETTERS = 'ABCDEFGHIKLMNOPQRSTUVWXY'
@@ -22,7 +23,10 @@ def entry(key, zh, en, group, source='project', note=''):
                 hardware=True, physical_contact_verified=False)
 
 
-CATALOG = [entry('official_opposition','官方左手对指录制','Official left opposition replay','official','official',SDK+'6_opposition'),
+NEW_TITLE='官方对指 · 新版'
+NEW_TITLE_EN='Official opposition · New'
+CATALOG = [entry(ORIGINAL,'官方左手对指录制','Official left opposition replay','official','official',SDK+'6_opposition'),
+    entry(NEW_OPPOSITION,NEW_TITLE,NEW_TITLE_EN,'official','official',NEW_SOURCE_URL),
     entry('official_home','官方归零示例 · 返回起点适配','Official home example · return adaptation','official','official',SDK+'2.publish.py'),
     entry('official_sweep','官方0号关节余弦扫动 · 适配','Official joint-0 cosine sweep · adapted','official','official',SDK+'7.mit_sweep.py')]
 CATALOG += [entry(k,z,e,'basic') for k,z,e in [
@@ -39,10 +43,11 @@ CATALOG += [entry('text_sequence','文字顺序展示','Text sequence','letters'
     entry('letter_J','字母 J · 动态近似','Letter J · motion approximation','letters'),
     entry('letter_Z','字母 Z · 动态近似','Letter Z · motion approximation','letters')]
 CATALOG += [entry(k,z,e,'dance',note=DANCE_REFERENCES[k]) for k,(z,e,_) in DANCES.items()]
-CUSTOM_IDS = {x['id'] for x in CATALOG} - {'open','fist','opposition','sequence','official_opposition'}
+CUSTOM_IDS = {x['id'] for x in CATALOG} - {'open','fist','opposition','sequence',*OPPOSITION_ACTIONS}
 
 OFFICIAL_INVENTORY = [
     dict(name='Hand 2 · 6_opposition',status='adapted',detail='Left recording integrated; entry/return, amplitude and timing adapted.',url=SDK+'6_opposition'),
+    dict(name='Hand 2 · 6_opposition · 2026.12.21',status='adapted',detail='14.6 s native left/right recordings. Hardware uses measured start, amplitude and speed limits.',url=NEW_SOURCE_URL),
     dict(name='Hand 2 · 2.publish',status='adapted',detail='Smooth home/hold integrated; returns to measured starting pose.',url=SDK+'2.publish.py'),
     dict(name='Hand 2 · 7.mit_sweep',status='adapted',detail='101 cosine targets on joint 0 integrated; entry/return and timing adapted.',url=SDK+'7.mit_sweep.py'),
     dict(name='Hand 2 · 0/1/3/4/5',status='not_motion',detail='Feedback, fingertip stream, stream rate and flash log examples; not gesture recordings.',url=SDK),
@@ -138,15 +143,17 @@ def route(action, *, at=None):
     raise ValueError('Unknown gesture')
 
 
-def opposition_metadata(profile_id):
+def opposition_metadata(profile_id,action=ORIGINAL):
     from device_profiles import profile
     selected=profile(profile_id)
     if selected['generation']=='hand1':
         return dict(zh='一代对指候选姿态 · 仅预览',en='Hand 1 opposition candidate · preview only',
                     source='project_geometry_candidate',hardware=False,
                     note='Hand 1 geometric candidate; not an official recording or a hardware motion.')
-    from official_replay import recording_metadata
     side=selected['side']
+    if action==NEW_OPPOSITION:
+        return dict(zh=NEW_TITLE,en=NEW_TITLE_EN,source='official',hardware=True,
+                    **recording_metadata(side,action))
     return dict(zh='官方'+('左' if side=='left' else '右')+'手对指录制',
                 en='Official '+side+' opposition replay',source='official',hardware=True,
                 **recording_metadata(side))
@@ -164,16 +171,21 @@ def catalog(profile_id=None):
     if profile_id is not None:
         from device_profiles import profile
         selected=profile(profile_id);result['device_profile']=selected
-        metadata=opposition_metadata(profile_id)
+        # Hand 1 has one geometry candidate, not a second copy masquerading as a recording.
+        if selected['generation']=='hand1':
+            result['actions']=[a for a in result['actions'] if a['id']!=NEW_OPPOSITION]
+            result['official_inventory'].pop(1)
         for action in result['actions']:
-            if action['id']=='official_opposition':
+            if action['id'] in OPPOSITION_ACTIONS:
+                metadata=opposition_metadata(profile_id,action['id'])
                 action.update(metadata)
                 action['note']=metadata.get('source_url',metadata.get('note',''))
+                inventory=result['official_inventory'][OPPOSITION_ACTIONS.index(action['id'])]
+                if selected['generation']=='hand1':
+                    inventory.update(status='preview_only',detail=metadata['note'])
+                else:
+                    inventory['detail']=selected['side'].title()+' recording integrated; entry/return, amplitude and timing adapted.'
+                    if action['id']==NEW_OPPOSITION:inventory['detail']+=' Source length: 14.6 s.'
+                    inventory.update({key:value for key,value in metadata.items() if key.startswith('source_') or key=='recording_side'})
             if selected['generation']=='hand1':action['hardware']=action['id'] in {'open','fist'}
-        inventory=result['official_inventory'][0]
-        if selected['generation']=='hand1':
-            inventory.update(status='preview_only',detail=metadata['note'])
-        else:
-            inventory['detail']=selected['side'].title()+' recording integrated; entry/return, amplitude and timing adapted.'
-            inventory.update({key:value for key,value in metadata.items() if key.startswith('source_') or key=='recording_side'})
     return result

@@ -379,11 +379,13 @@ def worker(address, requests, events, motion_factory=HardwareShowcase, prepared=
         motion = motion_factory(hand,device_id,make_command)
         # Parse/validate public data before subscribing, not inside an active
         # 1000 Hz feedback loop where disk work could make diagnostics stale.
-        try:
-            from hardware_trial import make_trial
-            make_trial([0.]*20,'official_opposition',.25,1)
-        except (ValueError,OSError) as error:
-            events.put(dict(type='notice',message='官方动作文件未就绪：'+str(error)))
+        from hardware_trial import make_trial
+        from official_replay import OPPOSITION_ACTIONS
+        for recording in OPPOSITION_ACTIONS:
+            try:
+                make_trial([0.]*20,recording,.25,1)
+            except (ValueError,OSError) as error:
+                events.put(dict(type='notice',message=f'官方动作文件未就绪 ({recording})：{error}'))
         diagnostics = hand.joint_diagnostics().subscribe()
         diagnostic = None
         error_info={0:{}}

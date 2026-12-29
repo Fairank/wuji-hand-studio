@@ -8,6 +8,17 @@ function fixture(){const pending=[],calls=[],errors=[],built=[],initial={csrf:'A
 const reply=(parameters,ok=true,error)=>({ok,json:async()=>({ok,parameters,error})});
 const next=()=>({values:{KP:7},revision:'2'.repeat(64),fields:[],sync:{state:'synced',revision:'2'.repeat(64),reconnect_state:'connected'}});
 const flush=async()=>{for(let i=0;i<12;i++)await Promise.resolve();};
+test('a failed parameter refresh blocks edits from being sent until a fresh read succeeds',async()=>{
+ const f=fixture(),p=f.c.read();
+ f.pending.shift().resolve({ok:true,json:async()=>({error:'invalid settings'})});await p;
+ assert.equal(f.c.config.readError,'invalid settings');
+ assert.equal(f.c.inputs.KP.value,'7');
+ await f.c.post({name:'parameters_save',values:{KP:7}});
+ assert.equal(f.calls.length,1);
+ const good=f.c.read();
+ f.pending.shift().resolve({ok:true,json:async()=>next()});await good;
+ assert.ok(!f.c.config.readError);
+});
 test('one sync click posts one atomic transaction; double click does not disconnect or sync separately',{timeout:2000},async()=>{const f=fixture(),body={name:'parameters_sync_reconnect',request_id:'b'.repeat(32),expected_owner:'a'.repeat(64),revision:f.c.revision,values:{KP:7}},p=f.c.post(body);await f.c.post(body);assert.equal(f.calls.length,1);assert.deepEqual(JSON.parse(f.calls[0].options.body),body);assert(f.calls[0].options.signal);f.pending[0].resolve(reply(next()));await flush();assert.equal(f.calls[1].url,'/api/parameters');f.pending[1].resolve({ok:true,json:async()=>next()});await p;assert.equal(f.c.busy,false);assert.equal(f.c.dirty,false);assert.equal(f.c.saved.KP,7);});
 test('ordinary save stays local and never synthesizes reconnect/sync commands',async()=>{const f=fixture(),p=f.c.post({name:'parameters_save',revision:f.c.revision,values:{KP:7}});f.pending[0].resolve(reply(next()));await p;assert.equal(f.calls.length,1);assert.equal(JSON.parse(f.calls[0].options.body).name,'parameters_save');});
 for(const success of [false,true])test('late '+(success?'success':'error')+' from a retired page/service cannot clear a new save slot',async()=>{const f=fixture(),old=f.c.post({name:'parameters_save',values:{KP:7},revision:f.c.revision});f.c.retire();f.c.state={csrf:'B',connection_switch:{expected_owner:'c'.repeat(64)}};f.c.configToken='B';const current=f.c.post({name:'parameters_save',values:{KP:8},revision:f.c.revision});f.pending[0].resolve(reply(next(),success,'Old A error'));await old;assert.equal(f.c.busy,true);assert.equal(f.built.length,0);assert(!f.errors.includes('Old A error'));f.pending[1].resolve(reply({...next(),values:{KP:8}}));await current;assert.equal(f.c.saved.KP,8);assert.equal(f.c.busy,false);});

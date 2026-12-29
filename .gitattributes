@@ -3,6 +3,7 @@
 # Pinned upstream files are checked by byte-level SHA-256 at runtime.
 src/official_data/retarget/*.yaml -text
 src/official_data/retarget/LICENSE -text
+src/official_data/opposition_202612/** -text
 src/official_data/solver/** -text
 src/official_data/LICENSE-wuji-cli.txt -text
 src/web/vendor/terminal/** -text

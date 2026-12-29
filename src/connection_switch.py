@@ -394,9 +394,9 @@ class ConnectionSwitch:
                     actual=owner(current)
                     if (not actual or actual['mode']!='hand' or actual['serial']!=source['serial']
                             or current['device_profile']!=profile):raise ValueError('Reconnected hand identity differs from the original hand')
-                    from parameter_file import parse_parameters
+                    from parameter_file import effective_parameters, validate_parameters
                     loaded=((current.get('hardware') or {}).get('commissioning_policy') or {}).get('editable_parameters')
-                    if loaded!=parse_parameters(planned):raise ValueError('Reconnected controller did not confirm the synchronized parameters')
+                    if validate_parameters(loaded)!=effective_parameters(planned):raise ValueError('Reconnected controller did not confirm the synchronized parameters')
                     return current
                 self._wait(connected,12,'Parameters synced, but hand feedback reconnect was not confirmed')
                 with c.lock:c.parameters.sync_status.update(reconnect_state='connected',session_after=new_session,message='参数已同步并在原灵巧手反馈中加载；动作仍需明确启动')

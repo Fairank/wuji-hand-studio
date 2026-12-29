@@ -4,6 +4,7 @@ import re
 import threading
 
 from demo_player import DemoPlayer
+from official_replay import check_preview_recording
 from device_profiles import PROFILES,profile
 
 COMMANDS={'demo_start','demo_pause','demo_resume','demo_stop'}
@@ -56,6 +57,7 @@ class DemonstrationScope:
         allowed=({'name','display_profile','action','speed','cycles','text'} if name=='demo_start'
                  else {'name','display_profile','expected_run'})
         if set(command)-allowed:raise ValueError('Invalid scoped demonstration request')
+        if name=='demo_start':check_preview_recording(key,command.get('action'))
         with self.lock:
             self.players[key].command({k:v for k,v in command.items() if k!='display_profile'})
             return dict(demonstration_playback=self.snapshot())

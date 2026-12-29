@@ -11,12 +11,13 @@ from motion_parameters import (PATH_SPEED_RAD_S,COMMAND_SPEED_RAD_S,MIN_TRANSITI
     POSE_HOLD_S,MAX_TRIAL_DURATION_S)
 from motion_timing import SMOOTH_PEAK_RATIO,EXECUTION_VERSION
 from playback_rates import PLAYBACK_SPEEDS
-from gesture_library import CATALOG,CUSTOM_IDS,route as gesture_route
+from gesture_library import CATALOG,CUSTOM_IDS,route as gesture_route,NEW_TITLE
+from official_replay import NEW_OPPOSITION,OPPOSITION_ACTIONS
 
 POSES=Path(__file__).with_name('trial_sdk_poses.json')
 LABELS=[f'{finger}_S{j}' for finger in ('thumb','index','middle','ring','pinky') for j in range(1,5)]
 NAMES={'open':'张开并返回','fist':'张开与轻握','opposition':'拇指依次对指姿态','sequence':'整套低力度展示',
-       'official_opposition':'官方左手对指 · 限速适配'}
+       'official_opposition':'官方左手对指 · 限速适配',NEW_OPPOSITION:NEW_TITLE}
 NAMES.update({x['id']:x['zh'] for x in CATALOG if x['id'] in CUSTOM_IDS})
 from bimanual_program import INTERNAL_IDS
 NAMES.update({x:x for x in INTERNAL_IDS})
@@ -58,14 +59,16 @@ def make_trial(q,action,amplitude,cycles,path=POSES,*,speed=1.,clock_at=None,tex
             max_velocity_rad_s=COMMAND_SPEED_RAD_S,cycles=cycles,action=action,label=NAMES[action],amplitude=amplitude,
             text=data['text'],source=data['source'],source_url=data['source_url'],choreography_schema=data['schema'],
             nominal_duration_s=data['duration_s'],time_scale=scale,physical_contact_verified=False,sign_language_certified=False))
-    if action=='official_opposition':
+    if action in OPPOSITION_ACTIONS:
         from official_replay import build_points,recording_metadata
-        side=__import__('device_profiles').controller_profile()['side']
-        points=build_points(q,amplitude,lo,hi)
+        from device_profiles import controller_profile
+        selected=controller_profile();side=selected['side']
+        points=build_points(q,amplitude,lo,hi,action,selected=selected)
+        label=NEW_TITLE if action==NEW_OPPOSITION else '官方'+('左' if side=='left' else '右')+'手对指 · 限速适配'
         if points[-1]['t']*cycles>MAX_TRIAL_DURATION_S:raise ValueError(f'官方动作限速后超过{MAX_TRIAL_DURATION_S/60:g}分钟播放设置')
         return retime(dict(points=points,lower_rad=lo,upper_rad=hi,current_limit_A=CURRENT_LIMIT_A,
-            max_velocity_rad_s=COMMAND_SPEED_RAD_S,cycles=cycles,action=action,label='官方'+('左' if side=='left' else '右')+'手对指 · 限速适配',amplitude=amplitude,
-            source='official_wuji_hand2_'+side+'_recording_retimed',**recording_metadata(side),physical_contact_verified=False))
+            max_velocity_rad_s=COMMAND_SPEED_RAD_S,cycles=cycles,action=action,label=label,amplitude=amplitude,
+            source='official_wuji_hand2_'+side+'_recording_retimed',**recording_metadata(side,action),physical_contact_verified=False))
     if action in CUSTOM_IDS:
         from datetime import datetime
         stamp=datetime.fromisoformat(clock_at) if clock_at else None

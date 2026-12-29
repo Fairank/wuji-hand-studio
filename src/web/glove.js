@@ -337,9 +337,9 @@
   $('glove-rate').textContent=(online?f(stream.retarget_hz):'—')+' Hz';$('glove-age').textContent=(online?f(stream.age_ms,0):'—')+' ms';$('glove-send').textContent=(online?f(hw.active?hw.command_timing?.host_publish_hz:null):'—')+' Hz';
   $('glove-profile').textContent=profile.id?t('当前映射：','Current mapping: ')+(profile[window.WujiLocale?.lang==='en'?'en':'zh']||profile.id):'';
   const v2=control?.mode==='MIT_V2',parameters=hw.commissioning_policy||(!v2&&g.parameters);
-  $('glove-parameters-link').textContent=v2?t('调整速度与时长 ↗','Adjust speed and timing ↗'):t('调整控制参数 ↗','Adjust control parameters ↗');
+  $('glove-parameters-link').textContent=t('调整控制参数 ↗','Adjust control parameters ↗');
   $('glove-parameters').textContent=modeBlocked||(control&&parameters?
-    [control.mode,v2?t('固定增益','Fixed gains'):'','Kp '+f(parameters.kp,3),'Kd '+f(parameters.kd,3),
+    [control.mode,v2?t('独立增益','Independent gains'):'','Kp '+f(parameters.kp,3),'Kd '+f(parameters.kd,3),
      v2?parameters.torque_limit_Nm+' N·m':f(parameters.current_limit_A,2)+' A',
      (hw.command_timing?.target_hz??parameters.editable_parameters?.COMMAND_RATE_HZ??'—')+' Hz'].filter(Boolean).join(' · '):
     t('接入灵巧手并收到新反馈后显示控制参数。','Control settings appear with fresh hand feedback.'));

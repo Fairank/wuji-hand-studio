@@ -62,6 +62,8 @@
       $('action-selection-note').textContent=!item?text('正在加载动作','Loading actions'):item.hardware===false?text('仅供画面预览；切回真实手时恢复上次实机动作。','Preview only; switching to Real hand restores its previous selection.'):item.group==='letters'?text('近似手指造型 · 尚未实机验收','Approximate finger shape · not hardware-validated'):item.id==='clock'?text('播放时读取本机 HH:MM，依次展示四位数字。','Captures local HH:MM at start and displays four digits.'):item.source==='official'?text('官方源码适配 · 按当前幅度和速度播放','Adapted official example · uses selected amplitude and speed'):text('项目编排动作 · 新选择在下次播放时生效','Scripted motion · changes apply on the next playback');
       controls();
       if(selected==='text_sequence')$('action-selection-note').textContent=text('依次展示：','Sequence: ')+phrase;
+      if(selected==='official_opposition_202612')$('action-selection-note').textContent=text('官方新版 · 原轨迹 14.6 秒，实机按幅度和速度调整用时。','New recording · 14.6 s at source speed. Hardware timing depends on amplitude and speed.');
+      if(selected==='official_opposition'&&item?.source==='official')$('action-selection-note').textContent=text('官方原版 · 原轨迹约 30 秒，实机按幅度和速度调整用时。','Original recording · about 30 s at source speed. Hardware timing depends on amplitude and speed.');
       if(item?.group==='dance')$('action-selection-note').textContent=text('真人教程启发 · 连续关节曲线 · 固定底座改编','Inspired by human tutorials · continuous curves · fixed-base adaptation');
       if(item?.id.startsWith('digit_'))$('action-selection-note').textContent=text(item.description_zh,item.description_en);
       const exportable=selected==='text_sequence'||selected==='letter_J'||selected==='letter_Z'||item?.group==='dance';

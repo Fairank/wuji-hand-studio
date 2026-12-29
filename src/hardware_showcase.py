@@ -13,6 +13,7 @@ from pathlib import Path
 from capture import read_hand_mode, canonical_motion_mode
 from mit_control import motion_settings, configure_control
 from official_policy import LOWER_RAD,UPPER_RAD,classify_device_error,settings
+from official_replay import OPPOSITION_ACTIONS
 from motion_parameters import PROBE_SPEED_RAD_S
 from motion_timing import CommandCadence,PublishTiming,segment_position,COMMAND_HZ,EXECUTION_VERSION
 
@@ -31,13 +32,16 @@ def frame_mode(row):
 def control_policy(profile):
     policy = settings()
     if profile['control_mode'] == 'MitV2':
+        from parameter_file import MIT_V2_DEFAULTS
         # editable_parameters is the sync receipt for the entire settings file.
-        # Only the timing fields in that file apply to this mode.
+        # The A-based limits and legacy firmware gains never apply here.
         policy.pop('current_limit_A')
         policy.pop('current_basis')
         policy.update(id='workbench_mit_v2_commissioning_v1',
             parameter_source='https://docs.wuji.tech/zh/wuji-hand2/v2.2/sdk-practice/mit-sweep',
-            gains_basis='mit_v2_starting_gains',torque_basis='workbench_initial_limit',
+            gains_basis='mit_v2_starting_gains' if (profile['kp'],profile['kd'])==(
+                MIT_V2_DEFAULTS['MIT_V2_KP'],MIT_V2_DEFAULTS['MIT_V2_KD']) else 'user_configuration',
+            kp_unit='N·m/rad',kd_unit='N·m·s/rad',torque_basis='workbench_initial_limit',
             excluded_parameters=['KP','KD','CURRENT_LIMIT_A'])
     policy.update(control_fields(profile))
     return policy
@@ -194,7 +198,7 @@ class HardwareShowcase:
             probe_ready=self.probe_ready and not self.owned,probe_reason=self.probe_reason,
             probe_result=self.probe_result,probe_index=self.probe['index'] if self.probe else None,
             warnings=self.warnings,comm_stable=self.comm_healthy,
-            trial_controls_version=3,gesture_library_version=4,warning_policy='official_sdk_severity',
+            trial_controls_version=3,gesture_library_version=5,warning_policy='official_sdk_severity',
             group_sync_version=1,controller_clock_id=__import__('group_timing').clock_id(),group_sync=__import__('group_hardware').status(self),
             commissioning_policy=policy,
             execution_version=EXECUTION_VERSION,command_timing=dict(self.publish_timing.snapshot(),
@@ -386,7 +390,7 @@ class HardwareShowcase:
     def index_path(self):
         self.period=self.points[-1]['t']
         self.point_times=[p['t'] for p in self.points]
-        official=self.action=='official_opposition'
+        official=self.action in OPPOSITION_ACTIONS
         self.holds=[(i,b) for i,(a,b) in enumerate(zip(self.points,self.points[1:]))
                     if a['q']==b['q'] and (not official or b.get('verify_hold'))]
         self.hold_ends=[b['t'] for _,b in self.holds]
@@ -704,7 +708,7 @@ class HardwareShowcase:
             error=math.degrees(max(abs(x-y) for x,y in zip(p['last'],p['baseline'])))
             expected_checks=len(self.holds)*self.cycles
             poses_ok=len(p['pose_checks'])==expected_checks and all(c['within_3deg'] for c in p['pose_checks'])
-            tracking_ok=self.action!='official_opposition' or (p['tracking_samples']>0 and p['tracking_max_error_deg']<=3.)
+            tracking_ok=self.action not in OPPOSITION_ACTIONS or (p['tracking_samples']>0 and p['tracking_max_error_deg']<=3.)
             self.trial_result=dict(kind='low_torque_showcase_trial' if self.torque else 'low_current_showcase_trial',
                 control_mode=self.run_profile['control_mode'],effort_unit=self.run_profile['effort_unit'],action=p['action'],amplitude=p['amplitude'],
                 requested_cycles=self.cycles,speed_factor=self.run_profile.get('speed_factor',1.),finished_cycles=min(self.cycles,int(self.elapsed/self.period)),

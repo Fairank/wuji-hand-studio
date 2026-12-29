@@ -8,12 +8,14 @@ from pathlib import Path
 
 
 def install_parameters(source):
-    from parameter_file import parse_parameters
-    values = json.loads(source)
-    if not isinstance(values, dict):
-        raise ValueError('Expected a parameter object')
-    checked = parse_parameters('\n'.join(f'{k} = {v!r}' for k, v in values.items()))
+    from parameter_file import validate_parameters, MIT_V2_DEFAULTS
+    def unique(pairs):
+        result=dict(pairs)
+        if len(result)!=len(pairs):raise ValueError('Duplicate parameter')
+        return result
+    checked=validate_parameters(json.loads(source,object_pairs_hook=unique))
     module = types.ModuleType('motion_parameters')
+    module.__dict__.update(MIT_V2_DEFAULTS)
     module.__dict__.update(checked)
     sys.modules['motion_parameters'] = module
 

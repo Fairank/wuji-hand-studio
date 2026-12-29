@@ -7,6 +7,7 @@
   const get=id=>document.getElementById(id);let state=null,pending=false,previewUIEpoch=0;
   const controls=document.querySelector('.controls');controls.insertBefore(panel,controls.lastElementChild);
   get('play-action').add(new Option('官方二代对指录制','official_opposition'));
+  get('play-action').add(new Option('官方对指 · 新版','official_opposition_202612'));
   const hardware=document.createElement('div');hardware.className='hardware-controls';
   hardware.innerHTML=`<h3>真实左手同步展示</h3><p class="hint">使用上方动作、速度和循环设置。网页跟随实际反馈。</p><button id="hardware-start" class="primary" disabled>启动实机同步展示</button><button id="hardware-pause" disabled>暂停实机</button><button id="hardware-stop" disabled>停止实机并停用电机</button><p id="hardware-status" class="hint" role="status">等待连接及实机动作校准</p>`;
   panel.append(hardware);
@@ -25,8 +26,9 @@
   get('trial-result').after(trialActions);
   const officialOption=new Option('官方二代对指 · 限速适配','official_opposition');
   get('trial-action').add(officialOption,0);get('trial-action').value='official_opposition';
+  get('trial-action').add(new Option('官方对指 · 新版','official_opposition_202612'),1);
   const officialNote=document.createElement('p');officialNote.className='hint';
-  officialNote.textContent='二代对应左右手官方录制约30秒，实机按现有速度上限降速、按所选幅度缩放，并从当前姿态过渡。其余动作仍为原仿真候选；当前手尚未通过官方动作实测。';
+  officialNote.textContent='二代官方对指原版约 30 秒，新版 14.6 秒。实机按左右手选取轨迹，从当前姿态过渡，按幅度和速度设置调整用时。尚未通过实机验收。';
   get('trial-action').after(officialNote);
   const history=document.createElement('div');history.className='hardware-controls';
   history.innerHTML='<h3>最近实机试运行记录</h3><p id="motion-history-summary" class="hint"></p><ol id="motion-history" class="hint"></ol>';
@@ -94,7 +96,7 @@
     const v2=mode==='MIT_V2';
     const summary=blocked||(connected&&config?[mode,'Kp '+(config.kp??'—'),'Kd '+(config.kd??'—'),
       v2?tr('力矩上限 ','Torque limit ')+config.torque_limit_Nm+' N·m':tr('电流上限 ','Current limit ')+(config.current_limit_A??'—')+' A',
-      v2?tr('独立固定增益','Independent fixed gains'):''].filter(Boolean).join(' · '):tr('等待控制端参数','Waiting for controller settings'));
+      v2?tr('独立增益','Independent gains'):''].filter(Boolean).join(' · '):tr('等待控制端参数','Waiting for controller settings'));
     get('active-motion-parameters').textContent=summary;
     const p=config?.editable_parameters;
     if(connected&&p){
@@ -267,7 +269,7 @@
       const ended=records.filter(manuallyEndedTrial).length;
       get('motion-history-summary').textContent=records.length?`最近 ${records.length} 次整套试运行：通过 ${passed} 次，主动结束 ${ended} 次，未通过 ${records.length-passed-ended} 次。单关节结果分开统计。`:'暂无整套实机记录';
       for(const r of records.slice(0,9)){const item=document.createElement('li');
-        const name={fist:'张开与轻握',opposition:'依次对指',sequence:'整套展示',official_opposition:'官方二代对指（适配）'}[r.action]||r.action;
+        const name={fist:'张开与轻握',opposition:'依次对指',sequence:'整套展示',official_opposition:'官方二代对指（原版）',official_opposition_202612:'官方对指 · 新版'}[r.action]||r.action;
         const date=new Date(r.started_unix*1000).toLocaleTimeString('zh-CN',{hour12:false});
         item.textContent=`${date} · ${name} · ${r.amplitude*100}% · ${r.accepted?'通过':manuallyEndedTrial(r)?'主动结束':'未通过'} · 完成 ${r.finished_cycles}/${r.requested_cycles} 轮 · ${peakText(r)} · ${returnText(r)} · ${stopExplanation(r.reason)}`;
         if(stopExplanation(r.reason)!==r.reason){const raw=document.createElement('details');const title=document.createElement('summary');title.textContent='原始停止文本（保留）';const text=document.createElement('p');text.textContent=r.reason;raw.append(title,text);item.append(raw);}
