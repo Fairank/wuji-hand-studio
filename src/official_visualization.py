@@ -10,6 +10,7 @@ import subprocess
 import sys
 import threading
 import time
+from time import monotonic
 from urllib.parse import urlsplit,urlunsplit,parse_qsl,urlencode
 
 from cli_coordination import root_folder,gate,reserve,release,reservation,atomic,identity
@@ -72,6 +73,8 @@ class OfficialVisualization:
         self.scan_check=scan_check
         self.before_discovery=None
         self.supplement_scan=None
+        self.host_supplement_scan=None
+        self._controller_due=None
         self.lock=threading.RLock();self.process=None;self.thread=None;self.token=None;self.config=None
         self.native_job=None;self.native_stop=threading.Event();self.native_cancel_sent=False
         self.transport=None
@@ -93,11 +96,13 @@ class OfficialVisualization:
         return TOPOLOGY.read(refresh=refresh)
 
     def _retire_directory(self,*,network_changed=False):
+        self._controller_due=None
         if network_changed:
             # Passive controller observations can outlive a dock's interface.
             # Invalidate them once, without expiring a live device session.
             self.state['network_changed_at']=time.time()
-        self.state.update(devices=[],scanned_at=None,sdk_devices=[],sdk_scanned_at=None,
+        self.state.update(devices=[],scanned_at=None,sdk_devices=[],sdk_scanned_at=None,sdk_backend=None,
+                          host_devices=[],host_scanned_at=None,
                           sdk_error=None,sdk_optional_unavailable=False,scan_completed_at=None,network_notice=None)
         self.observation_config=self.observation_network=None
 
@@ -157,7 +162,8 @@ class OfficialVisualization:
             args=(token,True,True,retry_network) if retry_network else (token,True,True) if supplement else (token,True)
             threading.Thread(target=self._collect_scan,args=args,name='Official CLI device discovery',daemon=True).start()
         except Exception as error:
-            self._set(devices=[],scanned_at=None,sdk_devices=[],sdk_scanned_at=None,sdk_error=None,sdk_optional_unavailable=False,error=str(error)[:700])
+            self._set(devices=[],scanned_at=None,sdk_devices=[],sdk_scanned_at=None,sdk_backend=None,
+                      host_devices=[],host_scanned_at=None,sdk_error=None,sdk_optional_unavailable=False,error=str(error)[:700])
             self._finish_scan(token)
             raise
         return self.snapshot()
@@ -231,6 +237,13 @@ class OfficialVisualization:
                         self.state['network_revision']=self._network_revision(config)
                     if observations is not None:
                         self.state.update(copy.deepcopy(observations))
+                        # Schedule from a committed observation only. Never extend
+                        # the freshness timestamp of any device during a refresh.
+                        if observations.get('sdk_backend')=='controller' or (
+                                observations.get('sdk_backend')=='windows' and self._controller_due is None):
+                            self._controller_due=monotonic()+30
+                        elif observations.get('sdk_error'):
+                            self._controller_due=0
                         self.observation_config=copy.deepcopy(config)
                         self.observation_network=self.scan_network
                     self.scan_finished.set()
@@ -248,8 +261,24 @@ class OfficialVisualization:
                         error='设备查找退出未确认，请重试结束查找 / Device discovery cleanup unconfirmed; retry Stop: '+str(error)[:400])
             return False
 
+    def _prefer_host(self,devices,now):
+        """Under lock. Keep using the controller while it supplies unique identities."""
+        if self._controller_due is not None and monotonic()>=self._controller_due:return False
+        if self.state.get('sdk_backend')!='controller' or not self.state.get('sdk_devices'):return True
+        from device_inventory import normalize_devices
+        try:
+            def identities(rows,source):
+                result=normalize_devices(rows,source=source,observed_at=now,now=now)
+                if result['conflicts'] or result['rejected']:raise ValueError('Ambiguous observation')
+                return {(r['serial'],r['kind'],r['generation']) for r in result['devices']
+                        if r['kind_source']=='device'}
+            return identities(self.state['sdk_devices'],'controller_discovery')<=identities(devices,'official_cli')
+        except ValueError:
+            return False
+
     def _collect_scan(self,token,cancellable=False,supplement=False,retry_network=False):
         clean=True;devices=None;finished=False;publication=None;config=None
+        sdk_backend=None;host_rows=[];host_seen=None
         network_changed=False
         sdk_rows=[];sdk_seen=None;sdk_error=None;network_notice=None;sdk_optional_unavailable=False
         try:
@@ -282,6 +311,10 @@ class OfficialVisualization:
                     raise DiscoveryDeferred('Device discovery scope changed')
                 check_network()
                 native_seen=time.time()
+                supplement_reader=self.supplement_scan
+                if (supplement and not retry_network and callable(self.host_supplement_scan)
+                        and self._prefer_host(devices,native_seen)):
+                    supplement_reader=self.host_supplement_scan
                 # Each source is an independent completed observation. Publish
                 # the fresh native result before slow SDK preparation can age it.
                 self.state.update(devices=copy.deepcopy(devices),scanned_at=native_seen,
@@ -291,16 +324,22 @@ class OfficialVisualization:
                 self.observation_network=network
             if supplement and callable(self.supplement_scan):
                 try:
-                    result=self.supplement_scan(config,cancelled,token)
+                    result=supplement_reader(config,cancelled,token)
                     with self.lock:
                         if self.scan_token!=token or self.scan_cancel.is_set() or config!=load_config():
                             raise DiscoveryDeferred('SDK discovery scope changed')
-                        if result is not None:
-                            rows=_sdk_rows(result.get('devices'))
-                            observed=result.get('observed_at')
+                        def observation(value):
+                            rows=_sdk_rows(value.get('devices'))
+                            observed=value.get('observed_at')
                             if type(observed) not in (int,float) or not 0<=time.time()-observed<=30:
                                 raise ValueError('SDK discovery observation time is unconfirmed')
-                            sdk_rows=rows;sdk_seen=observed
+                            return rows,observed
+                        if result is not None:
+                            primary=observation(result)
+                            if 'host_observation' in result:
+                                host_rows,host_seen=observation(result['host_observation'])
+                            sdk_rows,sdk_seen=primary
+                            sdk_backend='windows' if result.get('backend')=='windows' else 'controller'
                 except DiscoveryCleanupUnconfirmed:raise
                 except DiscoveryDeferred:raise
                 except Exception as error:
@@ -315,7 +354,8 @@ class OfficialVisualization:
                     raise DiscoveryDeferred('Device discovery scope changed')
                 check_network()
                 publication=dict(devices=devices,scanned_at=native_seen,sdk_devices=sdk_rows,
-                                 sdk_scanned_at=sdk_seen,sdk_error=sdk_error,network_notice=network_notice,
+                                 host_devices=host_rows,host_scanned_at=host_seen,
+                                 sdk_scanned_at=sdk_seen,sdk_error=sdk_error,sdk_backend=sdk_backend,network_notice=network_notice,
                                  sdk_optional_unavailable=sdk_optional_unavailable,
                                  backend=_backend(config))
         except Exception as error:
@@ -335,7 +375,8 @@ class OfficialVisualization:
                         try:preserve=config==load_config()
                         except Exception:preserve=False
                     if not preserve:
-                        self.state.update(devices=[],scanned_at=None,sdk_devices=[],sdk_scanned_at=None,sdk_error=None,sdk_optional_unavailable=False)
+                        self.state.update(devices=[],scanned_at=None,sdk_devices=[],sdk_scanned_at=None,sdk_backend=None,
+                                          host_devices=[],host_scanned_at=None,sdk_error=None,sdk_optional_unavailable=False)
                         self.observation_config=self.observation_network=None
                     self.state['error']=None if isinstance(error,DiscoveryDeferred) else str(error)[:700]
             devices=None

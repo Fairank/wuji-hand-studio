@@ -2848,7 +2848,7 @@ class ConsoleHTTPServer(ThreadingHTTPServer):
             except (OSError, ValueError, RuntimeError):
                 return '暂时无法核对专用网卡路由 / Could not verify the dedicated device routes'
         self.controller.official_viz.before_discovery=before_discovery
-        def supplement_scan(config,cancelled,token):
+        def supplement_scan(config,cancelled,token,*,allow_host=False):
             from bridge_config import load_config
             from official_device_discovery import sdk_devices,use_native,DiscoveryDeferred
             from studio_component import require_idle
@@ -2860,10 +2860,31 @@ class ConsoleHTTPServer(ThreadingHTTPServer):
                 check_workspaces(require_idle,allow_local_scan=token)
                 return context_digest(self.controller.snapshot())
             expected=current()
-            result=sdk_devices(self.controller.factory,cancelled=cancelled)
-            if current()!=expected:raise DiscoveryDeferred('Discovery workspace owner changed')
+            import windows_sdk_discovery as host
+            def check_owner():
+                if current()!=expected:raise DiscoveryDeferred('Discovery workspace owner changed')
+            result=None
+            # On deep scans keep both observations, with their original clocks.
+            # Start the second reader only once the controller has fully exited.
+            if not allow_host:
+                result=sdk_devices(self.controller.factory,cancelled=cancelled)
+                check_owner()
+            if host.available():
+                try:
+                    native=host.scan(cancelled,token)
+                    if result is None:result=dict(native,backend='windows')
+                    else:result=dict(result,host_observation=native)
+                except host.WindowsSDKUnavailable:
+                    # Only a confirmed closed worker permits a fallback.
+                    check_owner()
+                    self.controller.teleoperation_handover._runtime()
+            if result is None:
+                result=sdk_devices(self.controller.factory,cancelled=cancelled)
+            check_owner()
             return result
         self.controller.official_viz.supplement_scan=supplement_scan
+        from functools import partial
+        self.controller.official_viz.host_supplement_scan=partial(supplement_scan,allow_host=True)
         self.controller.calibration.device_provider=self.controller.calibration_devices
         def calibration_idle():
             from cli_coordination import reservation

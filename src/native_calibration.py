@@ -21,9 +21,9 @@ from cli_coordination import atomic, gate, identity, release, reservation, reser
 from native_environment import official_cli_environment
 
 
-def _attach_pipes():
+def _attach_pipes(*,output_only=False):
     """Windowed frozen Python has None streams even when it inherits pipes."""
-    if sys.stdin is not None and sys.stdout is not None:return
+    if (output_only or sys.stdin is not None) and sys.stdout is not None:return
     import ctypes
     from ctypes import wintypes as w
     import msvcrt
@@ -31,6 +31,7 @@ def _attach_pipes():
     k.GetStdHandle.argtypes=[w.DWORD];k.GetStdHandle.restype=w.HANDLE
     k.GetFileType.argtypes=[w.HANDLE];k.GetFileType.restype=w.DWORD
     for attribute,number,flag in [('stdin',-10,os.O_RDONLY),('stdout',-11,os.O_WRONLY)]:
+        if output_only and attribute=='stdin':continue
         if getattr(sys,attribute) is not None:continue
         handle=k.GetStdHandle(number & 0xffffffff)
         if not handle or k.GetFileType(handle)!=3:raise OSError('Internal terminal pipe is unavailable')

@@ -101,7 +101,29 @@ def self_check():
     if sys.stdout is not None:print(encoded)
     return 0 if data['ok'] else 1
 
+def official_session_active():
+    """The companion acquires this marker *before* checking for HandWorkbench.exe."""
+    if sys.platform!='win32':return False
+    import ctypes
+    from ctypes import wintypes as w
+    kernel=ctypes.WinDLL('kernel32',use_last_error=True)
+    kernel.OpenMutexW.argtypes=[w.DWORD,w.BOOL,w.LPCWSTR]
+    kernel.OpenMutexW.restype=w.HANDLE
+    kernel.CloseHandle.argtypes=[w.HANDLE]
+    marker=kernel.OpenMutexW(0x00100000,False,r'Global\WujiOfficialViewer_HandWorkbench_v1')
+    if not marker:return ctypes.get_last_error()!=2  # Only ERROR_FILE_NOT_FOUND is idle.
+    kernel.CloseHandle(marker)
+    return True
+
+
 def main():
+    if sys.argv[1:2]==['--windows-sdk-scan'] or sys.argv[1:]==['--windows-sdk-check']:
+        from windows_sdk_discovery import worker_main
+        if sys.argv[1]=='--windows-sdk-scan' and (len(sys.argv)!=4 or official_session_active()):
+            return 2
+        try:code=worker_main(*sys.argv[2:])
+        except Exception:code=1
+        os._exit(code)
     if '--native-viz-worker' in sys.argv:
         from official_visualization import native_worker_main
         try:code=native_worker_main(sys.argv[sys.argv.index('--native-viz-worker')+1:])
@@ -130,6 +152,14 @@ def main():
         from model_pack import run_file
         run_file(args.recognizer_input,args.recognizer_output);return
     if '--self-check' in sys.argv:raise SystemExit(self_check())
+    if official_session_active():
+        if '--serve' not in sys.argv:
+            import ctypes
+            ctypes.windll.user32.MessageBoxW(None,
+                '请先在 WUJI 官方工具中结束查找或可视化，再打开工作台。\n'
+                'Finish discovery or visualization in WUJI first, then reopen Workbench.',
+                '灵巧手工作台 · Hand Workbench',0x30)
+        return 2
     initialize()
     if '--serve' in sys.argv:
         from console_server import main as serve
