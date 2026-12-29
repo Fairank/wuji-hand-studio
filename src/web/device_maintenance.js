@@ -29,7 +29,8 @@
  const progress=el('progress','dm-progress',body);progress.hidden=true;progress.setAttribute('aria-labelledby','dm-status');
  const error=el('p','dm-error',body);error.id='dm-error';error.setAttribute('role','alert');
  const controls=el('div','dm-actions dm-main-actions',body),check=el('button','',controls),primary=el('button','primary',controls);check.type=primary.type='button';check.id='dm-check';primary.id='dm-start';
- const terminalHost=el('section','',body),terminal=window.OfficialTerminal?.mount(terminalHost,{endpoint:'/api/firmware-terminal',actionName:'firmware_terminal_input',title:()=>t('官方升级','Official update')});
+ let terminalOperation='';
+ const terminalHost=el('section','',body),terminal=window.OfficialTerminal?.mount(terminalHost,{endpoint:'/api/firmware-terminal',actionName:'firmware_terminal_input',title:()=>terminalOperation==='rollback'?t('官方回滚','Official rollback'):t('官方升级','Official update')});
  const details=el('details','dm-details',body),summary=el('summary','',details),records=el('pre','',details);records.id='dm-records';
  let selected=null,state=null,fresh=false,pending='',loading=null,epoch=0,timer=0,transportError='',actionError='',uncertain=false,openRequest=0,terminalPresentation='',catalogChoice=null,catalogDevice=null;
  const busyPhases=new Set(['checking','preparing','downloading','upgrading','updating','flashing','reconnecting','awaiting_reconnect','verifying']);
@@ -166,6 +167,142 @@
   // copied report or mistaking an SN listing for hardware compatibility.
   if(value){const record={serial:value.serial,device_type:value.device_type,phase,checked_at:value.checked_at,current_version:value.current_version,current_observed_at:value.current_observed_at,current_source:value.current_source,catalog_metadata:value.catalog_metadata,compatibility_verified:false,error:value.error,progress:value.progress,package:value.package?{version:value.package.version,sha256:value.package.sha256,size:value.package.size,expires_at:value.package.expires_at}:null};text(records,[records.textContent,t('官方目录记录','Official catalog record'),JSON.stringify(record,null,2).slice(0,12000)].filter(Boolean).join('\n'));details.hidden=false;}
  }
+ // A queue only schedules fresh checks and official prompts. The terminal is
+ // the sole place the operator can answer. No answer survives a device change.
+ const planBar=el('div','dm-plan',body),queueStatus=el('span','',planBar),stopNext=el('button','',planBar);
+ queueStatus.id='dm-queue-status';queueStatus.setAttribute('role','status');stopNext.type='button';stopNext.id='dm-stop-next';
+ const safety=el('p','dm-safety',body),all=el('button','',controls),rollback=el('button','',controls);
+ all.type=rollback.type='button';all.id='dm-all';rollback.id='dm-rollback';
+ controls.insertBefore(all,primary);controls.insertBefore(rollback,all);
+ body.insertBefore(planBar,versions);body.insertBefore(safety,controls);
+ let flow=null,queueNote='',opening=0;
+ const isID=x=>typeof x==='string'&&/^[0-9a-f]{32}$/.test(x);
+ const capable=()=>isID(state?.firmware_session)&&state.online_firmware_only===true&&state.supported===true&&Number.isSafeInteger(state.operation_generation);
+ const eligible=row=>available(row)&&!row.in_use&&!row.conflict&&!row.address_conflicts?.length&&
+   (row.kind==='glove'||row.kind==='hand'&&row.generation==='hand2');
+ const ready=()=>capable()&&fresh&&!active()&&!transportError&&!uncertain&&!state.locked&&!state.recovery_required&&
+   !state.viewer?.active&&!state.run?.running&&!recoveryPhases.has(state.phase);
+ function batchRows(){
+  const rows=inventory.snapshot?.()?.devices||[],seen=new Set(),unique=[];
+  for(const row of rows){
+   // Row freshness may come from a different source than the CLI. Check
+   // both clocks before enqueueing, then let the server recheck on each turn.
+   const claims=Array.isArray(row?.observations)?row.observations:[row];
+   if(!eligible(row)||!inventory.isFresh?.(row)||
+      !claims.some(c=>sn(c)===sn(row)&&c?.source==='official_cli'&&inventory.isFresh(c)))continue;
+   if(seen.has(sn(row)))return [];
+   seen.add(sn(row));unique.push(row);
+  }
+  const first=unique.find(row=>sn(row)===sn(selected));
+  return first?[first,...unique.filter(row=>row!==first)]:[];
+ }
+ function bound(name){
+  return {name,serial:sn(selected),device_type:deviceType(),firmware_session:state.firmware_session,expected_generation:state.operation_generation};
+ }
+ function stopFlow(reason=''){
+  if(flow?.items.length>1)queueNote=reason||t('队列已停止。请核对当前设备。','Queue stopped. Check the current device.');
+  flow=null;
+ }
+ function cancelFollowing(){
+  opening++;stopFlow(t('后续设备已取消，当前操作仍由官方工具处理。','Remaining devices cancelled. The current operation stays with the official tool.'));
+ }
+ function issue(step){
+  if(!flow||!sheet.element.open||!ready()||state.firmware_session!==flow.session){stopFlow();render();return;}
+  const entry=flow.items[flow.index];
+  if(sn(entry)!==sn(selected)){stopFlow();render();return;}
+  const preparing=step==='upgrade';
+  if(preparing&&(!preview()||!state.can_guided_upgrade||!isID(state.request_id))){stopFlow();render();return;}
+  const request=bound(preparing?'firmware_guided_upgrade':'firmware_plan_check');
+  if(preparing){
+   request.request_id=state.request_id;request.preview_token=state.preview.token;
+   flow.target=catalog()?.latest;
+  }else{
+   const nonce=window.crypto.getRandomValues(new Uint8Array(16));
+   request.request_id=Array.from(nonce,b=>b.toString(16).padStart(2,'0')).join('');
+  }
+  Object.assign(flow,{step,request:request.request_id,generation:state.operation_generation+1});
+  return sendPlan(request);
+ }
+ function startPlan(items,checkOnly=false){
+  if(flow||!sheet.element.open||!ready()||!items.length||!eligible(items[0]))return;
+  queueNote='';flow={session:state.firmware_session,items,index:0,checkOnly,done:0,skipped:0};
+  selected=items[0];
+  return issue(!checkOnly&&preview()&&state.can_guided_upgrade&&isID(state.request_id)?'upgrade':'check');
+ }
+ async function sendPlan(command){
+  const owner=flow;
+  await request(command,owner);
+  if(flow===owner&&owner)advance();
+ }
+ function advance(){
+  if(!flow||pending||loading)return;
+  if(!sheet.element.open||!fresh||uncertain||transportError||actionError||state.error||state.locked||state.recovery_required||
+     state.firmware_session!==flow.session||state.operation_generation!==flow.generation||state.request_id!==flow.request||!same()||
+     sn(selected)!==sn(flow.items[flow.index])||state.operation!==flow.step){
+   stopFlow();render();return;
+  }
+  if(active())return;
+  if(flow.checkOnly){flow=null;render();return;}
+  const report=catalog(),result=state.result;
+  if(flow.step==='check'&&state.phase==='available'&&report?.update_available===true&&preview()&&state.can_guided_upgrade){
+   issue('upgrade');return;
+  }
+  if(flow.step==='check'&&state.phase==='up_to_date'&&report?.update_available===false&&report.current===report.latest)flow.skipped++;
+  else if(flow.step==='upgrade'&&state.guided===true&&state.phase==='verified'&&result?.verdict==='target_version_verified'&&
+    result.version_verified===true&&result.sn===sn(selected)&&firmwareVersion(flow.target)&&result.expected_version===flow.target&&
+    result.firmware_version===flow.target&&state.current_version===flow.target)flow.done++;
+  else{stopFlow();render();return;}
+  if(++flow.index===flow.items.length){
+   stopFlow(t('队列完成 · 已更新 '+flow.done+' 台，已是最新版 '+flow.skipped+' 台','Queue complete · '+flow.done+' updated, '+flow.skipped+' current'));
+   render();return;
+  }
+  selected=flow.items[flow.index];issue('check');
+ }
+ function renderPlan(){
+  const batch=flow?.items.length>1,shown=capable()&&eligible(selected);
+  const inRollback=same()&&state?.operation==='rollback';
+  const current=shown&&ready()&&same()&&!flow&&!actionError;
+  const rows=current?batchRows():[];
+  const approved=current&&state.can_rollback===true&&deviceType()==='wuji_hand_2'&&clock(state.rollback_expires_at)>Date.now();
+  planBar.hidden=!batch&&!queueNote;stopNext.hidden=!batch||flow.index===flow.items.length-1;
+  text(queueStatus,batch?t('逐台更新','Updating devices')+' · '+(flow.index+1)+' / '+flow.items.length:queueNote);
+  text(stopNext,t('取消后续','Cancel remaining'));
+  rollback.hidden=!approved;rollback.disabled=!approved;
+  text(rollback,t('查看回滚方案','Review rollback'));
+  all.hidden=rows.length<2||!!state?.error||state?.operation!=='check'||!catalog();
+  all.disabled=all.hidden;
+  text(all,t('逐台更新','Update in order')+' ('+rows.length+')');
+  if(shown&&current&&preview()&&state.can_guided_upgrade&&isID(state.request_id)){
+   text(primary,t('准备升级','Prepare update'));
+   text(status,t('将自动下载并校验固件，刷写前请在官方窗口确认一次。','Firmware will be downloaded and verified. Confirm once in the official prompt before flashing.'));
+  }
+  if(shown&&same()&&state.guided&&state.phase==='preparing'&&!state.error)
+   text(status,t('正在下载官方固件并核对设备与目标版本…','Downloading firmware and checking the device and target version…'));
+  if(inRollback){
+   to.hidden=arrow.hidden=true;versions.dataset.layout='single';
+  }
+  if(inRollback&&!state.error&&!state.locked&&!state.recovery_required){
+   const r=state.result;
+   if(state.busy)text(status,t('请在官方提示中核对设备和备份版本。仅部分非触觉版 Hand 2 支持回滚。','Verify the device and backup in the official prompt. Rollback requires a compatible non-tactile Hand 2.'));
+   else if(state.phase==='completed'&&r?.verdict==='rollback_readback'&&r.sn===sn(selected)&&firmwareVersion(r.firmware_version))
+    text(status,t('已读回固件版本 ','Firmware read back as ')+r.firmware_version+t('。请与官方提示的备份版本核对。','. Compare with the backup in the official prompt.'));
+  }
+  safety.hidden=!(approved||shown&&same()&&preview()||same()&&(state.guided||inRollback)&&state.busy);
+  text(safety,selected?.kind==='glove'?t('请保持手套供电和网络连接，等待手套重启。','Keep the glove powered and connected while it restarts.'):
+   t('请先支撑好手部和负载。升级或回滚时关节会失去力矩，请保持供电和网络连接。','Support the hand and load first. Joints lose torque during updates or rollback. Keep power and network connected.'));
+  if(shown&&active()&&!state.locked){
+   if(state.operation==='rollback'||pending==='firmware_rollback')text(primary,t('正在核对回滚信息…','Checking rollback…'));
+   else if(state.phase==='verifying')text(primary,t('正在核对版本…','Verifying version…'));
+   else if(state.guided||pending==='firmware_guided_upgrade')text(primary,t('正在准备升级…','Preparing update…'));
+   else text(primary,t('正在检查…','Checking…'));
+  }
+  if(flow)primary.disabled=true;
+ }
+ all.onclick=()=>{if(!all.hidden&&!all.disabled)startPlan(batchRows());};
+ rollback.onclick=()=>{if(!rollback.disabled&&ready()&&!flow&&same()&&state.can_rollback&&clock(state.rollback_expires_at)>Date.now()){
+  queueNote='';request(bound('firmware_rollback'));
+ }};
+ stopNext.onclick=()=>{cancelFollowing();render();};
  function render(){
   syncDiscovery();
   sheet.setLabels({title:firmwareLabel(),triggerLabel:firmwareLabel(),closeLabel:t('关闭','Close')});
@@ -221,10 +358,11 @@
    if(terminalHost.parentNode!==details)details.insertBefore(terminalHost,records);
    if(presentation!==terminalPresentation){details.open=false;body.scrollTop=0;requestAnimationFrame(()=>{body.scrollTop=0;});}
   }else if(terminalHost.parentNode!==body)body.insertBefore(terminalHost,details);
-  terminalPresentation=presentation;terminal?.render(run,{fresh:fresh&&same()});
+  terminalOperation=state?.operation;terminalPresentation=presentation;terminal?.render(run,{fresh:fresh&&same()});
   const lines=[];if(problem)lines.push(problem);if(same()){for(const [key,title] of [['check_report',t('官方设备检查','Official device check')],['preflight_report',t('官方升级预检','Official update preflight')],['verification_report',t('更新后的版本核对','Version check after update')],['catalog_report',t('官方固件列表','Official firmware list')]]){const report=state[key];if(object(report)){lines.push(title);if(typeof report.stdout==='string')lines.push(report.stdout);if(typeof report.stderr==='string')lines.push(report.stderr);}}
    for(const event of (state.events||[]).slice(-40)){if(typeof event==='string')lines.push(event);else if(object(event)){const value=event.message||event.text||event.event||event.phase;if(typeof value==='string')lines.push(value);}}}text(records,lines.map(line=>String(line).slice(0,12000)).join('\n'));details.hidden=!lines.length&&!archivedTTY;text(summary,t('详细记录','Details'));
   if(useOfficialCatalog())renderOfficialCatalog();
+  renderPlan();
   if(same()&&fresh&&!busy&&!recover&&!state.locked&&!state.recovery_required&&state.compatibility_issue){
    const issue=state.compatibility_issue;
    if(['hand2_legacy_firmware','legacy_file_required','hand1_legacy_firmware'].includes(issue)){
@@ -236,9 +374,9 @@
  }
  async function load(){
   if(pending||loading)return loading;const version=epoch;
-  const read=(async()=>{try{const response=await fetch('/api/device-maintenance',{cache:'no-store',signal:AbortSignal.timeout(6000)});if(!response.ok)throw Error('Update status unavailable');const value=await response.json();if(version!==epoch)return;accept(value);}catch(failure){if(version!==epoch)return;fresh=false;transportError=failure.message||'Update status unavailable';}finally{if(loading===read)loading=null;if(version===epoch){render();schedule();}}})();loading=read;return read;
+  const read=(async()=>{try{const response=await fetch('/api/device-maintenance',{cache:'no-store',signal:AbortSignal.timeout(6000)});if(!response.ok)throw Error('Update status unavailable');const value=await response.json();if(version!==epoch)return;accept(value);}catch(failure){if(version!==epoch)return;fresh=false;transportError=failure.message||'Update status unavailable';}finally{if(loading===read)loading=null;if(version===epoch){render();schedule();advance();}}})();loading=read;return read;
  }
- async function request(command){
+ async function request(command,owner=null){
   if(pending)return;
   if(command.name==='firmware_catalog_check'||command.name==='firmware_package_prepare')catalogDevice=selected;
   if(command.name==='firmware_catalog_check')catalogChoice={serial:command.serial,generation:state?.operation_generation,writer:writerMarker()};
@@ -246,11 +384,12 @@
   pending=command.name;const version=++epoch;loading=null;actionError='';transportError='';syncDiscovery();render();
   try{
    const session=await fetch('/api/state',{cache:'no-store',signal:AbortSignal.timeout(6000)});if(!session.ok)throw Error('Session unavailable');const token=(await session.json()).csrf;if(version!==epoch)return;if(typeof token!=='string'||!token)throw Error('Session unavailable');
-   const timeout=command.name==='firmware_upgrade'?120000:command.name==='firmware_check'?60000:15000;
+   if(owner&&(owner!==flow||!sheet.element.open)||command.name==='firmware_rollback'&&!sheet.element.open)return;
+   const timeout=['firmware_upgrade','firmware_guided_upgrade','firmware_rollback'].includes(command.name)?120000:['firmware_check','firmware_plan_check'].includes(command.name)?60000:15000;
    const response=await fetch('/api/action',{method:'POST',headers:{'Content-Type':'application/json','X-Console-Token':token},body:JSON.stringify(command),signal:AbortSignal.timeout(timeout)}),result=await response.json();
    if(version!==epoch)return;if(!response.ok||result.ok===false)throw Error(result.error||'Device update did not complete');
    const value=result.device_maintenance||result.maintenance;if(value)accept(value);else fresh=false;
-  }catch(failure){if(version===epoch){fresh=false;actionError=failure.message||'Device update did not complete';if(command.name==='firmware_upgrade')uncertain=true;}}
+  }catch(failure){if(version===epoch){stopFlow();fresh=false;actionError=failure.message||'Device update did not complete';if(['firmware_upgrade','firmware_guided_upgrade','firmware_rollback'].includes(command.name))uncertain=true;}}
   finally{pending='';render();if(version===epoch)await load();else schedule();syncDiscovery();}
  }
  async function checkSelected(){
@@ -258,6 +397,7 @@
   if(!serialOK(number)){actionError=t('请选择要检查的设备。','Select the device to check.');render();return;}
   // The server refreshes expired discovery once and repeats exact identity.
   // A finished official process should not require a separate manual rescan.
+  if(capable()&&eligible(selected)&&ready())return startPlan([selected],true);
   await request({name:'firmware_check',serial:number});
  }
  function schedule(){clearTimeout(timer);if(sheet.element.open||pending||state?.busy===true||state?.locked===true||state?.official_catalog?.busy===true||busyPhases.has(state?.phase))timer=setTimeout(()=>{if(!pending)load();else schedule();},active()?1000:5000);}
@@ -267,10 +407,18 @@
   // This changes presentation only. An accepted write still owns its response
   // after the operator closes or reopens the dialog.
   actionError='';transportError='';if(!pending)fresh=false;
-  if(show)sheet.open();render();load();return true;
+  const ticket=++opening,number=sn(selected);
+  if(show)sheet.open();render();
+  load().then(()=>{
+   if(ticket!==opening||saved||!sheet.element.open||sn(selected)!==number||!eligible(selected)||!ready()||flow||
+      same()&&(state.run?.id||state.error||state.compatibility_issue||preview()||state.can_rollback))return;
+   startPlan([selected],true);
+  });
+  return true;
  }
  check.onclick=()=>!fresh||uncertain||state?.supported===false?load():checkSelected();
  primary.onclick=()=>{
+  if(flow||pending)return;
   if(!fresh||uncertain||transportError||actionError){actionError='';load();return;}
   if(same()&&(recoveryPhases.has(state.phase)||state.locked===true||state.recovery_required===true)){request({name:'firmware_recovery_check'});return;}
   if(!state?.online_firmware_only&&selected?.kind==='glove'&&same()&&state.mode==='official_file_confirmation'&&!state.busy&&!busyPhases.has(state.phase)&&!useOfficialCatalog()){request({name:'firmware_catalog_check',serial:sn(selected)});return;}
@@ -283,15 +431,18 @@
    return;
   }
   const viewer=state?.viewer;if(viewer?.active===true&&viewer.phase==='running'&&viewer.serial===sn(selected)&&/^[0-9a-f]{32}$/.test(viewer.session_id||'')){request({name:'firmware_check',serial:sn(selected),viewer_token:viewer.session_id});return;}
+  if(capable()&&eligible(selected)&&ready()){
+   startPlan([selected],!preview()||!state.can_guided_upgrade||!isID(state.request_id));return;
+  }
   if(preview())request({name:'firmware_upgrade',preview_token:state.preview.token,confirmed:true});else checkSelected();
  };
  resume.onclick=()=>openSelection(true,true);
  const discoveryObserver=new MutationObserver(syncDiscovery);discoveryObserver.observe(sheet.element,{attributes:true,attributeFilter:['open']});
- sheet.element.addEventListener('close',()=>{syncDiscovery();schedule();});
+ sheet.element.addEventListener('close',()=>{cancelFollowing();queueNote='';syncDiscovery();schedule();});
  window.addEventListener('device-inventory-selection',render);window.addEventListener('device-inventory-update',render);window.addEventListener('wuji-language',render);
  window.addEventListener('device-inventory-availability',render);
- window.addEventListener('device-inventory-use',()=>{openRequest++;sheet.close();});
- window.addEventListener('console-offline',()=>{epoch++;loading=null;fresh=false;transportError=t('工作台服务已离线。','Workbench service is offline.');render();schedule();});
+ window.addEventListener('device-inventory-use',()=>{openRequest++;cancelFollowing();sheet.close();});
+ window.addEventListener('console-offline',()=>{cancelFollowing();epoch++;loading=null;fresh=false;transportError=t('工作台服务已离线。','Workbench service is offline.');render();schedule();});
  async function openBySerial(number){
   const request=++openRequest;await load();if(request!==openRequest)return;
   const discovered=inventory.snapshot?.()?.devices?.some(row=>sn(row)===number&&available(row));

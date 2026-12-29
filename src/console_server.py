@@ -1832,14 +1832,24 @@ class Handler(BaseHTTPRequestHandler):
         self._post_body_read=True;self.close_connection=True
         try:length=int(self.headers.get('Content-Length','0'))
         except (ValueError,TypeError):return
-        if not 0<length<=4096 or self.headers.get('Transfer-Encoding'):return
+        if length<=0 or self.headers.get('Transfer-Encoding') is not None:return
+        if hasattr(self.headers,'get_all') and len(self.headers.get_all('Content-Length',[]))!=1:return
+        if length>4096:
+            # Recording uploads have a separate size limit. Discard only after
+            # rejecting the operation, with the same total deadline and bounded
+            # memory. Do not parse the file or acquire the replay slot.
+            if (getattr(self,'path','').partition('?')[0]!='/api/offline-recording'
+                    or length>recording_store.MAX_BYTES or not self.allowed_host()
+                    or self.headers.get('Origin') not in (None,ORIGIN,f'http://localhost:{PORT}')
+                    or self.headers.get('Content-Type','').split(';')[0]!='application/octet-stream'):
+                return
         previous=self.connection.gettimeout();deadline=time.monotonic()+1
         try:
             while length:
                 remaining=deadline-time.monotonic()
                 if remaining<=0:break
                 self.connection.settimeout(remaining)
-                chunk=self.rfile.read1(length)
+                chunk=self.rfile.read1(min(length,65536))
                 if not chunk:break
                 length-=len(chunk)
         except OSError:pass
@@ -2503,6 +2513,7 @@ class ConsoleHTTPServer(ThreadingHTTPServer):
                 from cli_coordination import reservation
                 marker=reservation(host.folder)
                 if marker.get('kind')=='firmware':service.restore_unknown(marker)
+                self._firmware_session=secrets.token_hex(16)
                 self._firmware=service
             return self._firmware
 
@@ -2514,7 +2525,7 @@ class ConsoleHTTPServer(ThreadingHTTPServer):
         device=result.get('device') or {}
         # A subsequent read belongs to a new operation. Do not attach the old
         # completed PTY (or another device's PTY) to its progress and controls.
-        result['run']=run if (result.get('operation')=='upgrade' and isinstance(run,dict)
+        result['run']=run if (result.get('operation') in ('upgrade','rollback') and isinstance(run,dict)
             and run.get('serial')==(device.get('sn') or device.get('serial'))) else None
         result['supported']=use_native(load_config())
         if sys.platform=='darwin':result['platform']='macos'
@@ -2527,8 +2538,10 @@ class ConsoleHTTPServer(ThreadingHTTPServer):
             store = getattr(manager, 'native_store', None)
             if store is not None:
                 try:
-                    result['online_firmware_only'] = uses_firmware_commands(
-                        selection(store.folder).get('current'))
+                    component=selection(store.folder).get('current')
+                    result['online_firmware_only'] = uses_firmware_commands(component)
+                    if isinstance(component,dict) and component.get('version')=='2026.12.21':
+                        result['firmware_session']=getattr(self,'_firmware_session',None)
                 except (OSError, ValueError, ReleaseStoreError):
                     result['online_firmware_only'] = None
         viewer=self.controller.official_viz.snapshot()
@@ -2659,6 +2672,7 @@ class ConsoleHTTPServer(ThreadingHTTPServer):
         # handover, before either side changes ownership or stops a Viewer.
         workflow = None
         if name in {'firmware_check','firmware_upgrade','firmware_package_upgrade','firmware_recovery_check',
+                    'firmware_plan_check','firmware_guided_upgrade','firmware_rollback',
                     'sdk_update_prepare','sdk_update_recover'}:
             workflow = self.controller.calibration_handover.workflow_lock
             if not workflow.acquire(blocking=False):raise ValueError('A device task is switching')
@@ -2671,6 +2685,7 @@ class ConsoleHTTPServer(ThreadingHTTPServer):
         if (name != 'firmware_terminal_input' and getattr(self.controller, 'desktop_closing', False)):
             raise ValueError('Workbench is closing')
         if name in {'firmware_check','firmware_upgrade','firmware_package_upgrade','firmware_recovery_check',
+                    'firmware_plan_check','firmware_guided_upgrade','firmware_rollback',
                     'sdk_release_check','sdk_update_prepare','sdk_update_recover'}:
             # The operator's request yields our read-only discovery first.
             # No Viewer, calibration, teleoperation or firmware write is stopped.
@@ -2681,8 +2696,65 @@ class ConsoleHTTPServer(ThreadingHTTPServer):
                 return self._maintenance_action(command)
         return self._maintenance_action(command)
 
+    def _firmware_plan_action(self,command):
+        """One device at a time. Neither a plan nor a queue can send a terminal answer."""
+        name=command['name']
+        keys={'name','serial','firmware_session','expected_generation','device_type'}
+        if name!='firmware_rollback':keys.add('request_id')
+        if name=='firmware_guided_upgrade':keys.add('preview_token')
+        serial=command.get('serial')
+        generation=command.get('expected_generation')
+        expected=command.get('device_type')
+        if (set(command)!=keys or not isinstance(serial,str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]{0,79}',serial)
+                or type(generation) is not int or generation<0 or expected not in ('wuji_glove','wuji_hand_2')
+                or any(not isinstance(command[k],str) or not re.fullmatch('[0-9a-f]{32}',command[k])
+                       for k in keys & {'firmware_session','request_id'})):
+            raise ValueError('Invalid firmware request')
+        def current():
+            value=self.maintenance_snapshot()
+            if (value.get('firmware_session')!=command['firmware_session'] or value.get('operation_generation')!=generation
+                    or value.get('supported') is not True or value.get('online_firmware_only') is not True
+                    or any(value.get(key) for key in ('busy','locked','recovery_required'))
+                    or (value.get('viewer') or {}).get('active') or (value.get('official_catalog') or {}).get('busy')
+                    or getattr(self.controller,'desktop_closing',False)):
+                raise ValueError('设备或会话已变化，请重新检查 / Firmware session changed. Check again.')
+            return value
+        def matches(row):
+            return ((row.get('serial') or row.get('sn'))==serial and row.get('sn',serial)==serial
+                and (row.get('kind')=='glove' if expected=='wuji_glove'
+                     else row.get('kind')=='hand' and row.get('generation')=='hand2'))
+        state=current()
+        if name=='firmware_plan_check':
+            self.controller.official_cli.idle_check()
+            rows=self.controller.calibration_devices()
+            if not any(r.get('serial')==serial for r in rows):rows=self.controller.calibration_devices(fresh=True)
+            candidates=[r for r in rows if r.get('serial')==serial]
+            if len(candidates)!=1:raise ValueError('Device unavailable or ambiguous')
+            row=candidates[0]
+            if (not matches(row) or row.get('kind_source')!='device' or row.get('selectable') is not True
+                    or any(row.get(k) for k in ('conflict','stale','address_conflicts','in_use'))):
+                raise ValueError('无法核对设备身份 / Cannot verify device identity')
+            current()
+            self.firmware.start_check(serial,request_id=command['request_id'])
+        elif not matches(state.get('device') or {}):
+            raise ValueError('Firmware target changed')
+        elif name=='firmware_rollback':
+            if expected!='wuji_hand_2' or state.get('can_rollback') is not True:raise ValueError('Rollback unavailable')
+            self.firmware.start_rollback(serial,expected_generation=generation)
+        else:
+            preview=state.get('preview') or {}
+            token=command['preview_token']
+            if (state.get('can_guided_upgrade') is not True or state.get('request_id')!=command['request_id']
+                    or preview.get('sn')!=serial or not isinstance(token,str) or not 0<len(token)<=256
+                    or preview.get('token')!=token):
+                raise ValueError('Firmware plan expired. Check again.')
+            self.firmware.start_guided_upgrade(token,serial=serial)
+        return dict(device_maintenance=self.maintenance_snapshot())
+
     def _maintenance_action(self,command):
         name=command.get('name')
+        if name in {'firmware_plan_check','firmware_guided_upgrade','firmware_rollback'}:
+            return self._firmware_plan_action(command)
         if name in {'sdk_release_check','sdk_update_prepare'} and set(command)=={'name'}:
             return dict(sdk_maintenance=self.sdk_maintenance.start('check' if name=='sdk_release_check' else 'update'))
         if name=='sdk_update_recover' and set(command)=={'name'}:

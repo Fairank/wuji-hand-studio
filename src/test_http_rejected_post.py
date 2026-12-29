@@ -12,7 +12,7 @@ from console_server import Handler
 
 
 class RejectedPOSTTests(unittest.TestCase):
-    def fragmented(self,path,headers,status,*,authorization_first=True):
+    def fragmented(self,path,headers,status,*,authorization_first=True,body=b'{"operation":"inspect"}'):
         reading=threading.Event();decided=threading.Event();reads=[]
         class Body:
             def __init__(self,stream):self.stream=stream
@@ -25,7 +25,6 @@ class RejectedPOSTTests(unittest.TestCase):
         server=ThreadingHTTPServer(('127.0.0.1',0),Observed);server.controller=N(csrf='synthetic-http-token',action=Mock(side_effect=AssertionError('No action allowed')))
         thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
         connection=http.client.HTTPConnection('127.0.0.1',server.server_port,timeout=3)
-        body=b'{"operation":"inspect"}'
         try:
             connection.putrequest('POST',path,skip_host=True)
             for key,value in dict({'Host':'127.0.0.1:8781','Content-Length':str(len(body))},**headers).items():connection.putheader(key,value)
@@ -36,7 +35,8 @@ class RejectedPOSTTests(unittest.TestCase):
             response=connection.getresponse();raw=response.read()
             self.assertEqual(response.status,status);self.assertEqual(len(raw),int(response.getheader('Content-Length')));self.assertFalse(json.loads(raw).get('ok',False))
             server.controller.action.assert_not_called()
-            self.assertTrue(reads);self.assertLessEqual(sum(size for _,size in reads),2*len(body))
+            self.assertTrue(reads)
+            if len(body)<=4096:self.assertLessEqual(sum(size for _,size in reads),2*len(body))
         finally:
             connection.close();server.shutdown();server.server_close();thread.join(2)
         self.assertFalse(thread.is_alive())
@@ -44,6 +44,32 @@ class RejectedPOSTTests(unittest.TestCase):
 
     def test_fragmented_unauthorized_desktop_receives_complete_403(self):
         self.fragmented('/api/desktop',{},403)
+
+    def test_expired_session_receives_complete_recording_refusal_without_parsing(self):
+        headers={'X-Console-Token':'expired','Content-Type':'application/octet-stream'}
+        for size in (27929,131073):
+            with self.subTest(size=size),patch.object(Handler,'_offline_recording') as parse:
+                reads=self.fragmented('/api/offline-recording?serial=SYNTHETIC',headers,403,body=b'X'*size)
+                self.assertTrue(all(kind=='read1' and count<=65536 for kind,count in reads))
+                parse.assert_not_called()
+
+    def test_large_drain_is_exclusive_to_valid_local_recording_uploads(self):
+        from recording_store import MAX_BYTES
+        from email.message import Message
+        for path,local,content,length,duplicate in (
+                ('/api/action',True,'application/octet-stream',27929,False),
+                ('/api/offline-recording',False,'application/octet-stream',27929,False),
+                ('/api/offline-recording',True,'application/json',27929,False),
+                ('/api/offline-recording',True,'application/octet-stream',MAX_BYTES+1,False),
+                ('/api/offline-recording',True,'application/octet-stream',27929,True)):
+            headers=Message()
+            headers['Content-Length']=str(length)
+            if duplicate:headers['Content-Length']=str(length)
+            headers['Content-Type']=content
+            target=N(path=path,headers=headers,connection=Mock(),rfile=Mock(),allowed_host=lambda:local)
+            Handler._discard_post_body(target)
+            target.rfile.read1.assert_not_called()
+            target.connection.settimeout.assert_not_called()
 
     def test_shared_private_and_standard_auth_refusals_consume_bounded_body(self):
         for path in ('/api/action','/api/task-owner','/api/connection-switch-owner-check'):

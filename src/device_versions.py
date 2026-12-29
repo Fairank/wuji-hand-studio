@@ -148,6 +148,22 @@ def observe_official_check_failure(text, expected_sn, expected_type):
     return result
 
 
+def failed_update_readback(text, expected_sn, expected_type):
+    """A fresh 12.21 check can repeat a failed history entry indefinitely.
+
+    Only after an exited process and zero check exit code, retain a current
+    version in this precise case. It cannot authorize a new attempt or success.
+    """
+    if expected_type not in ('wuji_hand_2','wuji_glove'):return None
+    row=_check_row(text,expected_sn,expected_type)
+    if (not row or row.get('status')!='last_update_failed' or row.get('error') is not None
+            or not row.get('current_version')):return None
+    failed=observe_official_check_failure(text,expected_sn,expected_type)
+    if failed and failed.get('current') and failed.get('reason')=='last_update_failed':
+        return failed
+    return None
+
+
 def matches_firmware_preflight(text, checked):
     """Require one 12.21 dry run matching both versions in the selected check."""
     report = _firmware_report(text)

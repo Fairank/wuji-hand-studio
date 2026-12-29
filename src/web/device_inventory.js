@@ -437,7 +437,7 @@
   },
   mount(target){if(target){if(root.parentElement!==target)target.append(root);}else if(root.previousSibling!==anchor)anchor.after(root);render();visibilityChanged();},
   canLocate(serial){return !using&&!window.WujiConnectionSwitch?.busy()&&usable(rows().find(row=>sn(row)===serial));},
-  select,locate,refresh,findMore,scan:()=>scan(true),snapshot:()=>inventory?JSON.parse(JSON.stringify(inventory)):null,
+  select,locate,refresh,findMore,isFresh:fresh,scan:()=>scan(true),snapshot:()=>inventory?JSON.parse(JSON.stringify(inventory)):null,
   pauseDiscovery(reason){if(typeof reason!=='string'||!reason)return;const changed=!discoveryHolds.has(reason);discoveryHolds.add(reason);if(changed)render();},
   resumeDiscovery(reason){if(discoveryHolds.delete(reason)){render();schedule(0);}},
   show(kind='all'){setFilter(['hand','glove'].includes(kind)?kind:'all');location.hash='#home';window.WujiWorkspace.showPage();render();schedule(0);scanButton.focus();},

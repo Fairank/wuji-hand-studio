@@ -126,6 +126,9 @@ def _one(row, source, observed_at, now, ttl):
                  addresses=addresses, transport=transport or None, conflict=False,
                  _explicit=explicit, _official_fresh=source.startswith('official_') and not stale,
                  _reported_address_conflict=source == 'official_cli' and row.get('status') == 'conflict')
+    if (source=='official_cli' and kind=='hand' and generation=='hand2'
+            and type(row.get('has_tactile')) is bool):
+        value['has_tactile']=row['has_tactile']
     if (verified and not stale and source == 'glove_session_identity' and kind == 'glove'
             and row.get('hardware_revision_source') == 'sdk_hw_version' and row.get('hardware_revision') == '1.3'):
         value['_glove_revision'] = '1.3'
@@ -186,6 +189,10 @@ def _merge(rows):
             continue
         ranked = sorted(observations, key=lambda row: (not row['stale'], row['identity_verified'], row['_official_fresh'], row['observed_at'] or -1), reverse=True)
         chosen = dict(ranked[0])
+        # A positive official capability on any route must not be hidden by
+        # an older or less complete route when deciding rollback eligibility.
+        tactile=[row['has_tactile'] for row in observations if 'has_tactile' in row]
+        if tactile:chosen['has_tactile']=any(tactile)
         for field in ('kind', 'generation', 'side'):
             actual = next((row for row in ranked if field in row['_explicit'] and row[field] is not None), None)
             if actual:

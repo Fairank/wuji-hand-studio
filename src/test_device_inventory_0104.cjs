@@ -4,7 +4,7 @@ const fs = require('node:fs'), path = require('node:path'), vm = require('node:v
 const test = require('node:test'), assert = require('node:assert/strict');
 const source = fs.readFileSync(path.join(__dirname, 'web/device_inventory.js'), 'utf8');
 const tick = () => new Promise(resolve => setImmediate(resolve));
-function fixture({firmware=false, firmwareState={}, startCsrf='A'}={}) {
+function fixture({firmware=false, firmwareState={}, startCsrf='A', maintenanceSession=false}={}) {
   const elements = [], listeners = {}, reads = [], writes = [], events = [];
   function node() {
     const element = {
@@ -43,6 +43,7 @@ function fixture({firmware=false, firmwareState={}, startCsrf='A'}={}) {
   const fetch = (url,options) => new Promise(resolve => {
     const finish = body => resolve({ok: true, json: async () => body});
     if (url === '/api/device-inventory') reads.push(finish);
+    else if (maintenanceSession && url === '/api/state')finish({csrf:'A'});
     else if (url === '/api/device-maintenance' && !options.method) {
       firmwareReads.push(url);
       finish({busy:false,phase:'idle',supported:true,...firmwareState});
@@ -57,6 +58,7 @@ function fixture({firmware=false, firmwareState={}, startCsrf='A'}={}) {
   };
   vm.runInNewContext(source, sandbox);
   if (firmware) {
+    window.crypto=require('node:crypto').webcrypto;
     window.parent = window;
     document.querySelector = selector => find(selector.split(' ').at(-1).slice(1));
     window.HandWorkbenchSheet = {create({id}){
@@ -77,6 +79,81 @@ function fixture({firmware=false, firmwareState={}, startCsrf='A'}={}) {
   return {find, api, feed, publish, reads, writes, events, listeners, elements, window, firmwareReads, document, timer:()=>timer};
 }
 const hand = sn => ({sn,kind:'hand',generation:'hand2',selectable:true,last_seen:Date.now()/1000});
+
+async function planFixture(){
+  const d={...hand('H-A'),source:'official_cli',official_available:true};
+  const g={...d,sn:'G-B',kind:'glove',generation:'glove1'};
+  const s={firmware_session:'e'.repeat(32),online_firmware_only:true,operation_generation:0,busy:false,phase:'idle',supported:true};
+  const f=fixture({firmware:true,firmwareState:s,maintenanceSession:true});
+  await f.feed([d,g,{...d,sn:'OTHER',generation:'hand1'},{...g,sn:'SDK',official_available:false}]);
+  f.api.select(d.sn);
+  await tick();assert.equal(f.writes.length,0);
+  f.find('device-maintenance').open=true;
+  f.find('dm-open').onclick({stopImmediatePropagation(){assert.fail('blocked')}});await tick();
+  const finish=async change=>{
+    const x=f.writes.at(-1);
+    Object.assign(s,{operation_generation:s.operation_generation+1},change);
+    x.finish({ok:true,device_maintenance:s});await tick();
+  };
+  const checked=async (device,available=true)=>{
+    const x=f.writes.at(-1).body;
+    assert.equal(x.name,'firmware_plan_check');assert.equal(x.serial,device.sn);
+    assert.match(x.request_id,/^[a-f0-9]{32}$/);
+    await finish({request_id:x.request_id,device,operation:'check',phase:available?'available':'up_to_date',busy:false,
+      can_upgrade:available,can_guided_upgrade:available,can_rollback:device.kind==='hand',rollback_expires_at:Date.now()/1000+90,
+      notification:{serial:device.sn,device_type:x.device_type,current:'3.1.0',latest:available?'3.2.0':'3.1.0',update_available:available},
+      current_version:'3.1.0',target_version:available?'3.2.0':'3.1.0',
+      preview:available?{sn:device.sn,token:'plan-'+device.sn,expires_at:Date.now()/1000+100,mode:'official_confirmation'}:null});
+  };
+  return {d,g,s,f,finish,checked};
+}
+test('110 maintenance checks on entry and queues only fresh official identities without answering a writer',async()=>{
+  const {d,g,f,finish,checked}=await planFixture();
+  await checked(d);assert.equal(f.writes.length,1);
+  const start=f.find('dm-all');assert.equal(start.hidden,false);start.onclick();start.onclick();await tick();
+  assert.equal(f.writes.length,2);
+  assert.equal(f.writes[1].body.name,'firmware_guided_upgrade');
+  assert.equal(f.writes[1].body.preview_token,'plan-H-A');
+  await finish({phase:'verified',operation:'upgrade',guided:true,current_version:'3.2.0',preview:null,
+    result:{sn:d.sn,verdict:'target_version_verified',version_verified:true,expected_version:'3.2.0',firmware_version:'3.2.0'}});
+  await checked(g,false);
+  assert.equal(f.writes.length,3);
+  assert.ok(f.writes.every(x=>!('confirmed' in x.body)&&x.body.name!=='firmware_terminal_input'));
+  assert.match(f.find('dm-queue-status').textContent,/完成/);
+});
+test('110 a changed service, failed readback, lost request or closed dialog never advances the queue',async()=>{
+  for(const change of [{firmware_session:'1'.repeat(32)},{request_id:'2'.repeat(32)},{phase:'unknown',locked:true},{error:'offline'},{operation_generation:42},{close:true}]){
+    const {d,f,finish,checked}=await planFixture();await checked(d);
+    f.find('dm-all').onclick();await tick();
+    if(change.close){f.find('device-maintenance').open=false;f.find('device-maintenance').onclose();}
+    await finish({phase:'verified',operation:'upgrade',guided:true,current_version:'3.2.0',preview:null,
+      result:{sn:d.sn,verdict:'target_version_verified',version_verified:true,expected_version:'3.2.0',firmware_version:'3.2.0'},...change});
+    assert.equal(f.writes.length,2);
+  }
+});
+test('110 rollback requests only a current single Hand 2 official prompt',async()=>{
+  const {d,f,checked}=await planFixture();await checked(d,false);
+  const button=f.find('dm-rollback');assert.equal(button.hidden,false);
+  button.onclick();button.onclick();await tick();
+  assert.deepEqual(f.writes[1].body,{name:'firmware_rollback',serial:d.sn,firmware_session:'e'.repeat(32),expected_generation:1,device_type:'wuji_hand_2'});
+  assert.equal(f.writes.length,2);
+});
+test('110 never queues expired rows or stale CLI evidence hidden by recent SDK activity',async()=>{
+  const {d,g,f,checked}=await planFixture();
+  const stale={...g,last_seen:Date.now()/1000-55};
+  await f.feed([d,stale,{...g,sn:'mixed',observations:[{...stale,sn:'mixed'},{...g,sn:'mixed',source:'controller_discovery'}]}],{ttl_s:30});
+  await checked(d);
+  assert.equal(f.find('dm-all').hidden,true);
+  assert.equal(f.writes.length,1);
+});
+test('110 stop after this device does not write to the terminal or check the next serial',async()=>{
+  const {d,f,finish,checked}=await planFixture();await checked(d);
+  f.find('dm-all').onclick();await tick();
+  f.find('dm-stop-next').onclick();
+  await finish({phase:'verified',operation:'upgrade',guided:true,current_version:'3.2.0',preview:null,
+    result:{sn:d.sn,verdict:'target_version_verified',version_verified:true,expected_version:'3.2.0',firmware_version:'3.2.0'}});
+  assert.equal(f.writes.length,2);assert.match(f.find('dm-queue-status').textContent,/已取消/);
+});
 
 test('keyboard device search reveals and focuses the exact row without choosing it', async () => {
   const f=fixture(),glove={...hand('G'),kind:'glove',generation:'glove1'};

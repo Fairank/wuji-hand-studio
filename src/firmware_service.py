@@ -21,6 +21,7 @@ import re
 import secrets
 import threading
 import time
+from dataclasses import dataclass
 
 
 _SERIAL = re.compile(r'[A-Za-z0-9][A-Za-z0-9_-]{0,79}\Z')
@@ -145,6 +146,42 @@ def _identity(value):
     return result
 
 
+@dataclass(frozen=True)
+class FirmwarePlan:
+    """Internal transaction identity. Only the service constructs a plan."""
+    serial: str
+    device_type: str
+    current: str
+    target: str | None
+    component: str
+    reservation: str
+
+    def __post_init__(self):
+        from device_versions import _VERSION
+        _serial(self.serial)
+        if (self.device_type not in ('wuji_hand_2','wuji_glove')
+                or type(self.current) is not str or not _VERSION.fullmatch(self.current)
+                or not self.reservation or not self.component):
+            raise ValueError('Invalid firmware plan')
+        if self.target is None:
+            if self.device_type!='wuji_hand_2':raise ValueError('Rollback requires Hand 2')
+        elif (type(self.target) is not str or not _VERSION.fullmatch(self.target)
+              or tuple(map(int,self.target.split('.')))<=tuple(map(int,self.current.split('.')))):
+            raise ValueError('Pinned firmware must be newer than the checked version')
+
+    @property
+    def command(self):
+        return 'official-interactive-rollback' if self.target is None else 'official-interactive-pinned'
+
+    def accepts(self, raw):
+        from device_versions import parse_official_check_json, matches_firmware_preflight
+        if self.target is None:
+            read=parse_official_check_json(raw,self.serial,'wuji_hand_2')
+            return bool(self.device_type=='wuji_hand_2' and read and read['current']==self.current)
+        return matches_firmware_preflight(raw,dict(serial=self.serial,current=self.current,
+                                                   latest=self.target,update_available=True))
+
+
 class FirmwareService:
     """Host callback contract.
 
@@ -193,6 +230,7 @@ class FirmwareService:
         self.thread = None
         self._reservation = None
         self._preview = None
+        self._rollback = None
         self._cancelled = False
         self.state = dict(busy=False, locked=False, phase='idle', device=None, compatibility_issue=None,
                           preview=None, check_report=None, catalog_report=None, preflight_report=None,
@@ -200,7 +238,7 @@ class FirmwareService:
                           finished_at=None, recovery_required=False,
                           notification=None, current_version=None, target_version=None,
                           check_observation=None, catalog_error=None,
-                          operation=None, automatic=False,
+                          operation=None, automatic=False, request_id=None, guided=False,
                           operation_generation=0,
                           mode='official_confirmation', machine_write_supported=False)
 
@@ -234,7 +272,7 @@ class FirmwareService:
         # This fingerprint binds all identity supplied by the trusted host. A
         # missing revision is not guessed from a generic Hand 2 profile; the CLI
         # itself performs the actual revision-compatible catalog selection.
-        fields = ('kind', 'generation', 'side', 'handedness', 'model', 'device_type',
+        fields = ('kind', 'generation', 'side', 'handedness', 'model', 'device_type','has_tactile',
                   'hardware_revision', 'hardware_version', 'identity_source',
                   'identity_verified', 'address', 'transport')
         result = dict(sn=sn)
@@ -260,13 +298,24 @@ class FirmwareService:
                 value['can_upgrade'] = fresh and not value['busy'] and not value['locked']
             else:
                 value['can_upgrade'] = False
+            value['can_guided_upgrade']=bool(value['can_upgrade'] and preview.get('guided')
+                                              and time.monotonic()<preview['valid_until'])
+            rollback=self._rollback
+            value.update(can_rollback=False,rollback_expires_at=None)
+            if rollback and not value['busy'] and not value['locked']:
+                try:fresh=rollback['created_at']<=self._now()<rollback['expires_at']
+                except ValueError:fresh=False
+                if fresh and time.monotonic()<rollback['valid_until']:
+                    value.update(can_rollback=True,rollback_expires_at=rollback['expires_at'])
             return value
 
     def _begin(self, phase):
         with self.lock:
             if self.state['busy'] or self.state['locked'] or self._reservation is not None:
                 raise ValueError('固件操作尚未结束 / Firmware operation has not finished')
+            self._rollback=None
             self.state.update(busy=True, phase=phase, error=None, result=None, verification_report=None, preflight_report=None,
+                              request_id=None,guided=False,
                               events=[], finished_at=None, recovery_required=False,
                               operation_generation=self.state.get('operation_generation', 0)+1, compatibility_issue=None)
 
@@ -302,6 +351,9 @@ class FirmwareService:
                 unknown = True
                 error = '固件会话结束状态未确认 / Firmware reservation release is unconfirmed'
         with self.lock:
+            if unknown:
+                self._preview=None
+                self._rollback=None
             try:
                 finished_at = self._now()
             except ValueError:
@@ -332,9 +384,12 @@ class FirmwareService:
             self._finish('check_failed' if self.state['operation']=='check' else 'failed', '无法启动固件任务 / Cannot start firmware task')
             raise
 
-    def start_check(self, sn, *, notification_only=False):
+    def start_check(self, sn, *, notification_only=False, request_id=None):
         # API accepts only a serial. Client device metadata is never trusted.
         _serial(sn)
+        if request_id is not None and (notification_only or type(request_id) is not str
+                                       or not re.fullmatch('[0-9a-f]{32}',request_id)):
+            raise ValueError('Invalid firmware check request identity')
         self._begin('checking')
         with self.lock:
             self._preview = None
@@ -343,7 +398,7 @@ class FirmwareService:
             self.state.update(preview=None, check_report=None, catalog_report=None, device=None,
                               notification=None,checked_at=None,current_version=None,target_version=None,
                               check_observation=None,catalog_error=None,
-                              operation='check',automatic=notification_only,mode='official_confirmation')
+                              operation='check',automatic=notification_only,mode='official_confirmation',request_id=request_id)
         try:
             device, component = self._device(sn), self.cli_identity()
             cli = _identity(component)
@@ -370,11 +425,12 @@ class FirmwareService:
             raise ValueError('官方报告超出限制 / Official report exceeds its limit')
         return value['returncode'], stdout, stderr
 
-    def _query(self, argv, *, automatic=False):
+    def _query(self, argv, *, automatic=False, plan=None, readback=False):
         try:
             value = self.executor(argv, mutating=False, interactive=False,
                                   on_event=self._event, background=automatic,
-                                  cancelled=(lambda:self._cancelled) if automatic else None)
+                                  cancelled=(lambda:self._cancelled) if automatic else None,
+                                  **(dict(plan=plan,readback=readback) if plan else {}))
         except ReadOnlyQueryUnconfirmed:
             raise
         except Exception as error:
@@ -425,10 +481,26 @@ class FirmwareService:
                           mode='official_confirmation', target_version=None,
                           expires_at=now + self.preview_ttl,
                           requires_official_confirmation=True)
+            from device_versions import parse_official_check_json
+            # An automatic reminder or a legacy human table is never an
+            # authorization to prepare a pinned upgrade or open rollback.
+            guided=bool(not notification_only and isinstance(component,dict)
+                        and component.get('version')=='2026.12.21'
+                        and expected_type in ('wuji_glove','wuji_hand_2')
+                        and report and parse_official_check_json(check['stdout'],sn,expected_type)==report)
+            valid_until=time.monotonic()+self.preview_ttl
             with self.lock:
+                # Do not infer a backup or hardware variant from serial numbers.
+                # The CLI checks capability and shows the actual backup before
+                # any decision; suppress the prompt for known tactile units.
+                if (guided and expected_type=='wuji_hand_2' and device['kind']=='hand'
+                        and device.get('has_tactile',False) is False):
+                    self._rollback=dict(device=copy.deepcopy(device),cli=cli,checked_device=copy.deepcopy(report),
+                                        created_at=now,expires_at=now+self.preview_ttl,valid_until=valid_until)
                 if not notification_only and (report is None or report['update_available']):
                     self._preview = dict(token=token, device=copy.deepcopy(device), cli=cli,
                                          checked_device=copy.deepcopy(report),
+                                         guided=guided,valid_until=valid_until,request_id=self.state['request_id'],
                                          created_at=now, expires_at=now + self.preview_ttl,
                                          public=public)
                 self.state.update(notification=report, checked_at=now,
@@ -527,12 +599,138 @@ class FirmwareService:
             raise
         return self.snapshot()
 
+    def start_guided_upgrade(self, preview_token, *, serial):
+        """Prepare an exact target, leaving the sole write decision to the official PTY."""
+        _serial(serial)
+        with self.lock:
+            offer=self._preview
+            if (not offer or not offer.get('guided') or offer['device']['sn']!=serial
+                    or type(preview_token) is not str or not preview_token.isascii()
+                    or not secrets.compare_digest(preview_token,offer['token'])):
+                raise ValueError('固件检查已变化，请重新检查 / Firmware check changed; check again')
+            plan=self._consume_offer(offer,rollback=False)
+        return self._prepare_plan(plan)
+
+    def start_rollback(self, serial, *, expected_generation):
+        """Only open the original backup prompt. Never guess a backup from history."""
+        _serial(serial)
+        with self.lock:
+            offer=self._rollback
+            if (type(expected_generation) is not int or expected_generation!=self.state['operation_generation']
+                    or not offer or offer['device']['sn']!=serial):
+                raise ValueError('请先检查同一台 Hand 2 / Check the same Hand 2 first')
+            plan=self._consume_offer(offer,rollback=True)
+        return self._prepare_plan(plan)
+
+    def _consume_offer(self,offer,*,rollback):
+        now=self._now()
+        remaining=min(45.,offer['expires_at']-now,offer['valid_until']-time.monotonic())
+        if now<offer['created_at'] or remaining<=0:
+            raise ValueError('固件检查已过期 / Firmware check expired')
+        self._begin('preparing')
+        self._preview=None
+        self.state.update(operation='rollback' if rollback else 'upgrade',guided=not rollback,
+                          request_id=offer.get('request_id'),automatic=False,mode='official_confirmation',
+                          target_version=None if rollback else offer['checked_device']['latest'])
+        if rollback:self.state['notification']=None
+        return dict(offer,rollback=rollback,expires_at=now+remaining,deadline=time.monotonic()+remaining)
+
+    def _prepare_plan(self, preview):
+        try:
+            self.idle_check()
+            device=self._preview_device(preview,refresh=True)
+            if device!=preview['device'] or _identity(self.cli_identity())!=preview['cli']:
+                raise ValueError('设备或官方 CLI 已变化，请重新检查 / Device or official CLI changed; check again')
+            self._reserve()
+            checked=preview['checked_device']
+            plan=FirmwarePlan(device['sn'],checked['device_type'],checked['current'],
+                              None if preview['rollback'] else checked['latest'],preview['cli'],self._reservation)
+        except Exception as error:
+            self._finish('failed',str(error)[:800])
+            raise
+        # _launch handles its own start failure. Do not finish twice and
+        # accidentally release a replacement's reservation between attempts.
+        self._launch(self._run_plan,preview,plan)
+        return self.snapshot()
+
+    def _run_plan(self, preview, plan):
+        attempted=False
+        try:
+            def require_current():
+                self.idle_check()
+                if (self._reservation!=plan.reservation or _identity(self.cli_identity())!=plan.component
+                        or self._preview_device(preview)!=preview['device']):
+                    raise FirmwareNotStarted('设备或官方 CLI 已变化 / Device or official CLI changed')
+            require_current()
+            argv=['upgrade','--sn',plan.serial]
+            option='--check' if plan.target is None else '--dry-run'
+            report=self._query([*argv,option,'--json'],plan=plan)
+            with self.lock:self.state['preflight_report']=report
+            if report['returncode'] or not plan.accepts(report['stdout']):
+                raise FirmwareNotStarted('预检未通过或版本已变化，请重新检查 / Preflight failed or versions changed')
+            require_current()
+            with self.lock:self.state.update(phase='upgrading')
+            attempted=True
+            response=self.executor(argv,mutating=True,interactive=True,on_event=self._event,
+                                   deadline=preview['deadline'],plan=plan)
+            code,out,err=self._response(response)
+            with self.lock:
+                self.state.update(phase='verifying',notification=None,current_version=None,checked_at=None,
+                    result=dict(returncode=code,stdout=out,stderr=err,sn=plan.serial,
+                                previous_version=plan.current,expected_version=plan.target,
+                                version_verified=False,verdict='official_process_exited'))
+            # A cancelled prompt can exit successfully, and transport errors
+            # can occur after reboot. Always read back the same device.
+            self._read_plan_result(plan,code)
+        except Exception as error:
+            if isinstance(error,FirmwareNotStarted):attempted=False
+            unknown=attempted or isinstance(error,(FirmwareWriterUnconfirmed,ReadOnlyQueryUnconfirmed,_UnconfirmedProcess))
+            self._finish('failed','固件操作结果未确认，请核验设备 / Verify the device before continuing'
+                         if unknown else str(error)[:800],unknown=unknown)
+
+    def _read_plan_result(self, plan, code):
+        from device_versions import parse_official_check_json,failed_update_readback
+        if self._reservation!=plan.reservation or _identity(self.cli_identity())!=plan.component:
+            raise FirmwareWriterUnconfirmed('Component or writer changed')
+        check=self._query(['upgrade','--sn',plan.serial,'--check','--json'],plan=plan,readback=True)
+        with self.lock:self.state['verification_report']=check
+        report=parse_official_check_json(check['stdout'],plan.serial,plan.device_type)
+        if (check['returncode'] or self._reservation!=plan.reservation
+                or _identity(self.cli_identity())!=plan.component):
+            raise FirmwareWriterUnconfirmed('Version readback is unconfirmed')
+        if report is None:
+            failure=failed_update_readback(check['stdout'],plan.serial,plan.device_type)
+            if failure:return self._record_failed_version(failure,check)
+            raise FirmwareWriterUnconfirmed('Version readback is unconfirmed')
+        current=report['current']
+        matched=not code and plan.target is not None and current==plan.target
+        if code:verdict='official_operation_failed'
+        elif plan.target is None:verdict='rollback_readback'
+        elif matched:verdict='target_version_verified'
+        else:verdict='unchanged' if current==plan.current else 'version_not_matched'
+        with self.lock:
+            self.state.update(current_version=current,checked_at=self._now(),
+                              notification=report if plan.target is not None else None)
+            self.state['result'].update(firmware_version=current,version_verified=matched,verdict=verdict)
+        if code:self._finish('failed','请查看官方报告并核对当前版本 / Review the official report and current version')
+        else:self._finish('verified' if matched else 'completed')
+
+    def _record_failed_version(self, failure, verification):
+        with self.lock:
+            result=dict(self.state.get('result') or {})
+            result.update(sn=failure['serial'],firmware_version=failure['current'],version_verified=False,
+                          verdict='official_operation_failed')
+            self.state.update(current_version=failure['current'],checked_at=self._now(),notification=None,
+                              check_observation=failure,verification_report=verification,result=result)
+        self._finish('failed',failure['error'][:800])
+
     def start_upgrade(self, preview_token, *, confirmed=False):
         if confirmed is not True:
             raise ValueError('请主动打开官方升级流程 / Explicitly open the official upgrade flow')
         with self.lock:
             preview = self._preview
-            if not isinstance(preview_token, str) or preview is None or not secrets.compare_digest(preview_token, preview['token']):
+            if (not isinstance(preview_token, str) or not preview_token.isascii() or preview is None
+                    or preview.get('request_id') or not secrets.compare_digest(preview_token, preview['token'])):
                 raise ValueError('固件预览已失效，请重新检查 / Firmware preview expired; check again')
             now = self._now()
             if not preview['created_at'] <= now < preview['expires_at']:
@@ -743,6 +941,13 @@ class FirmwareService:
                     'wuji_hand_2' if device.get('generation')=='hand2' else
                     'wuji_hand' if device.get('generation')=='hand1' else None)
                 observed=parse_official_check_json(out,sn,expected_type) if code==0 else None
+                if (not observed and code==0 and
+                        (self.state.get('guided') or self.state.get('operation')=='rollback')):
+                    from device_versions import failed_update_readback
+                    failed=failed_update_readback(out,sn,expected_type)
+                    if failed and failed['current']==result['firmware_version']:
+                        self._record_failed_version(failed,verification)
+                        return self.snapshot()
                 if observed is None or observed['current']!=result['firmware_version']:
                     raise ValueError('恢复核验的设备身份或版本不一致 / Recovery device identity or version is inconsistent')
             with self.lock:
@@ -778,11 +983,20 @@ class FirmwareService:
                 raise ValueError('固件会话已存在 / Firmware session already exists')
             self._reservation = marker['token']
             self._preview = None
+            self._rollback = None
             self.state.update(busy=False, locked=True, phase='unknown', device=dict(sn=sn),
-                              preview=None, result=None, recovery_required=True,
+                              preview=None, result=None, recovery_required=True,request_id=None,guided=False,
                               operation='upgrade',
                               error='上次固件操作结束状态待核验 / Previous firmware completion needs verification')
-            if (marker.get('command') == 'official-interactive-file-upgrade' or marker.get('package_mode') == 'official_file_confirmation'):
+            if marker.get('command') in ('official-interactive-rollback','official-interactive-pinned'):
+                rollback=marker['command']=='official-interactive-rollback'
+                self.state.update(operation='rollback' if rollback else 'upgrade',guided=not rollback,
+                                  target_version=None,mode='official_confirmation')
+                if rollback or marker.get('device_type')=='wuji_hand_2':
+                    self.state['device'].update(kind='hand',generation='hand2')
+                elif marker.get('device_type')=='wuji_glove':
+                    self.state['device'].update(kind='glove',generation='glove1')
+            elif (marker.get('command') == 'official-interactive-file-upgrade' or marker.get('package_mode') == 'official_file_confirmation'):
                 self.state['mode'] = 'official_file_confirmation'
                 if re.fullmatch(r'WG1[JK][A-Z0-9]{12}', sn):self.state['device'].update(kind='glove', generation='glove1')
                 target = marker.get('package_version')

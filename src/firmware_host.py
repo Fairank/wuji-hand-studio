@@ -92,6 +92,9 @@ class FirmwareHost:
         self.pending_serial = None
         self._writer_token = None
         self._preflight_owner = None
+        self._plan = None
+        self._plan_ready = False
+        self._plan_child = None
         self.chunks = deque(maxlen=128)
         self.sequence = 0
         self.query_process = None
@@ -270,12 +273,19 @@ class FirmwareHost:
             # A failed dry run is allowed to retire only the original never-
             # started reservation. A changed writer needs explicit recovery.
             with self.lock:
+                if self._plan is not None:
+                    if self._plan.reservation!=token or not self._plan_owned(current,self._plan):
+                        raise ValueError('Official firmware plan ownership changed')
                 if self._preflight_owner is not None:
                     owner, serial = self._preflight_owner
                     if owner != token or not self._owns_preflight(current, serial):
                         raise ValueError('Firmware preflight ownership changed')
             release(token, self.folder)
-            with self.lock:self._preflight_owner = None
+            with self.lock:
+                self._preflight_owner=None
+                self._plan=None
+                self._plan_ready=False
+                self._plan_child=None
             if callable(self.package_releaser):self.package_releaser(token)
             with self.lock:
                 if self._writer_token == token:self._writer_token = None
@@ -385,6 +395,10 @@ class FirmwareHost:
             from device_versions import parse_official_check_json
             observed=(parse_official_check_json(report.get('stdout'),serial)
                 if type(report.get('returncode')) is int and report['returncode']==0 and report.get('exited') is True else None)
+            if (not observed and marker.get('command') in ('official-interactive-pinned','official-interactive-rollback')
+                    and type(report.get('returncode')) is int and report['returncode']==0 and report.get('exited') is True):
+                from device_versions import failed_update_readback
+                observed=failed_update_readback(report.get('stdout'),serial,marker.get('device_type'))
             if observed is None:raise ValueError('设备身份与固件版本尚未读回 / Device identity and firmware version are not yet verified')
             version=observed['current']
             if reservation(self.folder).get('token')!=reservation_token:raise ValueError('Firmware recovery ownership changed')
@@ -425,7 +439,8 @@ class FirmwareHost:
             if (not self.session or self.session['id'] != command['run_id']
                     or self.session['running'] is not True or self.session.get('status')!='running'
                     or self.process is None or not self.session_token or marker.get('kind')!='firmware'
-                    or marker.get('token')!=self.session_token or marker.get('serial')!=self.session.get('serial')):
+                    or marker.get('token')!=self.session_token or marker.get('serial')!=self.session.get('serial')
+                    or self._plan is not None and not self._plan_owned(marker,self._plan)):
                 raise ValueError('Official firmware terminal ownership is unverified')
             if command['type'] == 'write':self.process.write(text)
             else:self.process.setwinsize(command['rows'], command['cols'])
@@ -517,7 +532,56 @@ class FirmwareHost:
                 from firmware_service import ReadOnlyQueryUnconfirmed
                 raise ReadOnlyQueryUnconfirmed('版本检查进程组退出尚未确认 / Version-check process tree exit is unconfirmed') from None
 
-    def __call__(self, argv, *, mutating=False, interactive=False, on_event=None, background=False, cancelled=None, deadline=None):
+    def _plan_owned(self,marker,plan):
+        if (self._plan is not plan or self._writer_token!=plan.reservation
+                or marker.get('token')!=plan.reservation or marker.get('serial')!=plan.serial
+                or marker.get('kind')!='firmware'):
+            return False
+        if marker.get('writer_stage')=='reserved':
+            return self._owns_preflight(marker,plan.serial)
+        return (marker.get('writer_stage')=='running' and marker.get('command')==plan.command
+                and marker.get('device_type')==plan.device_type and marker.get('target_version')==plan.target
+                and marker.get('from_version')==plan.current and self.session_token==plan.reservation
+                and self.session is not None and self.session.get('serial')==plan.serial
+                and self._plan_child==(marker.get('child_pid'),marker.get('child_start'))
+                and (self.process is None or getattr(self.process,'pid',None)==marker.get('child_pid')))
+
+    def _plan_args(self,plan,component,serial,*,interactive,readback,dry_run):
+        """Translate only an exact internal plan, never client-supplied flags."""
+        from firmware_service import _identity, FirmwarePlan, FirmwareNotStarted, FirmwareWriterUnconfirmed
+        if (type(plan) is not FirmwarePlan or serial!=plan.serial or component.get('version')!='2026.12.21'
+                or _identity(dict(version=component['version'],sha256=component['binary_sha256'],
+                                  platform='windows-native'))!=plan.component):
+            raise FirmwareNotStarted('Firmware plan or official component changed')
+        with gate(self.folder),self.lock:
+            marker=reservation(self.folder)
+            if readback:
+                if (interactive or dry_run or not self._plan_owned(marker,plan)
+                        or marker.get('writer_stage')!='running' or self.process is not None
+                        or self.session.get('status')!='finished'):
+                    raise FirmwareWriterUnconfirmed('Firmware version readback ownership changed')
+                return ['firmware','check','--sn',serial,'--json']
+            if (not self._owns_preflight(marker,serial) or plan.reservation!=self._writer_token):
+                raise FirmwareWriterUnconfirmed('Firmware preparation ownership changed')
+            if interactive:
+                if not self._plan_owned(marker,plan) or not self._plan_ready:
+                    raise FirmwareNotStarted('Matching firmware preflight missing')
+            else:
+                if dry_run!=(plan.target is not None) or self._plan is not None:
+                    raise ValueError('Unexpected firmware preflight')
+                self._preflight_owner=(plan.reservation,serial)
+                self._plan=plan
+                self._plan_ready=False
+        if plan.target is None:
+            if interactive:return ['firmware','rollback','--sn',serial]
+            return ['firmware','check','--sn',serial,'--json']
+        # This exact CLI supports --to. Do not silently switch back to latest.
+        result=['firmware','update','--sn',serial,'--to',plan.target]
+        if not interactive:result+=['--dry-run','--json']
+        return result
+
+    def __call__(self, argv, *, mutating=False, interactive=False, on_event=None, background=False,
+                 cancelled=None, deadline=None, plan=None, readback=False):
         if (type(background) is not bool or not isinstance(argv, list) or not 3 <= len(argv) <= 8
                 or argv[0] != 'upgrade' or argv[1] != '--sn'
                 or not isinstance(argv[2], str) or not SERIAL.fullmatch(argv[2])
@@ -526,6 +590,9 @@ class FirmwareHost:
         serial = argv[2]
         file_mode = interactive and len(argv) == 5 and argv[3] == '--file'
         dry_run = argv[3:] == ['--dry-run', '--json']
+        if (readback and plan is None or plan is not None and
+                (background or file_mode or not interactive and not dry_run and argv[3:]!=['--check','--json'])):
+            raise ValueError('Invalid guided firmware request')
         if interactive:
             if background or not mutating or not (argv == ['upgrade', '--sn', serial] or file_mode):raise ValueError('Firmware confirmation must remain with the official CLI')
             if file_mode:
@@ -563,7 +630,9 @@ class FirmwareHost:
         # Translate only after validating the existing exact-SN operation.
         # The official interactive prompt owns confirmation on both versions.
         from firmware_service import uses_firmware_commands
-        if dry_run:
+        if plan is not None:
+            argv=self._plan_args(plan,component,serial,interactive=interactive,readback=readback,dry_run=dry_run)
+        elif dry_run:
             if component.get('version') != '2026.12.21':
                 with self.lock:self.query_exit_confirmed=True
                 raise ValueError('This CLI does not support firmware preflight')
@@ -577,29 +646,45 @@ class FirmwareHost:
         command = [component['binary'], *argv]
         env = firmware_environment()
         if not interactive:
-            cancelled=cancelled or (lambda:False)
-            if self.runner is None:return self._background_query(command,env,cancelled)
-            if background and cancelled():
-                with self.lock:self.query_exit_confirmed=True
-                return dict(returncode=1,stdout='',stderr='Background check deferred',exited=True)
-            try:
-                result = (self.runner or subprocess.run)(command, stdin=subprocess.DEVNULL, capture_output=True,
-                    text=True, encoding='utf-8', errors='replace', timeout=40, env=env,
-                    creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
-            finally:
-                # subprocess.run owns finite child cleanup before propagating.
-                with self.lock:self.query_exit_confirmed=True
-            if len(result.stdout or '') + len(result.stderr or '') > 2 * 1024 * 1024:
-                raise ValueError('Official firmware report exceeds its limit')
-            return dict(returncode=result.returncode, stdout=result.stdout, stderr=result.stderr, exited=True)
-        return self._interactive(command, serial, on_event, env=env, deadline=deadline)
+            output=self._run_query(command,env,background,cancelled)
+            if plan is not None:
+                with gate(self.folder),self.lock:
+                    if not self._plan_owned(reservation(self.folder),plan):
+                        from firmware_service import FirmwareWriterUnconfirmed
+                        raise FirmwareWriterUnconfirmed('Firmware ownership changed during read')
+                    if not readback:
+                        self._plan_ready=(output['exited'] is True and type(output['returncode']) is int
+                                          and output['returncode']==0 and plan.accepts(output['stdout']))
+            return output
+        return self._interactive(command, serial, on_event, env=env, deadline=deadline,plan=plan)
 
-    def _interactive(self, command, serial, on_event, *, env=None, deadline=None):
+    def _run_query(self,command,env,background,cancelled):
+        cancelled=cancelled or (lambda:False)
+        if self.runner is None:return self._background_query(command,env,cancelled)
+        if background and cancelled():
+            with self.lock:self.query_exit_confirmed=True
+            return dict(returncode=1,stdout='',stderr='Background check deferred',exited=True)
+        try:
+            result = self.runner(command, stdin=subprocess.DEVNULL, capture_output=True,
+                text=True, encoding='utf-8', errors='replace', timeout=40, env=env,
+                creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+        finally:
+            # subprocess.run owns finite child cleanup before propagating.
+            with self.lock:self.query_exit_confirmed=True
+        if len(result.stdout or '') + len(result.stderr or '') > 2 * 1024 * 1024:
+            raise ValueError('Official firmware report exceeds its limit')
+        return dict(returncode=result.returncode, stdout=result.stdout, stderr=result.stderr, exited=True)
+
+    def _interactive(self, command, serial, on_event, *, env=None, deadline=None,plan=None):
         # Keep a durable exact device identity before launching. On a crash a
         # surviving/uncertain firmware marker must never be auto-cleared.
         with gate(self.folder):
             marker = reservation(self.folder)
             with self.lock:
+                if (plan is not self._plan or plan is not None and
+                        (not self._plan_ready or not self._plan_owned(marker,plan))):
+                    from firmware_service import FirmwareWriterUnconfirmed
+                    raise FirmwareWriterUnconfirmed('Firmware plan ownership changed before launch')
                 if self._preflight_owner is not None and (
                         self._preflight_owner != (self._writer_token, serial) or not self._owns_preflight(marker, serial)):
                     from firmware_service import FirmwareWriterUnconfirmed
@@ -639,12 +724,24 @@ class FirmwareHost:
                         from firmware_service import FirmwareNotStarted
                         raise FirmwareNotStarted('官方终端尚未启动 / Official terminal did not start: '+str(error)[:500]) from error
                     raise
+            if plan is not None:
+                from firmware_service import _identity,FirmwareNotStarted,FirmwareWriterUnconfirmed
+                if _identity(self.cli_identity())!=plan.component:
+                    raise FirmwareNotStarted('The official CLI changed before launch')
+                with self.lock:
+                    if reservation(self.folder)!=marker or not self._plan_owned(marker,plan):
+                        raise FirmwareWriterUnconfirmed('Firmware reservation changed before launch')
             if deadline is not None and time.monotonic() >= deadline:
                 from firmware_service import FirmwareNotStarted
                 raise FirmwareNotStarted('固件预览已过期，请重新检查 / Firmware preview expired; check again')
             marker.update(serial=serial, command='official-interactive-file-upgrade' if file_mode else 'official-interactive-upgrade', writer_stage='starting')
+            if plan is not None:
+                marker.update(command=plan.command,device_type=plan.device_type,
+                              target_version=plan.target,from_version=plan.current)
             atomic(self.folder / 'session.json', marker)
-            with self.lock:self._preflight_owner = None
+            with self.lock:
+                self._preflight_owner=None
+                self._plan_ready=False
         process = spawn(command,env=firmware_environment() if env is None else env)
         run_id = uuid.uuid4().hex
         # pywinpty's destructor terminates a live PTY. Retain it before *any*
@@ -657,11 +754,13 @@ class FirmwareHost:
             self.session = dict(id=run_id, source='official_tty', running=True, status='unknown', serial=serial)
         with gate(self.folder):
             current=reservation(self.folder)
-            if current.get('token')!=marker.get('token'):
+            if current.get('token')!=marker.get('token') or plan is not None and current!=marker:
                 # Never interrupt a child which may already be writing.
                 raise ValueError('Firmware ownership changed after launch')
             pid=getattr(process,'pid',None)
             current.update(child_pid=pid,child_start=identity(pid) if type(pid) is int else None, writer_stage='running')
+            if plan is not None:
+                with self.lock:self._plan_child=(pid,current['child_start'])
             atomic(self.folder / 'session.json',current)
         with self.lock:
             self.session['status']='running'

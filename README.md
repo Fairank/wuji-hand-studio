@@ -2,7 +2,7 @@
 
 [English](#english) · [Mac 构建与安装](docs/MACOS.md) · [Linux 安装 / Installation](docs/LINUX.md) · [Ubuntu CLI 操作指南](docs/UBUNTU_CLI_QUICKSTART_ZH.md) · [更新记录 / Changelog](docs/CHANGELOG.md)
 
-**本地开发版 0.2.109** · Windows 版可用本机官方 SDK 补充后台设备查找。手动重新查找仍核对控制端，实机控制路径保持不变。Windows 公开安装包仍为下方版本。[查看开发记录](docs/PROJECT_STATUS.md)
+**开发版 0.2.110** · Windows 版新增单台和逐台固件更新。进入“设备 → 固件更新”后自动检查，工作台为每台设备准备官方固件，刷写前请在官方提示里核对序列号和版本并确认一次。Windows 公开安装包仍为下方版本。[查看开发记录](docs/PROJECT_STATUS.md)
 
 **Windows 0.2.104** · [下载与校验文件](https://github.com/Fairank/wuji-hand-studio/releases/tag/v0.2.104) · [项目状态与验收范围](docs/PROJECT_STATUS.md)
 
