@@ -244,7 +244,7 @@
    }
    const chosen=device||selectedDevice(purpose,before),serial=serialOf(chosen);
    if(!serial||['teleoperation','calibration'].includes(purpose)&&chosen?.kind!=='glove'||purpose==='hand'&&chosen?.kind!=='hand'){chooseDevice(purpose==='official'?'all':'glove');return;}
-   ticket.serial=serial;if(chosen.kind==='glove'&&!options.viewOwner)chooseGlove({...chosen,sn:serial,serial});
+   ticket.serial=serial;if(chosen.kind==='glove'&&(!options.viewOwner||purpose==='calibration'))chooseGlove({...chosen,sn:serial,serial});
    if(options.viewOwner&&purpose==='hand')selectConnectedHand(before,serial);
    if(options.navigate!==false)navigate(purpose,serial);renderContexts();
    if(options.viewOwner)return {state:before,view:true}; // Viewing never changes an existing device purpose.
@@ -285,11 +285,14 @@
  function renderContexts(){
   const error=currentUseError();
   for(const item of contexts){
-   const owner=currentOwner(),calibration=currentCalibration(),selected=selectedDevice(item.purpose),serial=featureOwner?.serial||serialOf(selected),sw=observedState?.connection_switch||{};
+   const owner=currentOwner(),calibration=currentCalibration(),selected=selectedDevice(item.purpose),sw=observedState?.connection_switch||{};
+   const setup=item.purpose==='official'&&!owner&&!calibration&&window.WujiConnectionHub?.calibrationSerial?.();
+   const serial=featureOwner?.serial||setup||serialOf(selected);
    item.name.textContent=serial||(item.purpose==='teleoperation'?t('尚未选择手套','No glove selected'):t('尚未选择设备','No device selected'));
    const pending=featureOwner||sw.busy===true;
    if(item.calibrate){item.calibrate.textContent=t('前往标定','Open calibration');item.calibrate.hidden=!calibrationUnavailable(error);}
    item.status.textContent=error||(pending?sw.phase==='stopping'?t('正在结束原会话…','Ending the previous session…'):sw.phase==='connecting'?t('正在接入所选功能…','Opening the selected feature…'):t('正在准备切换…','Preparing the switch…'):calibration?t('当前用途：手型标定','Current use: calibration'):owner?t('当前用途：','Current use: ')+(owner.mode==='official'?'CLI':owner.mode==='teleoperation'?t('遥操作','Teleoperation'):t('灵巧手反馈','Hand feedback')):sw.owner_error?t('会话归属待核对','Session ownership unverified'):serial?t('已选择，进入功能时接入','Selected; connects when a feature is chosen'):t('先在设备页选择本次设备','Choose the device on the Devices page'));
+   if(setup&&!pending&&!error&&!sw.owner_error&&!selected)item.status.textContent=t('已选择，开始标定前将重新核对手套','Selected. The glove will be verified before calibration.');
    item.status.dataset.error=String(!!error||!!sw.owner_error);item.change.textContent=serial?t('更换设备','Change device'):t('选择设备','Choose device');item.change.disabled=!!pending;
    item.change.dataset.chooseOnly=String(!serial);
   }
@@ -304,8 +307,10 @@
 
  directory.setUseHandler(async(mode,device)=>{
   const owner=currentOwner(),serialAtClick=serialOf(device),expectedContext=observedState?.connection_switch?.expected_owner;
-  if(['official','preview'].includes(mode)&&device.kind==='glove'&&owner?.kind==='glove'&&owner.serial===serialAtClick&&['official','teleoperation'].includes(owner.mode)){
-   await useFeature(mode==='preview'?'teleoperation':owner.mode,{kind:'glove',serial:serialAtClick},{viewOwner:{...owner}});return;
+  if(['official','preview','calibration'].includes(mode)&&device.kind==='glove'&&device.conflict!==true&&owner?.kind==='glove'&&owner.serial===serialAtClick&&['official','teleoperation'].includes(owner.mode)){
+   // Opening the form only navigates. Start is the explicit handover.
+   const purpose=mode==='calibration'?'calibration':mode==='preview'?'teleoperation':owner.mode;
+   await useFeature(purpose,{kind:'glove',serial:serialAtClick},{viewOwner:{...owner}});return;
   }
   const epoch=serviceEpoch;
   if(mode==='preview')checkNewPreview(observedState,serialAtClick);

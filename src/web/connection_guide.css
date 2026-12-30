@@ -7,13 +7,68 @@ html body #page-home #device-inventory .di-heading .di-description {
  max-width:none;
  text-wrap:pretty;
 }
-html body #page-home #device-inventory #di-scan:enabled {
- background:var(--wb-surface,var(--ui-card));
- border-color:var(--wb-line,var(--ui-line));
- color:var(--wb-ink);
+/* Share a neutral palette between device selection and calibration. Leave
+   disconnect, cancel, recovery and the active emergency stop untouched. */
+html body #page-home #device-inventory :is(#health-open,#di-scan,#di-network-check,[data-use],#dm-open),
+html body #page-connection :is(.device-use-context > button,#ov-start,#ov-calibrate,#hub-calib-refresh,#hub-calib-doc) {
+ box-sizing:border-box;
+ min-height:36px;
+ height:auto;
+ padding:7px 12px;
+ border:1px solid transparent!important;
+ border-radius:8px;
+ font-size:13px;
+ font-weight:500;
+ line-height:1.45;
+ background:var(--cg-button-fill,var(--cg-button-base,var(--ui-fill)))!important;
+ color:var(--cg-button-text,var(--ui-ink))!important;
+ box-shadow:none;
 }
-html body #page-home #device-inventory #di-scan:enabled:hover {
- background:var(--wb-subtle,var(--ui-fill));
+html body #page-home #device-inventory .di-scan-controls > button:not(#dm-resume) {
+ min-width:90px;
+ width:auto;
+}
+html body #page-connection .ov-task-choice { border-color:transparent; }
+html body #page-connection :is(#hub-calib-refresh,#hub-calib-doc,#ov-calibrate,#ov-start) {
+ --cg-button-base:color-mix(in srgb,var(--ui-ink) 6%,var(--wb-workspace));
+}
+html body :is(#device-inventory,#page-connection) :is(button:enabled,a[href]):hover {
+ --cg-button-fill:var(--ui-hover);
+}
+html body :is(#device-inventory,#page-connection) :is(button:enabled,a[href]):active {
+ --cg-button-fill:color-mix(in srgb,var(--ui-ink) 15%,var(--ui-card));
+}
+html body :is(#device-inventory,#page-connection) button.primary:enabled {
+ --cg-button-fill:var(--ui-ink);
+ --cg-button-text:var(--ui-card);
+}
+html body :is(#device-inventory,#page-connection) button.primary:enabled:hover {
+ --cg-button-fill:color-mix(in srgb,var(--ui-ink) 88%,var(--ui-card));
+}
+html body :is(#device-inventory,#page-connection) button.primary:enabled:active {
+ --cg-button-fill:color-mix(in srgb,var(--ui-ink) 78%,var(--ui-card));
+}
+html body :is(#device-inventory,#page-connection) button:disabled {
+ --cg-button-text:var(--ui-sub);
+}
+html body .app > .top #global-motion-stop:disabled {
+ border-color:transparent!important;
+ background:transparent!important;
+ color:var(--ui-sub)!important;
+ font-weight:500;
+}
+html body #page-connection #hub-replace:enabled:checked {
+ background-color:#303033;
+ border-color:var(--ui-ink);
+}
+html body #page-home #device-inventory button:focus-visible,
+html body #page-connection :is(#hub-replace,#ov-calibrate,#ov-start,#hub-calib-refresh,#hub-calib-doc,.device-use-context > button):focus-visible {
+ outline:2px solid var(--ui-ink);
+ outline-offset:2px;
+}
+html body #page-home #device-inventory #di-discovery-state:is([data-state=ready],[data-state=scanning])::before,
+html body #page-home #device-inventory .di-empty::before {
+ background:var(--ui-sub);
 }
 html body #page-home #device-inventory .di-filters button[data-count]::after {
  content:attr(data-count);
@@ -39,7 +94,7 @@ html body #page-home #device-inventory .di-device + .di-device {
  border-block-start:var(--cg-rule);
 }
 html body #page-home #device-inventory .di-device[data-selected=true] {
- background:color-mix(in srgb,var(--wb-accent,var(--ui-blue)) 6%,var(--ui-card))!important;
+ background:color-mix(in srgb,var(--ui-ink) 4%,var(--ui-card))!important;
 }
 html body #page-home #device-inventory .di-device::before {
  content:"";
@@ -50,12 +105,12 @@ html body #page-home #device-inventory .di-device::before {
  border-radius:50%;
 }
 html body #page-home #device-inventory .di-device[data-selected=true]::before {
- border:4px solid var(--wb-accent,var(--ui-blue));
+ border:4px solid var(--ui-ink);
  background:var(--wb-surface,var(--ui-card));
 }
 html body #page-home #device-inventory .di-device[data-available=false]::before { opacity:.4; }
-html body #page-home #device-inventory .di-device:is(:focus,:focus-within) {
- outline:2px solid var(--wb-accent,var(--ui-blue));
+html body #page-home #device-inventory .di-device:is(:focus-visible,:has(:focus-visible)) {
+ outline:2px solid var(--ui-ink);
  outline-offset:-2px;
  border-radius:6px;
 }
@@ -66,11 +121,12 @@ html body #page-home #device-inventory .di-device-state {
 }
 html body #page-home #device-inventory .di-device-copy strong { overflow-wrap:anywhere; }
 html body #page-home #device-inventory .di-selected {
- margin:10px 0 0;
- padding:15px 14px;
- background:color-mix(in srgb,var(--ui-fill) 62%,var(--ui-card));
+ margin:0;
+ padding:16px 0 6px;
+ background:transparent;
  border:0;
- border-radius:10px;
+ border-top:var(--cg-rule);
+ border-radius:0;
  gap:12px 20px;
 }
 html body #page-home #device-inventory .di-selection-copy [hidden],
@@ -81,17 +137,7 @@ html body #page-home #device-inventory #di-maintenance-actions {
  gap:8px;
 }
 html body #page-home #device-inventory #di-maintenance-actions > button {
- font-size:13px;
- padding-inline:14px;
-}
-html body #page-home #device-inventory #di-maintenance-actions > :is([data-use=calibration],#dm-open) {
- background:transparent!important;
- border-color:transparent!important;
- padding-inline:8px;
- box-shadow:none;
-}
-html body #page-home #device-inventory #di-maintenance-actions > :is([data-use=calibration],#dm-open):enabled:hover {
- background:var(--ui-card)!important;
+ min-width:94px;
 }
 html body #page-home #device-inventory :is(.di-device-state,.di-device-meta,.di-device-serial) { font-size:12px; }
 html body #page-home #device-inventory .di-device-serial:not(:empty)::before {
@@ -116,6 +162,7 @@ html body #page-home #device-inventory .di-empty {
 @media(max-width:980px) {
  html body #page-home #device-inventory .di-selected { display:grid; grid-template-columns:minmax(0,1fr); }
  html body #page-home #device-inventory #di-maintenance-actions { justify-content:start; }
+ html body #page-home #device-inventory #di-maintenance-actions > button { flex:1 1 94px; }
 }
 html body #page-home #device-inventory .cg-selection-help {
  font-size:12px;
@@ -199,7 +246,17 @@ html body #page-connection #hub-calibration[data-guided-native=true] #hub-calib-
  html body #page-home #device-inventory .di-device-copy .di-device-serial { grid-column:1/-1; }
 }
 @media(forced-colors:active){
+ html body #page-home #device-inventory :is(#health-open,#di-scan,#di-network-check,[data-use],#dm-open),
+ html body #page-connection :is(.device-use-context > button,#ov-start,#ov-calibrate,#hub-calib-refresh,#hub-calib-doc),
+ html body .app > .top #global-motion-stop:disabled {
+  border-color:currentColor!important;
+  color:ButtonText!important;
+  background:ButtonFace!important;
+ }
+ html body #page-home #device-inventory button:disabled:not(#dm-resume),
+ html body #page-connection button:disabled:not(#hub-calib-cancel),
+ html body .app > .top #global-motion-stop:disabled { color:GrayText!important; }
  html body #page-home #device-inventory .di-device::before { border-color:ButtonText; }
  html body #page-home #device-inventory .di-device[data-selected=true]::before { border-color:Highlight; }
- html body #page-home #device-inventory .di-device:is(:focus,:focus-within) { outline-color:Highlight; }
+ html body #page-home #device-inventory .di-device:is(:focus-visible,:has(:focus-visible)) { outline-color:Highlight; }
 }

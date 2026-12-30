@@ -8,12 +8,22 @@ function ownerState(serial=A,user='person-A',session=44){return {csrf:TOKEN,conn
 function fixture(initial=null){
  let state={csrf:TOKEN,connection:'disconnected',hardware:{active:false},device_profile:{id:'hand2_right',generation:'hand2',side:'right'},glove:{busy:false,connection:'disconnected'},official_viz:{backend:'windows_native',active:true,phase:'running',session_id:'c'.repeat(32),reported_device:{sn:A,kind:'glove'}},connection_switch:{can_switch:true,saved_profile_supported:true,busy:false,phase:'idle',expected_owner:BASE,current_owner:{mode:'official',kind:'glove',serial:A,session:'c'.repeat(32),purpose:'cli_view'}}};
  if(initial)state=copy(initial);
- const calls=[],listeners={},pending=[];const window={WujiDeviceInventory:{setUseHandler:()=>{},selection:()=>({kind:'glove',serial:B}),show:()=>{}},WujiWorkspace:{showPage:()=>{}},WujiConnectionHub:{show:()=>{}},WujiOfficialViz:{showDeviceMode:()=>{},selectDevice:async()=>{}},addEventListener:(n,f)=>(listeners[n]??=[]).push(f),removeEventListener:()=>{},dispatchEvent:e=>{for(const f of listeners[e.type]||[])f(e);}};
+ const calls=[],listeners={},pending=[];const window={WujiDeviceInventory:{setUseHandler:fn=>window.useFromDirectory=fn,selection:()=>({kind:'glove',serial:B}),show:()=>{}},WujiWorkspace:{showPage:()=>{}},WujiConnectionHub:{show:()=>{}},WujiOfficialViz:{showDeviceMode:()=>{},selectDevice:async()=>{}},addEventListener:(n,f)=>(listeners[n]??=[]).push(f),removeEventListener:()=>{},dispatchEvent:e=>{for(const f of listeners[e.type]||[])f(e);}};
  const context={window,document:{documentElement:{dataset:{}},querySelector:()=>null,querySelectorAll:()=>[],getElementById:()=>null},location:{hash:'#home'},crypto:crypto.webcrypto,CustomEvent:class{constructor(type,options={}){this.type=type;this.detail=options.detail;}},Event:class{constructor(type){this.type=type;}},AbortSignal,AbortController,setInterval,clearInterval,setTimeout,URL,Date,console,fetch:async(url,options={})=>{const command=options.body&&JSON.parse(options.body);calls.push({url,command});if(url==='/api/state')return {ok:true,json:async()=>copy(state)};if(url.startsWith('/api/task-view'))return {ok:false,json:async()=>({error:'Synthetic proof read failed'})};if(command?.name==='connection_switch'){const p={command};pending.push(p);return new Promise(resolve=>p.resolve=resolve);}throw Error('Unexpected isolated request '+url);}};
  vm.createContext(context);vm.runInContext(source,context);const publish=next=>{state=copy(next);window.dispatchEvent(new context.CustomEvent('console-state',{detail:copy(state)}));};publish(state);
  return {window,calls,pending,publish,state:()=>copy(state),async start(){const result=window.WujiDeviceUse.open('teleoperation',{kind:'glove',serial:B});result.catch(()=>{});for(let n=0;n<30&&!pending.length;n++)await Promise.resolve();assert.equal(pending.length,1);return {result,request:pending[0]};},failure(p,message='Current task failed'){p.resolve({ok:false,json:async()=>({ok:false,error:message})});},success(p,receipt){p.resolve({ok:true,json:async()=>({ok:true,connection_switch_receipt:receipt})});}};
 }
 
+test('opening setup for a retained Viewer or SDK glove never starts or disconnects a session',async()=>{
+ for(const initial of [null,ownerState()]){
+  const f=fixture(initial),shown=[],selected=[];
+  f.window.WujiConnectionHub.show=mode=>shown.push(mode);
+  f.window.addEventListener('device-inventory-selection',e=>selected.push(e.detail.serial));
+  await f.window.useFromDirectory('calibration',{kind:'glove',sn:A,view_only:true,selectable:false});
+  assert.deepEqual(shown,['calibration']);assert.deepEqual(selected,[A]);
+  assert.equal(f.calls.filter(c=>c.command).length,0);
+ }
+});
 test('late B failure cannot replace the verified current A purpose from a later same-service transaction',async()=>{
  const f=fixture(),{result,request}=await f.start();f.publish(ownerState());f.failure(request,'Old B failed');await assert.rejects(result,/Old B failed/);assert.equal(f.window.WujiDeviceUse.current().serial,A);assert.equal(f.window.WujiDeviceUse.snapshot().error,'');assert.equal(f.calls.filter(c=>c.command?.name==='connection_switch').length,1);
 });

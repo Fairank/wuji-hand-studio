@@ -61,7 +61,11 @@
  const advanced=document.createElement('details');advanced.id='hub-calib-advanced';advanced.innerHTML='<summary id="hub-calib-advanced-label"></summary><label for="hub-calib-interface" id="hub-calib-interface-label"></label><select id="hub-calib-interface"><option value="guided"></option><option value="terminal"></option></select><p id="hub-calib-interface-note" class="hub-field-note"></p>';
  calib.querySelector('.hub-calibration-preparation').append(advanced);
  const previous=document.createElement('details');previous.id='hub-calib-previous';previous.hidden=true;previous.innerHTML='<summary id="hub-calib-previous-label"></summary>';calib.append(previous);
- window.WujiConnectionHub={show(key){if(key==='visual'||key==='glove'){location.hash='#glove';ws.showPage();return;}location.hash='#connection';ws.showPage();select(key)}};
+ window.WujiConnectionHub={
+  show(key){if(key==='visual'||key==='glove'){location.hash='#glove';ws.showPage();return;}location.hash='#connection';ws.showPage();select(key);},
+  // For the setup header only. This is not a selectable directory row.
+  calibrationSerial(){return consoleState&&calibrationVisible()&&officialViz.selection()?.serial===wantedGlove?wantedGlove:'';}
+ };
  let active='official',calibration=null,calibrationFresh=false,consoleState=null,busy=false,calibrationStartPending=false,cancelStartPending=false,startCancelRequested=false,refreshPending=false,scanPending=false,calibrationReadAt=0,actionError='',refreshError='',wantedGlove='',newProfileOpen=false,nextAction=null,lastActiveProfile='',replacementContext='',lastStartedRunId='',lastStartedContext=null,previousResultRunId='',calibrationEpoch=0,previewEndPending=false,previewErrorOwner=null;
  // Service lifetime and each pending slot have independent owners.
  let serviceEpoch=0,serviceToken=null,publishedRunId=null,selectionEpoch=0,requestSequence=0,actionOwner=null,startOwner=null,cancelOwner=null,refreshOwner=null,scanOwner=null,previewOwner=null;
@@ -83,7 +87,7 @@
   const id=calibrationRunId(value);if(!id||id===publishedRunId)return;publishedRunId=id;
   const local=calibrationRunId(calibration);
   // A delayed pre-start poll cannot undo this page's accepted start receipt.
-  if(id===local||lastStartedContext?.runId===local&&id===lastStartedContext.publicRun)return;
+  if(id===local||lastStartedContext&&lastStartedContext.runId===local&&id===lastStartedContext.publicRun)return;
   calibrationEpoch++;refreshOwner=null;refreshPending=false;calibrationFresh=false;
  }
  function selectSharedDevice(serial,row){if(serial!==wantedGlove){calibrationEpoch++;selectionEpoch++;$('hub-side').value=sideOf(row);}wantedGlove=serial||'';renderCalibration();}
@@ -136,11 +140,35 @@
    const identity=feedback.identified_device,readonly=g.feedback_release_allowed===true&&hw.enable_attempted===false&&!!feedback.device_id&&identity?.source==='sdk_identity'&&identity.serial===feedback.device_id&&identity.profile===g.profile;
    return !!serial&&g.busy===true&&g.connection==='receiving'&&g.glove_serial===serial&&Number.isInteger(g.session_id)&&typeof g.user?.user_id==='string'&&g.profile===s.device_profile?.id&&/^hand[12]_(left|right)$/.test(g.profile||'')&&c.can_switch===true&&/^[a-f0-9]{64}$/.test(c.expected_owner||'')&&!c.busy&&!c.cleanup_error&&!c.user_catalog?.busy&&!cleanup.error&&!g.follow_pending&&!g.follow_unconfirmed&&!g.hand_unpairing&&(noHand||hw.active===false&&(hw.stop_confirmed===true||readonly));
  }
+ // Only calibration_begin has the controller-side discovery_priority and
+ // fresh serial/side verification. Other callers still need an idle CLI.
+ function calibrationDiscovery(v,inventory){
+  return v?.scanning===true&&v.busy===true&&v.phase==='idle'&&v.active===false&&v.reserved===false&&
+   !v.session_id&&v.scan_cleanup_required===false&&!v.error&&inventory?.scanning===true&&
+   inventory.discovery_interruptible===true&&!inventory.error&&!inventory.workspace_errors?.length;
+ }
+ function calibrationRecheck(serial,device,v,inventory){
+  // Expiry does not erase an explicit selection. Keep only the intent, never
+  // promote stale data to a connection. Begin must discover this glove again.
+  if(!serial||serial!==wantedGlove||!sideOf(device)||device.selectable===false||device.conflict||device.stale||
+     v.active!==false||v.reserved!==false||v.phase!=='idle'||v.session_id||v.error||v.scan_cleanup_required||
+     inventory?.error||inventory?.workspace_errors?.length||inventory?.backend!=='windows_native')return false;
+  const matches=rows=>Array.isArray(rows)?rows.filter(d=>(d?.sn||d?.serial)===serial):[];
+  const rows=matches(inventory.devices),row=rows[0],seen=milliseconds(device.last_seen||device.observed_at||v.scanned_at);
+  return seen>0&&Date.now()-seen>=30000&&matches(v.devices).length===1&&rows.length===1&&
+   row.kind==='glove'&&row.conflict===false&&!row.in_use&&sideOf(row)===sideOf(device)&&
+   (row.selectable===true||row.stale===true)&&milliseconds(row.last_seen||row.observed_at)>0;
+ }
  function sessionBlock(ownViewer='',ownGlove=''){
   if(!consoleState)return t('工作台服务离线，恢复后再操作。','Workbench service is offline. Wait for reconnection.');
   if((consoleState.unconfirmed_devices||[]).length)return t('有设备的停用结果尚未确认，请先在设备页面核对。','A device stop is unconfirmed. Review its session in Devices.');
   const viewer=officialViz?.snapshot();if(!viewer?.fresh)return t('官方画面会话状态尚未核对，请刷新官方状态后继续。','The official Viewer session state is unverified. Refresh it before continuing.');
-  if(viewer.pending||viewer.state?.scanning)return t('官方任务正在处理，请等待本次操作完成后再标定。','An official task is in progress. Wait for it to finish before calibration.');
+  const transfer=consoleState.connection_switch;
+  if(viewer.state?.native_release==='unconfirmed'||transfer?.cleanup_error||consoleState.glove?.session_cleanup?.error)return t('上次连接尚未确认退出，请先在设备页核对。','The previous session has not confirmed its exit. Review it in Devices.');
+  if(transfer?.busy||transfer?.user_catalog?.busy)return t('正在切换设备或读取佩戴者资料，完成后将自动更新。','Switching devices or reading wearers. This page will update automatically.');
+  if(viewer.state?.scan_cleanup_required)return t('查找尚未正常结束，请先结束设备查找。','Discovery cleanup is unconfirmed. Finish device discovery first.');
+  if(viewer.pending||viewer.state?.busy&&!viewer.state.scanning)return t('官方任务正在处理，请等待本次操作完成后再标定。','An official task is in progress. Wait for it to finish before calibration.');
+  if(viewer.state?.scanning&&(!ownGlove||!calibrationDiscovery(viewer.state,window.WujiDeviceInventory?.snapshot?.())))return t('正在查找设备，结束后会自动核对手套。','Finding devices. The glove will be checked when discovery finishes.');
   if((viewer.state?.active||viewer.state?.reserved||['starting','running','stopping'].includes(viewer.state?.phase))&&(!ownViewer||viewer.state.session_id!==ownViewer))return t('官方画面会话仍在使用设备。请先明确停止画面，再开始标定。','The official Viewer session still owns the device. Stop that view explicitly before calibration.');
   if(consoleState.connection!=='disconnected')return t('灵巧手反馈仍在连接，请先在原会话中断开。','Hand feedback is connected. Disconnect it in its owning session first.');
   if(consoleState.hardware?.active!==false)return t('灵巧手电机状态尚未确认，暂不能标定。','The hand motor state is unconfirmed. Calibration is unavailable.');
@@ -273,15 +301,23 @@
   const mutating=busy||cancelStartPending||running||cleanup;for(const id of ['hub-profile','hub-new-profile','hub-side','hub-replace','hub-calib-interface'])$(id).disabled=mutating;
   $('hub-calib-refresh').hidden=!calibrationVisible();$('hub-calib-doc').hidden=!calibrationVisible();$('hub-calib-refresh').disabled=busy||cancelStartPending||refreshPending||running;$('hub-calib-start').hidden=true;$('hub-calib-cancel').hidden=!running&&!cleanup&&!calibrationStartPending;$('hub-calib-cancel').disabled=cancelStartPending||!calibrationFresh&&!calibrationStartPending||calibrationStartPending&&startCancelRequested||!calibrationStartPending&&(busy||!running&&!cleanup);
   write('hub-calib-cancel',calibrationStartPending?cancelStartPending?t('正在取消开始…','Cancelling start…'):t('取消开始','Cancel start'):cleanup?t('结束并核对会话','End and verify session'):restoring?t('结束恢复','End restore'):terminal||run.source==='official_tty'?t('结束标定','End calibration'):t('取消标定','Cancel calibration'));
+  const selectionExpired=!connected&&!sdkOwned&&!!serial&&!gloveFresh({...device,observed_at:device.observed_at||v.scanned_at},c,true);
+  const inventory=serial?window.WujiDeviceInventory?.snapshot?.():null;
+  const matching=Array.isArray(inventory?.devices)?inventory.devices.filter(d=>(d?.sn||d?.serial)===serial):[];
+  // Fusion removes conflicting observations from devices and reports them
+  // separately. A cached Viewer row or an existing session cannot overrule it.
+  const conflict=Array.isArray(inventory?.conflicts)&&inventory.conflicts.some(d=>(d?.serial||d?.sn)===serial)||
+   matching.length>1||matching.some(d=>d.conflict||d.kind!=='glove'||sideOf(d)&&reportedSide&&sideOf(d)!==reportedSide);
+  const recheck=selectionExpired&&view?.fresh===true&&calibrationRecheck(serial,device,v,inventory);
   let reason='',next=null,nextLabel='';
   if(cleanup)reason=c.cleanup_error||t('上次会话尚未完整退出，请结束并核对。','The previous session has not fully exited. End and verify it.');
   else if(!consoleState)reason=t('软件服务离线，恢复后继续。','Service offline. Continue after reconnection.');
   else if(!calibrationFresh)reason=refreshError||t('暂时无法读取标定状态，请重试。','Calibration status is temporarily unavailable. Retry.');
   else if(running)reason='';
   else if(c.available!==true||c.calibration_supported!==true)reason=c.error||t('标定组件暂不可用，请在设置中检查更新。','Calibration is unavailable. Check updates in Settings.');
-  else if(selection?.conflict===true)reason=t('设备身份报告不一致，请重新核对。','Device identity reports conflict. Verify the device again.');
+  else if(selection?.conflict===true||conflict)reason=t('设备身份报告不一致，请重新核对。','Device identity reports conflict. Verify the device again.');
   else if(!serial)reason=t('请先选择本次标定的手套。','Choose the glove to calibrate.');
-  else if(!connected&&!sdkOwned&&(!gloveFresh({...device,observed_at:device.observed_at||v.scanned_at},c,true)||device.selectable===false||device.conflict===true)){
+  else if(!connected&&!sdkOwned&&(selectionExpired&&!recheck||device.selectable===false||device.conflict===true)){
    reason=t('所选手套信息已过期，请重新查找设备。','The selected glove information is stale. Find devices again.');
    if(window.WujiDeviceUse?.choose&&!actionError){
     nextLabel=t('返回设备列表','Back to devices');
@@ -301,12 +337,14 @@
   const continuation=consoleState?.calibrated_teleoperation;
   const continuationCurrent=object(continuation)&&typeof run.id==='string'&&!!run.id&&continuation.run_id===run.id&&(continuation.can_continue===true||continuation.busy===true||continuation.connected===true||typeof continuation.error==='string'&&!!continuation.error);
   // The pre-start Viewer may still be cached when the new run completes.
-  const successorViewer=connected&&!(lastStartedContext?.runId===run.id&&lastStartedContext.viewerSession===v.session_id);
+  const successorViewer=connected&&!(lastStartedContext&&lastStartedContext.runId===run.id&&lastStartedContext.viewerSession===v.session_id);
   if(successorViewer&&!running&&!cleanup&&typeof run.id==='string'&&run.id&&run.serial===serial)previousResultRunId=run.id;
   const ownResult=!running&&!successorViewer&&typeof run.id==='string'&&!!run.id&&run.id!==previousResultRunId&&run.serial===serial&&run.user===profile&&run.side===side&&(run.id===lastStartedRunId||continuationCurrent);
   calib.dataset.currentResult=String(ownResult);
   const waitingForSelection=!!window.WujiDeviceUse&&!serial&&!cleanup&&!running&&!calibrationStartPending;
-  const prepared=ready&&!terminal&&!ownResult&&!actionError?
+  const prepared=ready&&!ownResult&&!actionError&&(recheck||v.scanning)?
+   t('点击“开始标定”后，会重新核对所选手套的序列号和左右手。','Start calibration will first verify the selected glove’s serial number and side.'):
+   ready&&!terminal&&!ownResult&&!actionError?
    t('已选择 '+profile+' 的'+(side==='left'?'左手':'右手')+'。核对后点击“开始标定”。',profile+' · '+(side==='left'?'Left':'Right')+' hand. Check the details, then choose Start calibration.'):'';
   const message=waitingForSelection?'':prepared||noticeText(cleanup||!consoleState||!calibrationFresh?reason:running?'':actionError||(ownResult?'':reason));
   calib.querySelector('.hub-calib-readiness').dataset.state=running?'running':ready?'ready':'blocked';write('hub-calib-ready-title','');write('hub-calib-ready-note',message);
@@ -394,7 +432,8 @@
   officialViz?.setCalibrationState({running:run.running===true,busy:busy||scanPending||cleanup,verified:calibrationFresh&&typeof run.running==='boolean',ready,human,runtime,status,terminal:run.source==='official_tty'&&!!run.id});
   guide?.render(c,{fresh:calibrationFresh,busy:busy||cancelStartPending,error:!consoleState?block:actionError||refreshError||c.error,details:[actionError,refreshError,c.error,c.devices_error,c.metadata_error].filter(Boolean)});
  }
- $('hub-calib-refresh').onclick=()=>refresh(true);$('hub-calib-scan').onclick=scanGloves;$('hub-calib-next').onclick=()=>nextAction?.();
+ $('hub-calib-refresh').onclick=()=>Promise.all([officialViz?.refresh(),window.WujiDeviceInventory?.refresh(),refresh(true)]);
+ $('hub-calib-scan').onclick=scanGloves;$('hub-calib-next').onclick=()=>nextAction?.();
  $('hub-profile-new').onclick=()=>{newProfileOpen=!newProfileOpen;renderCalibration();if(newProfileOpen)$('hub-new-profile').focus();};
  $('hub-profile-switch').onclick=()=>action('calibration_profile_switch',{profile:$('hub-profile').value});$('hub-profile-create').onclick=()=>action('calibration_profile_create',{profile:$('hub-new-profile').value.trim()});
  function startCalibration(){renderCalibration();if($('hub-calib-start').disabled)return;const serial=officialViz?.selection()?.serial||'';

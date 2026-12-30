@@ -413,6 +413,10 @@ test('return to Devices immediately reveals an active Viewer hidden by a previou
   assert.equal(f.api.select(owner.serial),true);
   const current=f.api.selection();
   assert.equal(current.view_only,true);assert.equal(current.selectable,false);assert.equal(current.last_seen,null);
+  const calibration=f.elements.find(e=>e.dataset.use==='calibration');
+  assert.equal(calibration.disabled,false);
+  const opened=[];f.api.setUseHandler((mode,device)=>opened.push([mode,device.sn||device.serial]));
+  calibration.onclick();await tick();assert.deepEqual(opened,[['calibration',owner.serial]]);
   await f.timer().fn();
   assert.equal(f.writes.length,0);
 });

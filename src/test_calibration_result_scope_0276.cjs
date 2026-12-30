@@ -20,9 +20,109 @@ function fixture(){
   sideOf:row=>row?.side||row?.handedness||'',calibrationSdkOwner:()=>false,gloveFresh:()=>true,sessionBlock:()=>'',calibrationVisible:()=>true,
   write:(id,value)=>field(id).textContent=value,options:(element,items,value)=>element.value=value,
   guide:{render:(value,context)=>lastGuide={data:value,context}}};
- vm.createContext(ctx);vm.runInContext(source.slice(start,end)+'\nthis.render=renderGuidedCalibration;',ctx);
+ ctx.wantedGlove=SN;
+ vm.createContext(ctx);vm.runInContext(source.slice(source.indexOf(' const milliseconds='),source.indexOf(' function gloveFresh('))+source.slice(source.indexOf(' function calibrationDiscovery('),source.indexOf(' function sessionBlock('))+source.slice(start,end)+'\nthis.render=renderGuidedCalibration;',ctx);
  return {ctx,data,field,calib,preparation,previous,guideHost,parts,render:()=>ctx.render(data),viewer:value=>viewer=value,guide:()=>lastGuide,meta:()=>lastMeta,newViewer:()=>viewer={fresh:true,state:{active:true,phase:'running',session_id:'b'.repeat(32),reported_device:device}}};
 }
+function setupDiscovery(){
+ const f=fixture(),device=f.ctx.officialViz.selection().device;
+ const row={...device,last_seen:Date.now(),kind:'glove',conflict:false,selectable:true};
+ const inventory={devices:[row],backend:'windows_native',scanning:true,discovery_interruptible:true};
+ const state={devices:[device],active:false,phase:'idle',reserved:false,scanning:true,busy:true,scan_cleanup_required:false};
+ const view={fresh:true,state};
+ f.viewer(view);f.ctx.window.WujiDeviceInventory={snapshot:()=>inventory};
+ Object.assign(f.ctx.consoleState,{connection:'disconnected',hardware:{active:false}});
+ f.data.run={running:false};device.last_seen=Date.now();
+ vm.runInContext(source.slice(source.indexOf(' function gloveFresh('),source.indexOf(' const sideOf='))+source.slice(source.indexOf(' function sessionBlock('),source.indexOf(' async function refresh(force=false)')),f.ctx);
+ f.render();f.field('hub-replace').checked=true;f.render();
+ return {f,state,view,device,inventory,row};
+}
+test('only the explicit native Start may take priority over confirmed read-only discovery',()=>{
+ const {f,view,state,inventory}=setupDiscovery();
+ assert.equal(f.meta().ready,true);assert.match(f.field('hub-calib-ready-note').textContent,/verify/);
+ assert.ok(f.ctx.sessionBlock()); // legacy commands cannot take over
+ for(const [owner,changes] of [[inventory,{discovery_interruptible:false}],[inventory,{workspace_errors:['busy']}],[view,{pending:'official_viz_start'}],[state,{phase:'starting'}],[state,{active:true}],[state,{reserved:true}],[state,{session_id:ID}],[state,{scan_cleanup_required:true}],[state,{error:'unconfirmed'}]]){
+  const old={...owner};Object.assign(owner,changes);f.render();assert.equal(f.meta().ready,false,JSON.stringify(changes));
+  for(const key of Object.keys(changes))owner[key]=old[key];
+ }
+ state.scanning=state.busy=false;f.render();
+ assert.equal(f.field('hub-replace').checked,false); // session changes invalidate consent
+ f.field('hub-replace').checked=true;f.render();assert.equal(f.meta().ready,true);
+ f.field('hub-replace').checked=false;f.render();assert.equal(f.meta().ready,false);
+});
+test('elapsed time retains only the selected native glove as a re-discovery intent',()=>{
+ const {f,device,row,inventory,state}=setupDiscovery();
+ state.scanning=state.busy=inventory.scanning=false;
+ row.last_seen=device.last_seen=Date.now()-46000;row.stale=true;row.selectable=false;
+ f.render();assert.equal(f.meta().ready,true);assert.match(f.field('hub-calib-ready-note').textContent,/verify/);
+ for(const [owner,changes] of [[row,{conflict:true}],[row,{side:'left'}],[row,{kind:'hand'}],[row,{in_use:true}],[device,{last_seen:0}],[device,{selectable:false}],[state,{devices:[device,device]}],[inventory,{devices:[]}],[inventory,{backend:'sdk_session'}],[f.ctx,{wantedGlove:'WG_OTHER'}]]){
+  const old={...owner};Object.assign(owner,changes);f.render();assert.equal(f.meta().ready,false,JSON.stringify(changes));
+  for(const key of Object.keys(changes))owner[key]=old[key];
+ }
+ assert.equal(row.selectable,false);assert.equal(row.stale,true);
+});
+// Run the same transition sequence on both sides of the discovery TTL.
+// Each blocker must clear without a new selection, scan, or action.
+for(const expired of [false,true])for(const scanning of [false,true]){
+ test(`calibration readiness and recovery: expired=${expired}, scanning=${scanning}`,()=>{
+  const {f,state,view,device,inventory,row}=setupDiscovery();
+  const c=f.ctx.consoleState;
+  state.scanning=state.busy=inventory.scanning=inventory.discovery_interruptible=scanning;
+  if(expired){row.last_seen=device.last_seen=Date.now()-45000;row.stale=true;row.selectable=false;}
+  function verify(expected,reason){
+   f.render();
+   assert.equal(f.meta().ready,expected,reason);
+   assert.equal(f.field('hub-calib-start').disabled,!expected,reason);
+   assert.equal(f.field('hub-profile').value,PROFILE);
+   if(!expected)assert.ok(f.field('hub-calib-ready-note').textContent,reason);
+  }
+  verify(true,'initial');
+  for(const [subject,key,block] of [
+   [view,'fresh',false],[view,'pending','official_viz_stop'],[state,'scan_cleanup_required',true],
+   [state,'native_release','unconfirmed'],[state,'reserved',true],[row,'conflict',true],
+   [row,'side','left'],[inventory,'devices',[row,row]],[c,'connection_switch',{busy:true}],
+   [c,'connection_switch',{cleanup_error:'pending'}],[c,'connection_switch',{user_catalog:{busy:true}}],
+   [c,'unconfirmed_devices',['WG_OTHER']],[c,'glove',{busy:true,glove_serial:'WG_OTHER'}],
+   [c,'hardware',{active:true}],[c,'connection','connecting'],[c,'recording',{active:true}],
+   [c,'parameter_sync',{busy:true}],[f.data,'metadata_current',false],[f.data,'cleanup_required',true]
+  ]){
+   const previous=subject[key];subject[key]=block;verify(false,key);subject[key]=previous;verify(true,'after '+key);
+  }
+ });
+}
+test('a merged directory conflict supersedes cached discovery and an exact Viewer, for that serial only',()=>{
+ for(const mode of ['idle','scanning','viewer','sdk']){
+  const {f,state,inventory,device}=setupDiscovery();
+  state.busy=state.scanning=inventory.scanning=mode==='scanning';
+  if(mode==='viewer')Object.assign(state,{active:true,phase:'running',session_id:ID,reported_device:device});
+  if(mode==='sdk')f.ctx.calibrationSdkOwner=()=>true;
+  f.render();f.field('hub-replace').checked=true;
+  inventory.devices=[];inventory.conflicts=[{serial:SN,fields:['side']}];
+  f.render();assert.equal(f.meta().ready,false,mode);assert.match(f.field('hub-calib-ready-note').textContent,/conflict/);
+  inventory.conflicts=[{serial:'WG_OTHER',fields:['side']}];f.render();assert.equal(f.meta().ready,true,mode);
+ }
+});
+test('a running Viewer before the first ever calibration has no prior run or handover receipt',()=>{
+ for(const run of [{running:false},{id:null,running:false},{id:'',running:false}]){
+  const {f,device}=setupDiscovery();
+  f.ctx.lastStartedContext=null;f.ctx.lastStartedRunId='';f.data.run=run;
+  f.viewer({fresh:true,state:{busy:false,scanning:false,active:true,reserved:true,phase:'running',session_id:ID,reported_device:device}});
+  f.render();assert.equal(f.meta().ready,false);assert.equal(f.field('hub-replace').checked,false);
+  f.field('hub-replace').checked=true;f.render();assert.equal(f.meta().ready,true);
+  assert.equal(f.calib.dataset.currentResult,'false');
+ }
+});
+test('replacement consent is never carried over to a different glove or wearer',()=>{
+ const {f,device,state,row}=setupDiscovery();
+ const serial='WG_OTHER';
+ f.ctx.wantedGlove=serial;device.sn=row.sn=serial;
+ f.ctx.officialViz.selection=()=>({serial,device});f.render();
+ assert.equal(f.field('hub-replace').checked,false);assert.equal(f.meta().ready,false);
+ f.field('hub-replace').checked=true;f.render();assert.equal(f.meta().ready,true);
+ f.data.users.push({...f.data.current,name:'Another'});f.field('hub-profile').value='Another';f.render();
+ assert.equal(f.field('hub-replace').checked,false);assert.equal(f.meta().ready,false);
+ assert.equal(state.scanning,true);
+});
 test('stale glove recovery only opens the glove list. A fresh choice restores normal gates',()=>{
  const f=fixture(),choices=[];
  f.data.run={running:false};f.ctx.gloveFresh=()=>false;

@@ -332,7 +332,8 @@
   buttons.preview.hidden=!hasSelection||row.kind!=='glove';buttons.preview.disabled=gloveView?!canUse:!canConnect;
   buttons.hand.hidden=!hasSelection||row.kind!=='hand';buttons.hand.disabled=handView?!canUse:!canConnect;
   const currentHand=mainHand();setText(handDisconnect,currentHand?.recovery?t('结束反馈任务','Close feedback task'):t('断开','Disconnect'));handDisconnect.hidden=!currentHand||!hasSelection||row.kind!=='hand'||sn(row)!==currentHand.serial;handDisconnect.disabled=using||globalBusy||busy||!handDisconnectable();
-  buttons.calibration.hidden=!hasSelection||row.kind!=='glove';buttons.calibration.disabled=!canConnect;
+  buttons.calibration.hidden=!hasSelection||row.kind!=='glove';
+  buttons.calibration.disabled=gloveView?!canUse||row.conflict===true:!canConnect;
   selectedArea.hidden=!hasSelection;
   const help=hasSelection&&!using&&!consumerError&&!globalBusy&&window.WujiConnectionGuide?.selection({
    kind:row.kind,canConnect,owner:!!selectedOwner,firstGeneration:row.generation==='hand1',
