@@ -501,6 +501,9 @@ def _recover_with_cancellation(plan,folder,token,cancelled):
     try:
         if cancelled():
             return {}
+        if 'advertised_device' in plan:
+            from observed_network import apply
+            return apply(plan,folder,token)
         return _apply_dock_route(plan,folder,token)
     except DiscoveryCleanupUnconfirmed:
         unconfirmed=True
@@ -588,6 +591,22 @@ def recover_dock_routes(folder, token, revision, cancelled, check_idle, *, retry
             messages=[message.split(' / ',1) for message in dict.fromkeys(notices)]
             run['notice']=' / '.join(' '.join(parts) for parts in zip(*messages))
         return run['notice']
+
+
+def recover_observed_routes(folder, token, revision, cancelled, check_idle, rows, *, retry=False, link_scope=None):
+    """Only the Windows discovery worker may request changes after a fresh CLI list."""
+    global _cache
+    if sys.platform!='win32' or revision is None or cancelled() or not rows:
+        return None
+    from observed_network import recover
+    with _setup_lock:
+        if setup_status()['state']=='pending' or cancelled():
+            return None
+        try:
+            return recover(folder,token,revision,cancelled,check_idle,rows,retry,link_scope)
+        finally:
+            with _lock:
+                _cache=None
 
 
 def read_macos():

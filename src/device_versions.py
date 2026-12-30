@@ -80,6 +80,17 @@ def _check_row(text, expected_sn, expected_type):
     if (row.get('sn') != expected_sn or type(kind) is not str or kind not in _DEVICE_TYPES
             or (expected_type is not None and kind != expected_type)):
         return None
+    # CLI 12.21 includes a per-device hint in some successful checks.
+    # Never pass a suggestion into a command or use it to choose the target.
+    if 'hint' in row and row.get('error') is None and row.get('status') in (
+            'update_available','update available','up_to_date','up to date','unchanged','ahead'):
+        hint=row['hint']
+        if value.get('next_command') not in (None,hint):
+            return None
+        if hint is not None and (row['status'] not in ('update_available','update available')
+                or hint!='wuji firmware update --sn '+expected_sn):
+            return None
+        row={k:v for k,v in row.items() if k!='hint'}
     return row
 
 

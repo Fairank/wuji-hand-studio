@@ -28,6 +28,10 @@ class DiscoveryDeferred(ValueError):
     """A finite read yielded to an explicitly requested device operation."""
 
 
+class DiscoveryNetworkChanged(DiscoveryDeferred):
+    """Retire passive observations even when only the device route changed."""
+
+
 class DiscoveryCleanupUnconfirmed(ValueError):
     """Keep ownership when the discovery child has not certainly exited."""
 

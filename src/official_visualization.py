@@ -72,6 +72,7 @@ class OfficialVisualization:
         self.folder=Path(folder or root_folder());self.idle_check=idle_check or (lambda:None)
         self.scan_check=scan_check
         self.before_discovery=None
+        self.after_discovery=None
         self.supplement_scan=None
         self.host_supplement_scan=None
         self._controller_due=None
@@ -284,7 +285,7 @@ class OfficialVisualization:
         try:
             from bridge_config import load_config
             from calibration_cli import cli_json
-            from official_device_discovery import DiscoveryDeferred,DiscoveryCleanupUnconfirmed,_sdk_rows
+            from official_device_discovery import DiscoveryDeferred,DiscoveryNetworkChanged,DiscoveryCleanupUnconfirmed,_sdk_rows
             config=load_config()
             with self.lock:network=self.scan_network
             def check_network():
@@ -305,12 +306,35 @@ class OfficialVisualization:
             value=cli_json(config,'devices',cancelled=cancelled) if cancellable else cli_json(config,'devices')
             devices=value.get('devices')
             if not isinstance(devices,list):raise ValueError('Invalid official device list')
+            native_seen=time.time()
+            # Only this completed Windows inventory read can suggest a route.
+            # Never use a cached directory or an inline calibration/firmware read.
+            if (supplement and native_network(config) and callable(self.after_discovery)
+                    and 0<len(devices)<=512 and all(isinstance(row,dict) for row in devices)):
+                with self.lock:
+                    if self.scan_token!=token or self.scan_cancel.is_set() or config!=load_config():
+                        raise DiscoveryDeferred('Device discovery scope changed')
+                    check_network()
+                try:
+                    notice=self.after_discovery(config,cancelled,token,network,retry_network,copy.deepcopy(devices))
+                except DiscoveryNetworkChanged:
+                    network_changed=True
+                    raise
+                except DiscoveryDeferred:
+                    # A physical link change must invalidate prior observations
+                    # even when the repair worker noticed it before we did.
+                    check_network()
+                    raise
+                if notice and network_notice and notice!=network_notice:
+                    parts=[message.split(' / ',1) for message in (network_notice,notice)]
+                    network_notice=' / '.join(' '.join(pair) for pair in zip(*parts))
+                elif notice:
+                    network_notice=notice
             devices=[copy.deepcopy(x) for x in devices if isinstance(x,dict)]
             with self.lock:
+                check_network()
                 if self.scan_token!=token or self.scan_cancel.is_set() or config!=load_config():
                     raise DiscoveryDeferred('Device discovery scope changed')
-                check_network()
-                native_seen=time.time()
                 supplement_reader=self.supplement_scan
                 if (supplement and not retry_network and callable(self.host_supplement_scan)
                         and self._prefer_host(devices,native_seen)):
@@ -376,7 +400,8 @@ class OfficialVisualization:
                         except Exception:preserve=False
                     if not preserve:
                         self.state.update(devices=[],scanned_at=None,sdk_devices=[],sdk_scanned_at=None,sdk_backend=None,
-                                          host_devices=[],host_scanned_at=None,sdk_error=None,sdk_optional_unavailable=False)
+                                          host_devices=[],host_scanned_at=None,sdk_error=None,sdk_optional_unavailable=False,
+                                          network_notice=None)
                         self.observation_config=self.observation_network=None
                     self.state['error']=None if isinstance(error,DiscoveryDeferred) else str(error)[:700]
             devices=None

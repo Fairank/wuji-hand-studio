@@ -2933,7 +2933,7 @@ class ConsoleHTTPServer(ThreadingHTTPServer):
                 require_idle(state,doctor)
             check_workspaces(check)
         self.controller.sdk_hand_scan_check=sdk_hand_scan_check
-        def before_discovery(config,cancelled,token,revision,retry_network):
+        def recover_discovery_routes(config,cancelled,token,revision,retry_network,rows=None):
             from bridge_config import load_config
             from official_device_discovery import use_native,DiscoveryDeferred,DiscoveryCleanupUnconfirmed
             from studio_component import lease_state,require_idle
@@ -2942,10 +2942,12 @@ class ConsoleHTTPServer(ThreadingHTTPServer):
             from windows_ethernet import TOPOLOGY
             links=TOPOLOGY.links()
             if not links or not any(link[2]==1 for link in links):return None
+            viewer=self.controller.official_viz
             # The transaction can add its own address. Full topology still
             # invalidates the inventory scan once the transaction exits.
             def repair_cancelled():
-                return self.controller.official_viz.scan_cancel.is_set() or TOPOLOGY.links()!=links
+                return (viewer is not self.controller.official_viz or viewer.scan_token!=token
+                        or viewer.scan_cancel.is_set() or TOPOLOGY.links()!=links)
             def check():
                 if repair_cancelled() or config!=load_config():raise DiscoveryDeferred('Device network recovery scope changed')
                 if lease_state().get('reserved'):raise ValueError('Official Studio owns the device network')
@@ -2955,13 +2957,21 @@ class ConsoleHTTPServer(ThreadingHTTPServer):
                         raise ValueError('Official Studio owns the device network')
                 check_workspaces(idle,allow_local_scan=token)
             try:
-                return recover_dock_routes(self.controller.official_viz.folder,token,revision,repair_cancelled,check,
-                                           retry=retry_network,link_scope=links)
+                if rows is None:
+                    return recover_dock_routes(viewer.folder,token,revision,repair_cancelled,check,
+                                               retry=retry_network,link_scope=links)
+                from device_network import recover_observed_routes
+                if cancelled() or repair_cancelled():raise DiscoveryDeferred('Device network recovery scope changed')
+                notice=recover_observed_routes(viewer.folder,token,revision,repair_cancelled,check,rows,
+                                               retry=retry_network,link_scope=links)
             except (DiscoveryDeferred,DiscoveryCleanupUnconfirmed):
                 raise
             except (OSError, ValueError, RuntimeError):
-                return '暂时无法核对专用网卡路由 / Could not verify the dedicated device routes'
-        self.controller.official_viz.before_discovery=before_discovery
+                notice='暂时无法核对专用网卡路由 / Could not verify the dedicated device routes'
+            if repair_cancelled():raise DiscoveryDeferred('Device network recovery scope changed')
+            return notice
+        self.controller.official_viz.before_discovery=recover_discovery_routes
+        self.controller.official_viz.after_discovery=recover_discovery_routes
         def supplement_scan(config,cancelled,token,*,allow_host=False):
             from bridge_config import load_config
             from official_device_discovery import sdk_devices,use_native,DiscoveryDeferred

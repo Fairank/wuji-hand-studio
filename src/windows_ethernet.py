@@ -149,11 +149,25 @@ def probe_ipv4(index: int, source: str, target: str) -> str | None:
     source_ip = IPv4Address(source)
     if not DEVICE_SUBNET.network_address < source_ip < DEVICE_SUBNET.broadcast_address or source in ROUTABLE_HOSTS:
         raise ValueError('Expected a local Ethernet source address')
+    return _resolve(index, source, target)
 
+
+def probe_observed(index, source, target):
+    """One freshly advertised device on an already prepared, dedicated /24."""
+    if type(index) is not int or not 1 <= index <= 0xffffff:
+        raise ValueError('Invalid Windows interface index')
+    a,b=IPv4Address(source),IPv4Address(target)
+    if (a==b or a.packed[:2]!=bytes((192,168)) or a.packed[:3]!=b.packed[:3]
+            or any(ip.packed[-1] in (0,255) for ip in (a,b))):
+        raise ValueError('Not a dedicated on-link device address')
+    return _resolve(index, source, target)
+
+
+def _resolve(index, source, target):
     adapter = _preferred_source(index, source)
     target_ip = IPv4Address(target)
     row = _IpNetRow(address=_address_ipv4(target_ip), index=index)
-    source_address = _address_ipv4(source_ip)
+    source_address = _address_ipv4(IPv4Address(source))
     try:
         resolve = C.WinDLL('iphlpapi').ResolveIpNetEntry2
     except AttributeError as error:
