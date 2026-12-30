@@ -11,6 +11,7 @@ from pathlib import Path
 
 from official_policy import LOWER_RAD, UPPER_RAD
 from vision_owner import SIDES
+from vision_tracking import FrameTracker
 
 # No SDK manager, network connection or camera frames in Linux. Only current
 # per-side MediaPipe world coordinates in metres reach these two sessions.
@@ -36,6 +37,13 @@ for line in sys.stdin:
 
 def number(x,lo,hi):
     return type(x) in (int,float) and lo<=x<=hi
+
+
+def quality_metrics(obj):
+    if (isinstance(obj,dict) and number(obj.get('light'),0,255)
+            and number(obj.get('sharpness'),0,255) and number(obj.get('gain'),1,4)
+            and type(obj.get('enhanced')) is bool and type(obj.get('blurred')) is bool):
+        return {key:obj[key] for key in ('light','sharpness','gain','enhanced','blurred')}
 
 
 def check_q(q,*,raw_side=None):
@@ -100,7 +108,15 @@ class Mapping:
             result.append(limit*settings['amplitude']*t)
         if side in self.prev:
             weight=settings['smoothing']
-            result=[a*weight+b*(1.-weight) for a,b in zip(self.prev[side],result)]
+            def smooth(a,b):
+                keep=weight
+                if settings.get('adaptive',True) and weight:
+                    # Per joint, after amplitude correction. A quick thumb
+                    # movement must not release the filter on the other digits.
+                    speed=min(1.,abs(b-a)/(.35*settings['amplitude']))
+                    keep=min(.90,weight*(1.40-1.12*speed))
+                return a*keep+b*(1.-keep)
+            result=[smooth(a,b) for a,b in zip(self.prev[side],result)]
         result=[max(a,min(b,x)) for x,a,b in zip(result,LOWER_RAD,UPPER_RAD)]
         self.prev[side]=result
         return result
@@ -110,6 +126,7 @@ class Pipeline:
     def __init__(self):
         self.owners=[]
         self.mapping=Mapping()
+        self.tracker=FrameTracker()
         self.generation=None
         self.closed=False
         self.lock=threading.Lock()
@@ -154,22 +171,26 @@ class Pipeline:
         f=json.loads(line)
         if 'fixture' in f:raise ValueError('Offline sample rejected by live camera')
         if f.get('type')=='error':raise ValueError(str(f.get('message','Camera unavailable'))[:260])
+        invalid=False
         try:validate_frame(f,seq,captured)
         except ValueError:
             # A partial/ambiguous detection is a tracking loss, never a
             # reason to reuse the previous pose. Keep the camera preview.
             f['hands']=[]
             validate_frame(f,seq,captured)
-        fresh=0<=time.time()-f['captured']<=.21
-        good={}
-        if fresh:
-            for h in f['hands']:
-                if (h['side'] in (side,) or side=='both') and h['score']>=.8 and all(
-                        .005<=x<=.995 for point in h['landmarks'] for x in point):
-                    good[h['side']]=h['points']
-        reset=self.generation!=generation or f['captured']-captured>.24
+            invalid=True
+        f['quality']=quality_metrics(f.get('quality'))
+        dt=f['captured']-captured
+        reset=self.generation!=generation or dt>.24
         self.generation=generation
-        if reset:self.mapping=Mapping()
+        if reset:
+            self.mapping=Mapping()
+            self.tracker=FrameTracker()
+        if invalid or not 0<=time.time()-f['captured']<=.20:
+            self.tracker=FrameTracker()
+            good,f['reason']={},'invalid' if invalid else 'stale'
+        else:
+            good,f['reason']=self.tracker.select(f,side,settings,dt)
         for key in SIDES:
             if key not in good:self.mapping.prev.pop(key,None)
         request=dict(seq=f['seq'],points=good,reset=reset)
@@ -183,5 +204,9 @@ class Pipeline:
             h['q']=None
             if key in result:
                 try:h['q']=self.mapping.apply(key,result[key],settings)
-                except ValueError:self.mapping.prev.pop(key,None)
+                except ValueError:
+                    self.mapping.prev.pop(key,None)
+                    self.tracker.previous.pop(key,None)
+                    self.tracker.pair={}
+                    f['reason']='mapping'
         return f

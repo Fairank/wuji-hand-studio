@@ -6,7 +6,9 @@ const run='9'.repeat(32);
 const target=(side, generation=1)=>({side,serial:'SN_'+side,profile:'hand2_'+side,generation,mode:'MitV2',workspace:side==='left'?'main':'secondary',service:'7'.repeat(32)});
 function snapshot(side='both') {
   const hands=['left','right'].map(name=>({side:name,score:.96,landmarks:Array.from({length:21},()=>[.4,.6]),q:Array(20).fill(.15)}));
-  return {run,revision:5,seq:9,side,active:false,ready:true,status:'preview',hands,targets:[target('right'),target('left')]};
+  const stats={verified:side==='both'?['left','right']:[side],streak:5};
+  const settings={amplitude:.5,sensitivity:1,smoothing:.4,adaptive:true,thumbScale:1,fingerScale:1,region:null};
+  return {run,revision:5,seq:9,side,active:false,ready:true,status:'preview',hands,targets:[target('right'),target('left')],stats,settings};
 }
 test('vision consent selects only the requested side(s) and returns intact owner receipts',()=>{
   const v=snapshot();

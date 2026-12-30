@@ -5,10 +5,12 @@ import re
 import secrets
 import threading
 import time
+from collections import deque
 
 from vision_input import Pipeline, number
 from vision_owner import SIDES, VisionRouter, owner_action
 from vision_preview import CameraPreview
+from vision_tracking import Intent
 
 FIELDS={
     'status':set(),'open':{'run','side','settings','camera'},'close':{'run'},
@@ -16,6 +18,17 @@ FIELDS={
     'follow':{'run','targets','revision','workspace_clear'},'stop':{'run','revision'},
 }
 LIMITS={'amplitude':(.1,1.),'sensitivity':(.5,1.5),'smoothing':(0.,.85)}
+SCALE={'thumbScale':(.85,1.15),'fingerScale':(.85,1.15)}
+
+
+def options_valid(s):
+    if not isinstance(s,dict) or not set(LIMITS)<=s.keys():return False
+    if s.keys()-(set(LIMITS)|set(SCALE)|{'region','adaptive'}):return False
+    if type(s.get('adaptive',True)) is not bool:return False
+    if any(not number(s[k],*bounds) for k,bounds in (LIMITS|SCALE).items() if k in s):return False
+    r=s.get('region')
+    return r is None or (type(r) is list and len(r)==4 and all(number(x,0,1) for x in r)
+                         and r[2]-r[0]>=.2-1e-9 and r[3]-r[1]>=.2-1e-9)
 
 
 def validate(body):
@@ -29,8 +42,7 @@ def validate(body):
             raise ValueError('Invalid camera sequence')
     if 'settings' in body:
         s=body['settings']
-        if (body['side'] not in (*SIDES,'both') or not isinstance(s,dict) or set(s)!=set(LIMITS)
-                or any(not number(s[k],*limits) for k,limits in LIMITS.items())):
+        if body['side'] not in (*SIDES,'both') or not options_valid(s):
             raise ValueError('请核对跟随设置 / Check camera settings')
     index=body.get('camera')
     if index is not None and (type(index) is not int or not 0<=index<=9):
@@ -62,11 +74,29 @@ class VisionService:
         self.side='right'
         self.epoch=0
         self.streak=0
+        self.intent=Intent()
+        self.times=deque(maxlen=30)
+        self.configured=0.
+        self.latency=0
+        self.read_once=False
 
     def _ready(self):
         f=self.frame
-        return bool(f and self.streak>=5 and 0<=time.time()-f['captured']<=.20
+        return bool(f and self.streak>=5 and set(selected(self.side))<=self.intent.verified
+                    and 0<=time.time()-f['captured']<=.20
                     and time.monotonic()-self.received<=.20 and not self.renderer.error)
+
+    def _stats(self):
+        f=self.frame
+        span=self.times[-1]-self.times[0] if len(self.times)>1 else 0.
+        reason=f.get('reason','') if f else ''
+        current=bool(f and 0<=time.time()-f['captured']<=.20)
+        if f and not current:reason='stale'
+        elif self.streak and not set(selected(self.side))<=self.intent.verified:reason='verify'
+        return dict(fps=round((len(self.times)-1)/span,1) if current and span>0 else 0,
+                    latency=self.latency,streak=min(5,self.streak) if current else 0,
+                    reason=reason,quality=f.get('quality') if f else None,
+                    verified=sorted(self.intent.verified) if current else [])
 
     def _snapshot(self,after=None):
         f=self.frame
@@ -79,7 +109,7 @@ class VisionService:
         return dict(run=self.run,status=self.status,message=self.message,side=self.side,
                     settings=self.settings,seq=self.last_seq,image=f['image'] if changed else '',
                     hands=hands,ready=self._ready(),targets=self.targets,
-                    active=bool(self.flight),revision=self.revision)
+                    active=bool(self.flight),revision=self.revision,stats=self._stats())
 
     def command(self,body):
         name=validate(body)
@@ -121,8 +151,11 @@ class VisionService:
                 self._stop('画面控制已超时，请手动重新开始 / View expired, restart manually')
             if name=='read':
                 self.beat=now
-                self.read_once=True
-                return self._snapshot(body['after'])
+                snap=self._snapshot(body['after'])
+                shown={h['side'] for h in snap['hands'] if h.get('preview') and h.get('q') is not None}
+                if snap['ready'] and snap['image'] and set(selected(self.side))<=shown:
+                    self.read_once=True
+                return snap
             # The same view may stop while its start response is in flight.
             if name=='stop' and self.flight and body['revision']==self.flight['intent']:
                 self._stop('停止请求已发送，请核对设备 / Stop requested, verify devices')
@@ -154,8 +187,17 @@ class VisionService:
     def _configure(self,body):
         self.side=body['side']
         self.settings=body['settings'].copy()
+        if self.settings.get('region'):self.settings['region']=list(self.settings['region'])
+        self.configured=time.time()
+        self._reset_tracking()
+
+    def _reset_tracking(self):
         self.epoch+=1
         self.streak=0
+        self.intent=Intent()
+        self.times.clear()
+        self.latency=0
+        self.read_once=False
         self.frame=None
 
     def _stop(self,message):
@@ -166,9 +208,7 @@ class VisionService:
         self.message=message
         self.status='preview'
         self.revision+=1
-        self.streak=0
-        self.epoch+=1
-        self.frame=None
+        self._reset_tracking()
         try:self.router.send('stop',flight['ticket'],flight['targets'])
         except Exception:
             self.message='停止未确认，请核对设备并使用全局停止 / Stop unconfirmed, verify each hand'
@@ -181,8 +221,7 @@ class VisionService:
         self.status='stopping'
         self.message=reason
         self.revision+=1
-        self.streak=0
-        self.frame=None
+        self._reset_tracking()
         self.targets=[]
         self.renderer.close()
         threading.Thread(target=self._reap,args=(self.run,),daemon=True).start()
@@ -250,6 +289,10 @@ class VisionService:
                 with self.lock:
                     if self.run!=run or self.stop_event.is_set():return
                     if epoch!=self.epoch:continue
+                    if captured<self.configured:
+                        # Discard queued pre-change inputs and their SDK/filter history.
+                        self._reset_tracking()
+                        continue
                     self.received=time.monotonic()
                     self.last_seq=seq
                     if self.status=='starting':self.status='preview'
@@ -258,10 +301,13 @@ class VisionService:
                     tracked=(set(selected(side))<=valid and 0<=time.time()-captured<=.2)
                     if not tracked or gap>.24:
                         if self.streak:
-                            self.epoch+=1
+                            self._reset_tracking()
                             self.revision+=1
-                        self.streak=0
-                    if tracked:self.streak+=1
+                    self.times.append(captured)
+                    self.latency=max(0,round(1000*(time.time()-captured)))
+                    if tracked:
+                        self.streak+=1
+                        self.intent.observe(f['hands'],selected(side))
                     self.frame=f
                     self.renderer.offer(self.epoch,f['hands'])
                     flight=self.flight

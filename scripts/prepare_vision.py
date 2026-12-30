@@ -14,6 +14,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
 from urllib.request import urlopen
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -56,6 +57,23 @@ def notices(folder, packages):
             shutil.copyfile(package.locate_file(entry), dest)
     shutil.copyfile(Path(sys.base_prefix) / 'LICENSE.txt', folder / 'Python-LICENSE.txt')
     shutil.copyfile(LOCK, folder / LOCK.name)
+
+
+def publish_tree(tree, output):
+    # Windows may briefly hold the just-executed fixture binary open. Retry
+    # only the atomic rename of this same tree into a still-absent destination.
+    identity = tree.stat()
+    for attempt in range(9):
+        try:
+            tree.rename(output)
+            return
+        except PermissionError as error:
+            if (getattr(error, 'winerror', None) not in (5, 32) or attempt == 8
+                    or output.exists() or not os.path.samestat(identity, tree.stat())):
+                raise
+            time.sleep(.25)
+            if output.exists() or not os.path.samestat(identity, tree.stat()):
+                raise
 
 
 def main():
@@ -114,7 +132,7 @@ def main():
         manifest = dict(version=1, source_sha256=digest(WORKER), model_url=MODEL_URL,
                         requirements_sha256=digest(LOCK), files=files)
         (tree / 'vision-manifest.json').write_text(json.dumps(manifest, indent=2), encoding='utf-8')
-        tree.rename(output)
+        publish_tree(tree, output)
         print(f'Frozen {len(files)} files in {output}')
 
 

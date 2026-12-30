@@ -132,6 +132,7 @@ class CameraSession(unittest.TestCase):
         self.s.read_once=True
         self.s.beat=self.s.received=time.monotonic()
         self.s.streak=5
+        self.s.intent.verified.add('right')
         self.s.frame=dict(sample(10),hands=[dict(side='right',q=[0.]*20)])
         self.s.renderer=SimpleNamespace(error='',image=lambda *args:'shown')
         self.s.targets=[dict(side='right',generation=7,service='x',workspace='main',serial='S',profile='hand2_right',mode='MitV2')]
@@ -203,12 +204,16 @@ class CameraSession(unittest.TestCase):
         # Pre-fill using the pump so the freshness gap is measured from a
         # real previous capture, not from a fabricated zero-time sample.
         self.s.streak=0
+        self.s.intent.verified.clear()
+        self.s.read_once=False
         self.s.frame=None
         def rig(seq,*args):
             if seq==15:
+                self.assertTrue(self.s.command(dict(name='read',run=RUN,after=0))['ready'])
                 self.s.command(dict(self.follow,revision=self.s.revision))
             if seq>=19:self.s.stop_event.set()
-            return sample((seq or 10)+1,[dict(side=h,q=[.1]*20) for h in
+            offset=((seq or 10)-10)*.017
+            return sample((seq or 10)+1,[dict(side=h,q=[.1]*20,landmarks=[[.35+offset,.4]]*21) for h in
                           (('right',) if seq==17 else ('right','left'))])
         self.s.stream.read=rig
         self.s._pump(RUN,None)

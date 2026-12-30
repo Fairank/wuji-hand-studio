@@ -12,7 +12,7 @@ html body .app #page-glove[data-teleop-source=camera] #wb-glove-settings-link {
 }
 #vision-source { grid-column: 2; grid-row: 1; justify-self: start; }
 #vision-panel { color: var(--ui-ink); display: grid; gap: 16px; min-width: 0; }
-#vision-panel[hidden] { display: none !important; }
+#vision-panel[hidden], #vision-panel [hidden] { display: none !important; }
 #vision-panel :is(header, h3, label, p, output) {
   margin: 0;
   line-height: 1.45;
@@ -122,10 +122,45 @@ html body .app #page-glove :is(#vision-panel,#vision-source) :is(button,input,se
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
-  gap: 2px 12px;
-  padding: 12px 16px 0;
+  gap: 3px 12px;
+  padding: 7px 12px 0 15px;
+  min-height: 34px;
 }
 .vision-display header span, .vision-model-empty, #vision-prompt { color: #bdc7d5; font-size: 12px; }
+.vision-zone {
+  margin-inline-start: auto;
+  display: flex;
+  gap: 4px;
+}
+#vision-rate, #vision-stability { font-variant-numeric: tabular-nums; }
+#vision-stability { margin-inline-start: auto; }
+html body .app #vision-panel .vision-zone button {
+  display: inline-flex;
+  gap: 5px;
+  align-items: center;
+  padding: 4px 8px;
+  font-size: 12px;
+  min-height: 26px;
+  background: #ffffff0d;
+  border: 1px solid #ffffff26;
+  color: #edf2fa;
+  border-radius: 6px;
+}
+#vision-panel .vision-zone button span { color: inherit; }
+html body .app #vision-panel .vision-zone button:enabled:is(:hover,[aria-pressed=true]) {
+  background: #ffffff24;
+  border-color: #ffffff55;
+}
+.vision-zone svg, #vision-more svg {
+  width: 14px;
+  height: 14px;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+  fill: none;
+}
+#vision-frame.selecting { cursor: crosshair; touch-action: none; }
 .vision-video, .vision-models {
   height: clamp(218px, min(26vw, 100dvh - 490px), 490px);
   display: flex;
@@ -157,12 +192,25 @@ html body .app #page-glove :is(#vision-panel,#vision-source) :is(button,input,se
   font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
-.vision-tuning {
+.vision-tuning, #vision-options {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0,1fr));
-  gap: 24px;
-  padding: 17px 20px 14px;
+  grid-template-columns: repeat(3, minmax(0,1fr)) auto;
+  gap: 8px 24px;
+  align-items: center;
+  padding: 14px 18px 12px;
 }
+html body .app #vision-panel :is(#vision-more,#vision-defaults) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  font-size: 12px;
+  padding: 6px 10px;
+  min-height: 30px;
+}
+#vision-more[aria-expanded=true] svg { transform: rotate(180deg); }
+#vision-options { border-top: 1px solid var(--ui-line); }
+#vision-panel #vision-option-note { grid-column: 1 / -1; font-size: 12px; color: var(--ui-sub); }
 .vision-tune {
   display: grid;
   grid-template-columns: minmax(0,1fr) auto;
@@ -204,8 +252,8 @@ html body .app #page-glove #vision-panel input[type=range] {
   font-size: 12px;
   line-height: 1.65;
 }
-#vision-panel .vision-actions label { display: flex; align-items: center; gap: 7px; margin-inline-end: 4px; }
-#vision-panel .vision-actions input { min-width: 16px; width: 16px; height: 16px; accent-color: var(--ui-blue); margin: 0; }
+#vision-panel :is(.vision-actions,#vision-options) > label { display: flex; align-items: center; gap: 7px; margin-inline-end: 4px; }
+#vision-panel input[type=checkbox] { min-width: 16px; width: 16px; height: 16px; accent-color: var(--ui-blue); margin: 0; }
 #vision-panel .vision-actions label:has(:disabled) { color: var(--ui-sub); }
 #vision-panel #vision-problem {
   grid-row: 2;
@@ -225,7 +273,7 @@ html body .app #page-glove #vision-panel input[type=range] {
   html body .app #page-glove > .page-heading:has(#vision-source) { grid-template-columns: minmax(0,1fr) auto; }
   html body .app #page-glove:has(#vision-source) #wb-glove-settings-link { grid-column: 2; }
   #vision-source { grid-column: 1/-1; grid-row: 2; justify-self: stretch; }
-  .vision-tuning { gap: 12px; }
+  .vision-tuning, #vision-options { gap: 12px; }
   .vision-toolbar { gap: 9px 12px; }
   html body .app #page-glove #vision-side button { padding-inline: 10px; }
 }
@@ -237,7 +285,9 @@ html body .app #page-glove #vision-panel input[type=range] {
   .vision-toolbar, .vision-real, .vision-caption { padding: 12px; }
   #vision-index-label { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden; }
   #vision-side { width: 100%; order: 1; }
-  .vision-tuning { grid-template-columns: minmax(0,1fr); padding: 12px; }
+  .vision-tuning, #vision-options { grid-template-columns: minmax(0,1fr) auto; gap: 8px; padding: 12px; }
+  .vision-tuning .vision-tune, #vision-options .vision-tune { grid-column: 1 / -1; }
+  #vision-more { grid-column: 1 / -1; }
   .vision-tune { grid-template-columns: 86px minmax(0,1fr) 48px; }
   html body .app #page-glove #vision-panel input[type=range] { grid-row: 1; grid-column: 2; }
   .vision-tune output { justify-self: end; }

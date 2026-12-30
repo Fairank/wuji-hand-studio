@@ -70,8 +70,49 @@ def extract_hands(result):
 
 
 def packet(seq, captured, jpeg, result):
+    hands = extract_hands(result)
     return dict(type='frame', seq=seq, captured=captured,
-                image=base64.b64encode(jpeg).decode('ascii'), hands=extract_hands(result))
+                image=base64.b64encode(jpeg).decode('ascii'), hands=hands,
+                ambiguous=bool(result.hand_landmarks and not hands))
+
+
+def quality_report(light, highlight, axes):
+    """Use only this frame. Bound exposure by its bright tail and skip darkness."""
+    gain = 1.
+    if light >= 4 and highlight >= 12:
+        gain = max(1., min(4., 72 / light, 240 / highlight))
+    # A broad edge has little second derivative relative to its gradient.
+    # Check both directions independently so directional smear is detectable.
+    blurred = any(first >= 1 and second < .6 * first for first, second in axes)
+    sharpness = sum(second for _, second in axes) / 2
+    return dict(light=round(light, 2), sharpness=round(sharpness, 2),
+                gain=gain, blurred=blurred, enhanced=blurred or gain > 1.)
+
+
+def prepare_image(cv, image):
+    """Measure unmodified luma on a small copy. Preserve field of view and orientation."""
+    h, w = image.shape[:2]
+    if min(h, w) < 3:
+        raise CameraError('摄像头画面过小 / Camera image too small')
+    scale = min(1., 240 / max(w, h))
+    sample = image if scale == 1 else cv.resize(
+        image, (max(3, round(w * scale)), max(3, round(h * scale))), interpolation=cv.INTER_AREA)
+    gray = cv.cvtColor(sample, cv.COLOR_BGR2GRAY)
+    counts = cv.calcHist([gray], [0], None, [256], [0, 256]).cumsum()
+    highlight = int(counts.searchsorted(gray.size * .995))
+    axes = []
+    for dx, dy, a, b in ((2, 0, gray[:, 1:], gray[:, :-1]), (0, 2, gray[1:], gray[:-1])):
+        first = cv.mean(cv.absdiff(a, b))[0]
+        second = cv.mean(cv.convertScaleAbs(cv.Sobel(gray, cv.CV_16S, dx, dy, ksize=1)))[0]
+        axes.append((first, second))
+    info = quality_report(cv.mean(gray)[0], highlight, axes)
+    if info['gain'] > 1.:
+        image = cv.convertScaleAbs(image, alpha=info['gain'])
+    if info['blurred']:
+        # Mild, resolution-relative unsharp mask. No synthesis of missing frames.
+        size = 2 * max(1, round(max(w, h) / 100)) + 1
+        image = cv.addWeighted(image, 1.25, cv.blur(image, (size, size)), -.25, 0.)
+    return image, info
 
 
 class Latest:
@@ -134,12 +175,13 @@ def detect(cv, mp, detector, sample, stamp):
     if max(h, w) > 960:
         scale = 960 / max(h, w)
         image = cv.resize(image, None, fx=scale, fy=scale, interpolation=cv.INTER_AREA)
+    image, quality = prepare_image(cv, image)
     rgb = mp.Image(image_format=mp.ImageFormat.SRGB, data=cv.cvtColor(image, cv.COLOR_BGR2RGB))
     result = detector.detect_for_video(rgb, stamp)
     ok, jpeg = cv.imencode('.jpg', cv.flip(image, 1), [cv.IMWRITE_JPEG_QUALITY, 72])
     if not ok:
         raise CameraError('摄像头画面编码失败 / Camera image encoding failed')
-    return packet(seq, wall, jpeg, result)
+    return dict(packet(seq, wall, jpeg, result), quality=quality)
 
 
 def live(cv, mp, detector, index):

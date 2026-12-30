@@ -2,7 +2,7 @@
 
 [English](#english) · [Mac 构建与安装](docs/MACOS.md) · [Linux 安装 / Installation](docs/LINUX.md) · [Ubuntu CLI 操作指南](docs/UBUNTU_CLI_QUICKSTART_ZH.md) · [更新记录 / Changelog](docs/CHANGELOG.md)
 
-**源码版 0.2.112** · Windows 工作台在“遥操作”中新增“相机跟随”，保留原有手套跟随。支持左手、右手、双手和离线 3D 预览。相机只在手动打开后采集，本地识别使用 MediaPipe，动作映射使用 WUJI SDK。实机需另行确认，尚待真实设备验收。[使用和构建说明](docs/PROJECT_STATUS.md)
+**源码版 0.2.113** · Windows 的“遥操作 → 相机跟随”支持圈选操作区、暗光增强、左右手位置检查和自适应平滑。手动打开相机后，将每只选中的手横移一小段，核对预览和设备，再单独确认实机跟随。原手套跟随及连接流程保留。本地识别使用 MediaPipe，动作映射使用 WUJI SDK。实机效果待现场验证。[使用和构建说明](docs/PROJECT_STATUS.md)
 
 0.2.111 的新版与原版对指、MIT 和 MIT_V2 分组调节 Kp、Kd 均保留。下方公开安装包版本较早，未包含相机跟随。
 
@@ -534,7 +534,7 @@ Ubuntu 已有历史 0.1.3 包。macOS 的原生构建在 GitHub Mac runner 上�
 
 ## English
 
-**Source version 0.2.112** adds opt-in local camera tracking alongside the existing glove input. A Windows camera component detects hand landmarks locally. The integrated Linux controller uses WUJI SDK retargeting for Hand 2. Preview works without a connected hand. Hardware follow requires a separate confirmation and has been tested with simulated hardware only. The older public installer does not include this feature. See [component build instructions](THIRD_PARTY_NOTICES.md).
+**Source version 0.2.113** adds a selectable tracking area, low-light enhancement, motion checks and adaptive smoothing to the Windows camera preview. Move each selected hand sideways, check the preview and verify the connected Hand 2 before explicitly starting follow. Glove input remains available. MediaPipe runs locally and the integrated controller uses WUJI SDK retargeting. Physical performance still needs on-site validation. The older public installer does not include these changes. See [component build instructions](THIRD_PARTY_NOTICES.md).
 
 **Windows 0.2.104** · [Full x64 installer and SHA-256 checksum](https://github.com/Fairank/wuji-hand-studio/releases/tag/v0.2.104). The installer is unsigned. Verify the checksum before running it. Earlier releases check for updates at startup by default. Confirm the download, end device tasks and choose **Restart and install**. If your previous version cannot start or download the update, close it and run the full installer. Upgrading the workbench does not flash device firmware.
 
