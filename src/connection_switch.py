@@ -994,6 +994,10 @@ class ConnectionSwitch:
                 self._check_mapping(target)
                 if context_digest(self.controller.snapshot())!=command['expected_owner']:raise ValueError('Device owner changed during preflight')
                 self._check_cancel()
+            if (target['mode']=='teleoperation' and not attach and '_saved_profile' not in target
+                    and source and source['mode']=='official'):
+                wake=getattr(self.controller,'_warm_teleoperation_runtime',None)
+                if callable(wake):wake(load_config())
             if (source and source['mode']=='teleoperation'
                     and (state.get('glove') or {}).get('controller_config')==self._config()):
                 self.resume={k:source[k] for k in ('serial','profile','user_id')}
@@ -1030,7 +1034,10 @@ class ConnectionSwitch:
                     # Discovery refreshes only after confirmed release. The
                     # explicit serial remains fixed throughout this refresh.
                     if self.deadline-self.clock()<20:raise ValueError('Switch cleanup used its time budget; find devices again before retrying')
-                    self.controller.official_viz.discover_inline()
+                    viewer=self.controller.official_viz
+                    recent=getattr(viewer,'take_entry_device',None)
+                    if source is not None or not callable(recent) or not isinstance(recent(target['serial']),dict):
+                        viewer.discover_inline()
                     self._check_cancel()
                     self.controller.action(dict(name='official_viz_start',serial=target['serial'],theme=target.get('theme','light')))
                 elif target['mode']=='hand':
@@ -1109,7 +1116,8 @@ class ConnectionSwitch:
                     if self._blocked(current,_own_transition=True):
                         raise ValueError('灵巧手状态待核对 / Reconnected hand needs review')
                 if target['mode']=='official' and (current.get('official_viz') or {}).get('phase')=='error':
-                    raise ValueError((current.get('official_viz') or {}).get('error') or 'Viewer connection failed')
+                    viewer=current['official_viz']
+                    raise ValueError(viewer.get('error') or viewer.get('viewer_error') or 'Viewer connection failed')
                 if target['mode']=='teleoperation' and (current.get('glove') or {}).get('connection')=='error':
                     raise ValueError((current.get('glove') or {}).get('message') or 'SDK connection failed')
                 if target['mode']=='hand' and current.get('connection')=='error':

@@ -13,10 +13,10 @@ function projection(){let now=1000000;class Clock extends Date{static now(){retu
 }
 const advertisement=()=>({sn:SN,kind:'glove',last_seen:990,stale:false,in_use:false,selectable:true,official_available:true});
 function cadence(inventory){let now=1021000;class Clock extends Date{static now(){return now;}}const calls=[];
- const c={inventory:clone(inventory),destroyed:false,online:true,discoveryWanted:true,lastRead:now,Date:Clock,
+ const c={inventory:clone(inventory),destroyed:false,online:true,discoveryWanted:true,discoveryHolds:new Set(),lastRead:now,Date:Clock,
   visible:()=>true,refresh:async()=>calls.push('refresh'),scan:async manual=>calls.push(['scan',manual]),render(){},schedule(){}};
  const a=source.indexOf(' const getTime='),b=source.indexOf(' const sessionOwner=',a);
- vm.runInNewContext(source.slice(a,b)+'\n'+fn('tick')+'\nthis.tick=tick;',c);
+ vm.runInNewContext(source.slice(a,b)+'\n'+fn('activeScan')+'\n'+fn('tick')+'\nthis.tick=tick;',c);
  return{c,calls,time(value){now=value;c.lastRead=value;}};
 }
 test('a slow SDK cycle leaves five full seconds after completion before the next scan',async()=>{

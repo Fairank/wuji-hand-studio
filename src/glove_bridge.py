@@ -241,7 +241,31 @@ class GloveBridge:
                 raise CancellationNotDispatched('接续已完成，请在遥操作中暂停或断开 / Continuation completed; pause or disconnect from teleoperation')
             return self.action(dict(name='glove_disconnect'))
 
-    def start_calibrated(self,bundle,on_model_ready,*,expected_profile=None,open_guard=None):
+    def prefetch_release(self):
+        """Overlap the normal catalog read with native discovery, never start an SDK."""
+        from concurrent.futures import Future
+        from sdk_release import resolve_release
+        with self.lock:
+            # A cancelled lookup may still be finishing its bounded request.
+            # Share only in-flight work, never retain a version decision here.
+            previous=getattr(self,'_catalog_lookup',None)
+            if previous is not None and not previous.done():return previous
+            future=Future()
+            read=self.release_resolver or resolve_release
+            def lookup():
+                try:future.set_result(read())
+                except Exception as error:future.set_exception(error)
+                finally:
+                    with self.lock:
+                        if self._catalog_lookup is future:self._catalog_lookup=None
+            self._catalog_lookup=future
+            try:threading.Thread(target=lookup,name='teleoperation-sdk-catalog',daemon=True).start()
+            except (OSError,RuntimeError):
+                self._catalog_lookup=None
+                return None
+            return future
+
+    def start_calibrated(self,bundle,on_model_ready,*,expected_profile=None,open_guard=None,pending_release=None):
         """Private controller entry after a server-verified continuation intent.
 
         The public glove_session action remains rejected below. No browser
@@ -265,7 +289,7 @@ class GloveBridge:
             self._require_previous_cleanup()
             self._continuation=context;self._on_model_ready=on_model_ready;self._open_guard=open_guard
             self._expected_profile=expected_profile
-            self._begin_session()
+            self._begin_session(pending_release=pending_release)
             return self.session
 
     def stop_session_confirmed(self,session,timeout=8.,*,expected_serial=None,expected_user=None,expected_profile=None):
@@ -332,7 +356,7 @@ class GloveBridge:
                 and not self.snapshot()['session_cleanup']['cleanup_confirmed']):
             raise ValueError(self._cleanup_error or '原手套退出未确认，未打开新会话 / Previous glove cleanup is unconfirmed; no new session was opened')
 
-    def _begin_session(self,*,selected_route=None):
+    def _begin_session(self,*,selected_route=None,pending_release=None):
         self._require_previous_cleanup()
         self.remember_termination();self.session=self.termination.new_session() if self.termination else self.session+1
         self._selected_route=selected_route;self._selected_route_active=False
@@ -353,7 +377,8 @@ class GloveBridge:
         self._hand_prepare=None
         self._readonly_hand_released=False
         self.state=dict(connection='connecting',message='正在连接控制端 / Connecting controller',devices=[],users=[],stream={},hardware={},feedback={})
-        try:self.thread=threading.Thread(target=self.run,daemon=True);self.thread.start()
+        reader=self.run if pending_release is None else lambda:self.run(pending_release)
+        try:self.thread=threading.Thread(target=reader,daemon=True);self.thread.start()
         except Exception:
             # No reader, transport or SDK worker was launched. Do not leave a
             # connecting claim or manufacture a controller cleanup ACK.
@@ -699,20 +724,32 @@ class GloveBridge:
                         self._open_pending=False
             self.remember_termination()
 
-    def run(self):
+    def run(self,pending_release=None):
         client=None;ready=False;model_ready=False;sdk_ready=False;bootstrap_rejected=False
         with self.lock:
             continuation=copy.deepcopy(self._continuation);session=self.session
             selected_route=copy.deepcopy(self._selected_route)
         try:
-            from sdk_release import resolve_release,requirement,select_wheel
+            from sdk_release import MAX_AGE,resolve_release,requirement,select_wheel
             from sdk_runtime import verify_proof
-            release=(self.release_resolver or resolve_release)()
+            resolve=self.release_resolver or resolve_release
+            release=resolve() if pending_release is None else pending_release.result()
+            # A valid local entry can expire during device discovery. Only
+            # refresh that case, not a rejected or failed directory read.
+            stamp=release.get('checked_at') if isinstance(release,dict) else None
+            if pending_release is not None and type(stamp) in (int,float) and 0<stamp<time.time()-MAX_AGE:
+                release=resolve()
             expected=requirement(release)
             with self.lock:
                 if session!=self.session:raise ValueError('Teleoperation session changed')
                 self._sdk_release=dict(expected,offline=release.get('offline') is True)
-            client=self.factory();stdin,stdout,stderr=client.exec_command(client.agent_command,timeout=25)
+            client=self.factory()
+            route=continuation.get('glove_route') if continuation else selected_route
+            if route is not None:
+                from managed_runtime import WslController
+                if isinstance(client,WslController):
+                    client.prepare_glove_link(route)
+            stdin,stdout,stderr=client.exec_command(client.agent_command,timeout=25)
             def drain():
                 try:
                     while stderr.read(4096):pass

@@ -106,6 +106,19 @@
  function valid(value){return object(value)&&typeof value.busy==='boolean'&&typeof value.phase==='string'&&value.phase.length<81&&(value.device==null||object(value.device))&&(value.error==null||typeof value.error==='string')&&(value.events==null||Array.isArray(value.events));}
  function accept(value){if(!valid(value))throw Error(t('设备更新状态不完整，请重新读取。','Device update status is incomplete. Reload it.'));state=value;fresh=true;transportError='';uncertain=false;}
  function label(row){const model=row?.model;return typeof model==='string'&&model.length<100?model:row?.kind==='glove'?'Wuji Glove':'Wuji Hand';}
+ function checkUnresponsive(message){
+  if(!fresh||!same()||state.phase!=='check_failed'||state.operation!=='check'||message!==state.error||transportError||actionError)return false;
+  const raw=state.check_report?.stdout;
+  if(typeof raw!=='string'||raw.length>16384)return false;
+  let report;
+  try{report=JSON.parse(raw);}catch{return false;}
+  if(report?.error?.reason!=='no_response')return false;
+  // A CLI error envelope carries only its message. Device reports may be clipped in state.error.
+  if(!('devices' in report))return Object.keys(report).length===1&&message===report.error.message;
+  const row=Array.isArray(report.devices)&&report.devices.length===1&&report.devices[0];
+  return row?.sn===sn(selected)&&row.device_type===deviceType()&&row.status==='unreachable'&&
+    row.error?.reason==='no_response'&&(message===report.error.message||message===raw.slice(0,800));
+ }
  function humanError(value){
   const message=String(value||'');
   if(/Official preflight failed/i.test(message))return t('官方预检未通过或版本已变化。请查看详细记录，再重新检查。','Official preflight failed or versions changed. Review the details and check again.');
@@ -116,6 +129,7 @@
   if(/firmware completion is unconfirmed|固件升级结束状态未确认/i.test(message))return t('本次升级的结束状态尚未确认。请先核对设备，勿重复启动升级。','This update’s completion is unconfirmed. Check the device before starting another update.');
   if(/official flow ended|device version was read|未能读回设备版本|未匹配本次更新目标/i.test(message))return t('官方流程已结束，设备版本回读尚未确认。请重新核对设备。','The official flow ended; device-version readback is unverified. Check the device again.');
   if(/address conflict|selected device is unavailable|device or official cli changed|unverified firmware report|refresh device discovery/i.test(message))return t('未能核对所选设备。请重新查找，确认序列号和设备地址后再检查更新。','Could not verify the selected device. Scan again and confirm its serial number and address before checking for updates.');
+  if(checkUnresponsive(message))return t('设备未响应，无法核对固件版本。请检查供电和网线，重新查找设备，暂勿刷写。','The device did not respond. Check power and Ethernet, then find the device again. Do not flash firmware yet.');
   if(/idle|session|会话|disconnect|断开|workspace|工作区/i.test(message))return t('请先结束设备会话，再检查更新。','End device sessions before checking updates.');
   if(/expired|过期|token|preview/i.test(message))return t('更新方案已过期，请重新检查。','The update plan expired. Check again.');
   if(/unsupported|不支持|not supported|match|匹配|incompat/i.test(message))return t('暂不支持此设备的更新，请查看详细记录。','An update is unavailable for this device. See details.');

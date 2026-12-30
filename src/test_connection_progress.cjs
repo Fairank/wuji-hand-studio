@@ -43,6 +43,14 @@ function rig(){
   select(row){selected=row;inventory={devices:[row],ttl_s:30};event('device-inventory-update',inventory);},
   start(o=hand,id=requestId){event('connection-progress-start',{mode:o.mode,serial:o.serial,requestId:id});}};
 }
+test('selection hides idle timing on the device page until opening, including an existing owner',()=>{
+ const r=rig(),panel=r.document.getElementById('device-inventory').children[0];
+ r.select({kind:'hand',serial,source:'official_cli',selectable:true});
+ assert.equal(panel.dataset.selectionOnly,'true');
+ r.start();assert.equal(panel.dataset.selectionOnly,'false');
+ const other=rig();other.state(report());
+ assert.equal(other.document.getElementById('device-inventory').children[0].dataset.selectionOnly,'false');
+});
 test('passive discovery shows a real timestamp, never a fabricated duration or a connection',()=>{
  const r=rig();assert.equal(r.text(),'');
  const row={kind:'hand',serial,source:'official_cli',last_seen:Date.now()/1000-1,stale:false,selectable:true};

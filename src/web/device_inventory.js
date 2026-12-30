@@ -48,6 +48,18 @@
   const observed=current.length?current:online&&inventory?.scanning===true&&!inventory?.error&&!localError?previousDisplayRows.filter(row=>recentDiscovery(row)).map(row=>({...row,pending_review:true,selectable:false,official_available:false})):[];
   const sessionOnly=row=>row.in_use===true&&['glove_session_identity','sdk_identity','official_viewer_session'].includes(row.identity_source||row.source);
   const visible=observed.filter(row=>(fresh(row)&&(!sessionOnly(row)||owner&&(row.sn||row.serial)===owner.serial))||owner&&(row.sn||row.serial)===owner.serial||calibration&&(row.sn||row.serial)===calibration.serial&&row.in_use===true);
+  // Teleoperation owns the glove. Its paired feedback hand is visible only
+  // while both live identity and the directory agree, never a second opener.
+  if(owner?.mode==='teleoperation'&&owner.kind==='glove'){
+   const feedback=consoleState.glove.feedback,identity=feedback?.identified_device;
+   if(feedback?.connection==='connected'&&identity?.source==='sdk_identity'&&identity.serial&&
+      identity.serial===feedback.device_id&&identity.profile===owner.profile&&identity.serial!==owner.serial){
+    const paired=current.find(row=>sn(row)===identity.serial&&row.kind==='hand'&&row.in_use===true&&
+     row.identity_verified===true&&(row.identity_source||row.source)==='sdk_identity'&&
+     row.generation+'_'+row.side===identity.profile);
+    if(paired)visible.push({...paired,view_only:true,selectable:false,official_available:false});
+   }
+  }
   if(owner){let index=visible.findIndex(row=>(row.sn||row.serial)===owner.serial);const prior=index>=0?visible[index]:current.find(row=>(row.sn||row.serial)===owner.serial),g=consoleState?.glove||{},v=consoleState?.official_viz||{},reported=v.reported_device||v.device||{},normalize=value=>{const side=typeof value==='string'?value.toLowerCase().replace(/^handedness\./,''):'';return ['left','right'].includes(side)?side:null;};
    const side=owner.kind==='hand'&&/^hand[12]_(left|right)$/.test(owner.profile||'')?owner.profile.split('_')[1]:owner.mode==='teleoperation'?g.profile.split('_')[1]:normalize(reported.handedness)||normalize(reported.side),priorSide=normalize(prior?.side)||normalize(prior?.handedness),conflict=prior?.conflict===true||!!side&&!!priorSide&&side!==priorSide;
    const stale=!prior||!fresh(prior)||prior.pending_review===true||prior.selectable!==true,row={...(prior||{}),sn:owner.serial,serial:owner.serial,kind:owner.kind,in_use:true,pending_review:false,...!prior?{last_seen:null,stale:true,identity_verified:false}:{} ,...stale?{view_only:true,selectable:false}:{} ,...side&&!priorSide?{side,side_source:'device'}:{} ,...conflict?{conflict:true,view_only:true,selectable:false}:{} };
@@ -182,7 +194,7 @@
   if(s.connection==='connected'&&s.stale===false&&identity.source==='sdk_identity'&&identity.serial&&identity.serial===s.device_id&&/^hand[12]_(left|right)$/.test(identity.profile||'')&&identity.profile===s.device_profile?.id)success.add(key(identity.serial,'hand'));
   if(g.busy===true||['connecting','receiving'].includes(g.connection))owners.add(key(g.glove_serial||g.device_id,'glove'));
   if(g.connection==='receiving'&&g.stream?.fresh===true&&typeof g.glove_serial==='string'&&g.glove_serial)success.add(key(g.glove_serial,'glove'));
-  const officialSerial=v.device?.sn||v.device?.serial;
+  const officialSerial=sn(v.reported_device)||sn(v.device);
   const readOnlyScan=v.scanning===true&&v.active!==true&&v.reserved!==true&&!v.session_id&&!v.cleanup_required&&!v.error&&!['starting','running','stopping'].includes(v.phase);
   if(!readOnlyScan&&(v.active===true||v.reserved===true||v.busy===true||['starting','running','stopping'].includes(v.phase)))owners.add(key(officialSerial,'official'));
   if(v.active===true&&v.phase==='running'&&typeof officialSerial==='string'&&officialSerial)success.add(key(officialSerial,'official'));
@@ -301,13 +313,20 @@
   setText(emptyTitle,!online?t('设备状态待确认','Device status unavailable'):sessionCount?t('暂无新设备','No new devices'):blocked?t('查找暂不可用','Discovery unavailable'):error?t('查找未完成','Discovery incomplete'):initial?t('正在查找设备…','Finding devices…'):filter==='glove'?t('尚未发现手套','No gloves found'):filter==='hand'?t('尚未发现灵巧手','No hands found'):t('尚未发现设备','No devices found'));
   setText(emptyNote,!online||blocked||error||shown.length?'':emptyGuidance());emptyNote.hidden=!emptyNote.textContent;
   const selectedOwner=ownerLabel(row);setText(selectionTitle,hasSelection?brief(row):t('选择一个设备','Select a device'));setText(selectionNote,hasSelection?sn(row)+(selectedOwner?' · '+selectedOwner+(fresh(row)?'':t(' · 发现记录已过期，当前会话仍保留',' · Discovery record expired; current session retained')):fresh(row)?'':t(' · 已过期，请重新查找',' · Stale; find devices again'))+(row.generation==='hand1'?t(' · 官方画面支持 Hand 2 与 Glove；Hand 1 请使用灵巧手反馈。',' · Official view supports Hand 2 and Glove. Use hand feedback for Hand 1.'):''):t('设备身份、连接和动作是不同状态。发现设备后由你选择下一步。','Discovery, connection and motion are separate states. Choose the next step after finding a device.'));
+  // A bare identifier is already visible in the selected row. Keep ownership,
+  // expiry and generation-specific instructions next to the actions.
+  selectionNote.hidden=hasSelection&&selectionNote.textContent===sn(row);
   const connectedOwner=sessionOwner(),gloveView=row?.kind==='glove'&&connectedOwner?.kind==='glove'&&['official','teleoperation'].includes(connectedOwner?.mode)&&connectedOwner.serial===sn(row),handView=row?.kind==='hand'&&connectedOwner?.mode==='hand'&&connectedOwner.serial===sn(row);
-  setText(buttons.official,row?.kind==='glove'?(gloveView?t('查看','View'):t('连接手套','Connect glove')):t('原版画面','Official view'));setText(buttons.preview,t('遥操作','Teleoperation'));setText(buttons.hand,handView?t('查看','View'):t('连接灵巧手','Connect hand'));setText(buttons.calibration,t('标定','Calibrate'));
+  setText(buttons.official,row?.kind==='glove'?(gloveView?t('查看','View'):t('官方画面','Official view')):t('原版画面','Official view'));
+  setText(buttons.preview,gloveView?t('遥操作','Teleoperation'):t('接入遥操作','Connect for teleoperation'));
+  buttons.preview.title=gloveView?t('保留当前连接，前往遥操作','Go to teleoperation and keep the current session'):t('仅连接手套进行预览，不启动跟随','Connect the glove for preview only. Following stays off.');
+  setText(buttons.hand,handView?t('查看','View'):t('连接灵巧手','Connect hand'));setText(buttons.calibration,t('标定','Calibrate'));
   buttons.hand.classList.toggle('primary',row?.kind==='hand');
-  buttons.official.classList.toggle('primary',row?.kind==='glove');
+  buttons.official.classList.toggle('primary',gloveView);
+  buttons.preview.classList.toggle('primary',row?.kind==='glove'&&!gloveView);
   buttons.official.hidden=!hasSelection||row.kind==='unknown'||row.generation==='hand1';
   buttons.official.disabled=gloveView?!canUse:!canConnect||row?.official_available!==true||row?.generation==='hand1';
-  buttons.preview.hidden=!hasSelection||row.kind!=='glove';buttons.preview.disabled=!canConnect;
+  buttons.preview.hidden=!hasSelection||row.kind!=='glove';buttons.preview.disabled=gloveView?!canUse:!canConnect;
   buttons.hand.hidden=!hasSelection||row.kind!=='hand';buttons.hand.disabled=handView?!canUse:!canConnect;
   const currentHand=mainHand();setText(handDisconnect,currentHand?.recovery?t('结束反馈任务','Close feedback task'):t('断开','Disconnect'));handDisconnect.hidden=!currentHand||!hasSelection||row.kind!=='hand'||sn(row)!==currentHand.serial;handDisconnect.disabled=using||globalBusy||busy||!handDisconnectable();
   buttons.calibration.hidden=!hasSelection||row.kind!=='glove';buttons.calibration.disabled=!canConnect;
@@ -330,7 +349,8 @@
    window.dispatchEvent(new CustomEvent('device-inventory-availability',{detail:{available}}));
   }
  }
- function schedule(delay=1000){clearTimeout(timer);if(!destroyed)timer=setTimeout(tick,delay);}
+ function activeScan(){return inventory?.scanning===true&&online&&discoveryWanted&&!discoveryHolds.size&&visible();}
+ function schedule(delay=activeScan()?300:1000){clearTimeout(timer);if(!destroyed)timer=setTimeout(tick,delay);}
  async function refresh(){
   if(destroyed||loading)return loading;
   const own=serviceRevision,network=networkReadRevision;
@@ -357,6 +377,7 @@
    await loading;if(!visible()||!current())return false;
   }
   if(destroyed||discoveryHolds.size||using||!online)return false;
+  if(!manual&&(consoleState?.connection_switch?.busy===true||window.WujiConnectionSwitch?.busy()===true))return false;
   if(scanning||inventory?.scanning===true){
    if(manual&&!manualScan){manualScan=true;render();}
    return false;
@@ -371,10 +392,13 @@
  async function tick(){
   if(destroyed)return;
   if(visible()){
-   if(!inventory||Date.now()-lastRead>=(inventory.scanning?1000:5000))await refresh();
+   // Poll the in-progress directory read more often, without starting more
+   // device searches. Background and paused pages keep their original cadence.
+   const watching=activeScan();
+   if(!inventory||Date.now()-lastRead>=(watching?300:inventory.scanning?1000:5000))await refresh();
    if(destroyed||!visible()){schedule();return;}
    const completed=getTime(Object.hasOwn(inventory||{},'scan_completed_at')?inventory.scan_completed_at:inventory?.scanned_at),elapsed=Date.now()-completed;
-   if(discoveryWanted&&online&&(!completed||elapsed<0||elapsed>=5000))await scan(false);
+   if(!watching&&discoveryWanted&&online&&(!completed||elapsed<0||elapsed>=5000))await scan(false);
    render();
   }
   schedule();
@@ -382,7 +406,26 @@
  scanButton.onclick=()=>scanButton.disabled?false:!online?refresh():discoveryWanted?scan(true):findMore();
  function visibilityChanged(){if(visible()){schedule(0);window.WujiNetwork?.observe(inventory).catch(()=>{});}}
  const observer=new MutationObserver(visibilityChanged);for(let element=host;element;element=element.parentElement)observer.observe(element,{attributes:true,attributeFilter:['hidden','class','style','data-page','data-hub-tab']});
- window.addEventListener('workspace-page',visibilityChanged);window.addEventListener('hashchange',visibilityChanged);document.addEventListener('visibilitychange',visibilityChanged);window.addEventListener('wuji-language',render);
+ let page=document.body?.dataset?.page;
+ function pageChanged(event){
+  const returning=event.detail==='home'&&page&&page!=='home';
+  page=event.detail;
+  if(returning&&!destroyed){
+   // A filter from the last visit may hide the only remaining session.
+   filter='all';render();
+   // Read the passive directory on return even if the last poll was recent.
+   // A GET already under way can still describe the previous scene.
+   const own=serviceRevision,network=networkReadRevision;
+   const read=()=>{
+    if(destroyed||loading||own!==serviceRevision||network!==networkReadRevision||page!=='home')return;
+    lastRead=0;
+    if(visible())void refresh();
+   };
+   if(loading)loading.then(read);else read();
+  }
+  visibilityChanged();
+ }
+ window.addEventListener('workspace-page',pageChanged);window.addEventListener('hashchange',visibilityChanged);document.addEventListener('visibilitychange',visibilityChanged);window.addEventListener('wuji-language',render);
  window.addEventListener('pywebviewready',()=>{render();visibilityChanged();});
  // A status frame is only a wake-up. Only the inventory API may publish rows.
  function wakeOnDiscoveryProgress(previous,next){
@@ -440,7 +483,7 @@
   select,locate,refresh,findMore,isFresh:fresh,scan:()=>scan(true),snapshot:()=>inventory?JSON.parse(JSON.stringify(inventory)):null,
   pauseDiscovery(reason){if(typeof reason!=='string'||!reason)return;const changed=!discoveryHolds.has(reason);discoveryHolds.add(reason);if(changed)render();},
   resumeDiscovery(reason){if(discoveryHolds.delete(reason)){render();schedule(0);}},
-  show(kind='all'){setFilter(['hand','glove'].includes(kind)?kind:'all');location.hash='#home';window.WujiWorkspace.showPage();render();schedule(0);scanButton.focus();},
+  show(kind='all'){location.hash='#home';window.WujiWorkspace.showPage();setFilter(['hand','glove'].includes(kind)?kind:'all');schedule(0);scanButton.focus();},
   setUseHandler(handler){if(typeof handler!=='function')throw TypeError('Device inventory requires a use handler');useHandler=handler;},
   showSettings(kind){location.hash='#settings';window.WujiWorkspace?.showPage();document.getElementById('settings-tab-devices')?.click();if(kind==='glove'){location.hash='#glove';window.WujiWorkspace?.showPage();document.getElementById('glove-device')?.focus({preventScroll:true});return;}advanced.open=true;advancedBody.querySelector('#connect')?.focus();advanced.scrollIntoView({block:'nearest'});},
   destroy(){destroyed=true;clearTimeout(timer);observer.disconnect();root.remove();}

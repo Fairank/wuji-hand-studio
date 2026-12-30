@@ -159,6 +159,7 @@
    const source=viewer?t('官方画面','Viewer'):glove||target.kind==='glove'?t('手套','Glove'):t('灵巧手','Hand');
    write(name,source+' · '+sn);write(status,label);name.title=sn;
    root.dataset.state=feedback?'fresh':live&&current.fresh===false?'stale':waiting?'pending':'idle';
+   root.dataset.selectionOnly=String(!live&&!request);
    const title=t('接入与首帧均由界面从本次连接请求起计时。未观测到的时间显示为 —。','Open and first frame are observed from request submission. Unobserved times are shown as —.');
    root.setAttribute('aria-label',t('连接进度','Connection progress')+' · '+sn);
    root.title=title;

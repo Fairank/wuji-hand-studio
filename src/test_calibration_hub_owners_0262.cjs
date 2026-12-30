@@ -7,20 +7,44 @@ const declarations=source.split('\n').find(line=>line.startsWith(' let active=')
 const ownership=section(' // Service lifetime and each pending slot',' function selectSharedDevice');
 const requests=section(' async function refresh(force=false)',' async function scanGloves()');
 const listeners=section(" window.addEventListener('console-state',event=>",' function labels()');
-function fixture(){
+function fixture({viewer=false}={}){
  const calls=[],events={},fields=new Map(),queue=[];let nonce=0;
  const field=id=>{if(!fields.has(id))fields.set(id,{value:'',checked:false});return fields.get(id);};
  const context={window:{crypto:{getRandomValues(array){array.fill(++nonce);return array;}},addEventListener:(name,fn)=>events[name]=fn},
   Uint8Array,AbortSignal:{timeout:()=>undefined},Date,queueMicrotask:fn=>queue.push(fn),
   $:field,object:v=>v!==null&&typeof v==='object'&&!Array.isArray(v),t:(zh,en)=>en,
-  calibrationVisible:()=>true,renderStatus:()=>{},renderCalibration:()=>{},previewIntent:()=>null,samePreviewIntent:()=>false,officialViz:{snapshot:()=>null},
+  calibrationVisible:()=>!viewer,renderStatus:()=>{},renderCalibration:()=>{},previewIntent:()=>null,samePreviewIntent:()=>false,officialViz:{snapshot:()=>null},
   fetch:(url,options)=>new Promise(resolve=>calls.push({url,options,resolve})),};
- vm.createContext(context);vm.runInContext(declarations+'\n'+ownership+'\n'+requests+'\n'+listeners+`\nthis.api={action,refresh,snapshot:()=>({busy,calibrationStartPending,cancelStartPending,refreshPending,calibrationFresh,calibration,serviceEpoch,serviceToken,actionError}),setMetadata:value=>{calibration=value;calibrationFresh=true;}};`,context);
+ vm.createContext(context);vm.runInContext(declarations+'\n'+ownership+'\n'+requests+'\n'+listeners+`\nthis.api={action,refresh,view:()=>readCalibration(false,true),snapshot:()=>({busy,calibrationStartPending,cancelStartPending,refreshPending,calibrationFresh,calibration,serviceEpoch,serviceToken,actionError}),setMetadata:value=>{calibration=value;calibrationFresh=true;}};`,context);
  return {calls,fields,queue,api:context.api,event:(name,detail)=>events[name]({detail}),reply(index,calibration){calls[index].resolve({ok:true,json:async()=>({ok:true,calibration})});},replyMetadata(index,calibration){calls[index].resolve({ok:true,json:async()=>calibration});}};
 }
 const metadata=(id,user='Alice',running=false)=>({available:true,users:[],devices:[],current:{name:user},run:{id,running,status:running?'collecting':'cancelled'}});
 const start={serial:'WG_SYNTHETIC_OWNER',profile:'Alice',side:'right',replace:false,create_profile:false,interface:'guided'};
 const flush=async()=>{for(let i=0;i<6;i++)await Promise.resolve();};
+test('Viewer entry reads live calibration status once and retains running ownership',async()=>{
+ const e=fixture({viewer:true});e.event('console-state',{csrf:'A'});
+ const pending=e.api.view();await e.api.view();
+ assert.deepEqual(e.calls.map(c=>c.url),['/api/calibration']);
+ e.replyMetadata(0,metadata('a'.repeat(32),'Alice',true));await pending;
+ assert.equal(e.api.snapshot().calibration.run.running,true);
+ assert.equal(e.api.snapshot().calibrationFresh,true);
+});
+test('explicit calibration always forces a fresh read after a pending Viewer request',async()=>{
+ const e=fixture({viewer:true});e.event('console-state',{csrf:'A'});
+ const pending=e.api.view();await e.api.refresh(true);await e.api.refresh(true);
+ e.replyMetadata(0,metadata('a'.repeat(32)));await pending;
+ assert.deepEqual(e.calls.map(c=>c.url),['/api/calibration','/api/calibration?refresh=1']);
+ assert.equal(e.api.snapshot().calibrationFresh,false);
+ assert.equal(e.api.snapshot().refreshPending,true);
+ e.replyMetadata(1,metadata('b'.repeat(32),'Bob'));await flush();
+ assert.equal(e.api.snapshot().calibration.current.name,'Bob');
+});
+test('a retired Viewer read cannot trigger a queued profile request on a new service',async()=>{
+ const e=fixture({viewer:true});e.event('console-state',{csrf:'A'});
+ const pending=e.api.view();await e.api.refresh(true);
+ e.event('console-state',{csrf:'B'});e.replyMetadata(0,metadata('a'.repeat(32)));await pending;
+ assert.equal(e.calls.length,1);assert.equal(e.api.snapshot().calibrationFresh,false);
+});
 test('old begin result and finally cannot replace a new service metadata read or keep Cancel start alive',async()=>{
  const e=fixture();e.event('console-state',{csrf:'service-A'});e.api.setMetadata(metadata('a'.repeat(32)));
  const begin=e.api.action('calibration_begin',start);assert.equal(e.calls.length,1);

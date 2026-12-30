@@ -96,7 +96,11 @@
    section.hidden=name!==key;const button=$('hub-tab-'+name);button.setAttribute('aria-selected',String(name===key));button.tabIndex=name===key?0:-1;
   }
   if(window.wujiFloating?.isFloating()!==true)ws.viewerHome()?.append($('pose-console'));
-  if(key==='official'){window.WujiDeviceInventory?.refresh();refresh(true);}
+  if(key==='official'){
+   window.WujiDeviceInventory?.refresh();
+   if(prepare||calibrationVisible())refresh(true);
+   else readCalibration(false,true);
+  }
   document.body.dataset.hubTab=key;
   officialViz?.syncVisibility();
   // A different task opens at its first step. Polling and same-tab refreshes
@@ -145,8 +149,15 @@
   return '';
  }
  async function refresh(force=false){
-  if(busy||refreshPending||!consoleState?.csrf||(!force&&!calibrationVisible()))return;
-  const ticket=owner();refreshOwner=ticket;refreshPending=true;renderCalibration();
+  return readCalibration(force,false);
+ }
+ async function readCalibration(force,viewer){
+  // Viewer entry still verifies live run and cleanup state. Only the server's
+  // short-lived user directory can be reused. Never satisfy a calibration
+  // request with an in-flight Viewer read.
+  if(busy||!consoleState?.csrf||(!viewer&&!force&&!calibrationVisible()))return;
+  if(refreshPending){if(force&&refreshOwner?.viewer)refreshOwner.forceNext=true;return;}
+  const ticket=owner();ticket.viewer=viewer;refreshOwner=ticket;refreshPending=true;renderCalibration();
   const current=()=>sameService(ticket)&&refreshOwner===ticket;
   try{
    const response=await fetch('/api/calibration'+(force?'?refresh=1':''),{cache:'no-store',signal:AbortSignal.timeout(8000)});
@@ -154,10 +165,14 @@
    if(!response.ok)throw Error(t('无法读取官方校准状态','Calibration status unavailable'));
    const next=await response.json();if(!current())return;
    if(!object(next)||typeof next.available!=='boolean'||!Array.isArray(next.users)||!Array.isArray(next.devices)||next.current!==null&&!object(next.current)||!object(next.run)||typeof next.run.running!=='boolean')throw Error(t('官方标定信息不完整，请刷新后重试。','Official calibration data is incomplete. Refresh and retry.'));
-   if(ticket.view!==calibrationEpoch)return;
+   if(ticket.view!==calibrationEpoch||ticket.forceNext)return;
    calibration=next;calibrationReadAt=Date.now();calibrationFresh=true;refreshError='';
   }catch(error){if(current()&&ticket.view===calibrationEpoch){calibrationFresh=false;refreshError=error.message;}}
-  finally{if(current()){refreshOwner=null;refreshPending=false;renderCalibration();if(ticket.view!==calibrationEpoch&&!busy&&consoleState&&calibrationVisible())queueMicrotask(()=>refresh(true));}}
+  finally{if(current()){
+   refreshOwner=null;refreshPending=false;
+   if(ticket.forceNext&&!busy&&consoleState){refresh(true);}
+   else{renderCalibration();if(ticket.view!==calibrationEpoch&&!busy&&consoleState&&calibrationVisible())queueMicrotask(()=>refresh(true));}
+  }}
  }
  async function action(name,extra={}){
   if(!consoleState?.csrf||consoleState.csrf!==serviceToken)return;

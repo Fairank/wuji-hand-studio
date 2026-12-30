@@ -4,7 +4,7 @@ const fs = require('node:fs'), path = require('node:path'), vm = require('node:v
 const test = require('node:test'), assert = require('node:assert/strict');
 const source = fs.readFileSync(path.join(__dirname, 'web/device_inventory.js'), 'utf8');
 const tick = () => new Promise(resolve => setImmediate(resolve));
-function fixture({firmware=false, firmwareState={}, startCsrf='A', maintenanceSession=false}={}) {
+function fixture({firmware=false, firmwareState={}, startCsrf='A', maintenanceSession=false, clock=Date}={}) {
   const elements = [], listeners = {}, reads = [], writes = [], events = [];
   function node() {
     const element = {
@@ -52,6 +52,7 @@ function fixture({firmware=false, firmwareState={}, startCsrf='A', maintenanceSe
   });
   let timer = null;
   const sandbox = {
+    Date:clock,
     document, window, fetch, AbortSignal, URLSearchParams, location:{search:''}, setTimeout(fn, delay) { timer={fn,delay}; return timer; }, clearTimeout(id) { if(id===timer)timer=null; },
     MutationObserver: class {observe() {}}, getComputedStyle: () => ({visibility: 'visible'}),
     CustomEvent: class { constructor(type, {detail}) { this.type = type;this.detail = detail; } }
@@ -204,6 +205,17 @@ test('multiple hands require a deliberate serial selection, preserving device up
   assert.equal(!!f.find('di-device-more'),false);
   assert.equal(f.writes.length,0);
 });
+test('new glove offers SDK preview first without selecting a hand or following',async()=>{
+  const f=fixture();
+  await f.feed([{...hand('G-TEST'),kind:'glove',generation:'glove1',official_available:true}]);
+  f.api.select('G-TEST');
+  assert.equal(f.find('di-selection-copy').children[1].hidden,true);
+  const button=mode=>f.elements.find(el=>el.dataset.use===mode);
+  assert.equal(button('official').textContent,'官方画面');
+  assert.equal(button('preview').textContent,'接入遥操作');
+  assert.match(button('preview').title,/仅.*预览/);
+  assert.equal(f.writes.length,0);
+});
 test('glove and hand share one direct firmware action, with no write on selection or opening', async () => {
   const f = fixture({firmware:true});
   const official = {source:'official_cli',official_available:true};
@@ -237,6 +249,7 @@ test('Hand 1 retains feedback and omits the unsupported original view',async()=>
   assert.equal(f.elements.find(el=>el.dataset.use==='official').hidden,true);
   assert.equal(f.elements.find(el=>el.dataset.use==='hand').hidden,false);
   assert.match(f.find('di-selection-copy').children[1].textContent,/反馈/);
+  assert.equal(f.find('di-selection-copy').children[1].hidden,false);
 });
 test('new CLI limitation belongs only to the matching hand, with no automatic firmware operation', async () => {
   const d={...hand('HLEGACY'),source:'official_cli',official_available:true};
@@ -383,6 +396,56 @@ test('late scan rejection cannot unlock a replacement scan or restore a prior se
 function signal(f, fields, glove={}, revision=1, csrf='A') {
   f.listeners['console-state']({detail:{csrf,official_viz:{network_revision:revision,...fields},glove,connection:'disconnected'}});
 }
+test('return to Devices immediately reveals an active Viewer hidden by a previous hand filter and reads once',async()=>{
+  const f=fixture(),page=detail=>f.listeners['workspace-page']({detail});
+  await f.feed([hand('H1')]);
+  f.elements.find(x=>x.dataset.filter==='hand').onclick();
+  page('connection');
+  const owner={mode:'official',purpose:'cli_view',kind:'glove',serial:'WG1',session:'a'.repeat(32)};
+  f.window.WujiDeviceUse={current:()=>owner};
+  signal(f,{active:true,phase:'running',reported_device:{sn:owner.serial,side:'right'},session_id:owner.session});
+  page('home');page('home');
+  assert.equal(f.reads.length,2);
+  assert.equal(f.find('di-devices').children.length,2);
+  f.reads[1]({devices:[],scan_allowed:true});await tick();
+  assert.equal(f.find('di-devices').children.length,1);
+  assert.equal(f.api.selection(),null);
+  assert.equal(f.api.select(owner.serial),true);
+  const current=f.api.selection();
+  assert.equal(current.view_only,true);assert.equal(current.selectable,false);assert.equal(current.last_seen,null);
+  await f.timer().fn();
+  assert.equal(f.writes.length,0);
+});
+test('return after glove disconnect catches up once behind a pending read and never revives its expired session',async()=>{
+  const f=fixture(),page=detail=>f.listeners['workspace-page']({detail});
+  const glove={sn:'WG2',kind:'glove',in_use:true,identity_source:'glove_session_identity',stale:true,last_seen:null};
+  const occupied={devices:[glove],scan_allowed:false};
+  signal(f,{}, {connection:'receiving',busy:true,glove_serial:glove.sn,stream:{fresh:true}});
+  await f.feed(occupied.devices,occupied);page('glove');
+  const earlier=f.api.refresh();
+  signal(f,{});
+  page('home');page('home');
+  assert.equal(f.reads.length,2);
+  f.reads[1](occupied);await earlier;await tick();
+  assert.equal(f.reads.length,3);assert.equal(f.api.select(glove.sn),false);
+  f.reads[2]({devices:[hand('H2')],scan_allowed:true,scanned_at:Date.now()/1000});await tick();
+  assert.equal(f.find('di-devices').children.length,1);assert.equal(f.api.select('H2'),true);
+  assert.equal(f.writes.length,0);
+});
+test('targeted navigation keeps its requested kind, and switching suppresses background discovery',async()=>{
+  const f=fixture(),page=detail=>f.listeners['workspace-page']({detail});
+  f.window.WujiWorkspace={showPage:()=>page('home')};
+  f.find('di-scan').focus=()=>{};
+  await f.feed([hand('H3')]);
+  page('glove');
+  f.listeners['console-state']({detail:{csrf:'A',connection:'disconnected',connection_switch:{busy:true}}});
+  f.api.show('glove');page('home');
+  f.reads[1]({devices:[hand('H3')],scan_allowed:true});await tick();
+  assert.equal(f.elements.find(x=>x.dataset.filter==='glove')['aria-pressed'],'true');
+  assert.equal(f.find('di-devices').children.length,0);
+  await f.timer().fn();
+  assert.equal(f.writes.length,0);
+});
 test('first service state wakes a waiting device page and sends discovery only once',async()=>{
   const f=fixture({startCsrf:null});
   const first=f.timer().fn();
@@ -398,6 +461,21 @@ test('first service state wakes a waiting device page and sends discovery only o
   f.writes[0].finish({ok:true});await tick();
   f.reads.at(-1)({devices:[],scanning:true,scan_allowed:false});await wake;
   assert.equal(f.writes.length,1);
+  assert.equal(f.timer().delay,300);
+});
+test('only active visible discovery polls early and it never triggers another scan',async()=>{
+  let now=Date.now();const f=fixture({clock:class extends Date{static now(){return now;}}});
+  await f.feed([],{scanning:true,scan_allowed:false});
+  await f.timer().fn();assert.equal(f.timer().delay,300);
+  now+=300;const update=f.timer().fn();assert.equal(f.reads.length,2);
+  f.reads[1]({devices:[hand('H2')],scanning:false,scan_allowed:true,scan_completed_at:now/1000});await update;
+  assert.equal(f.api.select('H2'),true);assert.equal(f.timer().delay,1000);
+  await f.feed([],{scanning:true,scan_allowed:false});
+  f.document.hidden=true;now+=300;await f.timer().fn();
+  assert.equal(f.timer().delay,1000);
+  f.document.hidden=false;f.api.pauseDiscovery('test');await f.timer().fn();
+  assert.equal(f.timer().delay,1000);
+  assert.equal(f.reads.length,3);assert.equal(f.writes.length,0);
 });
 test('native results and completion each wake one authoritative list read without any connection',async()=>{
   const f=fixture();

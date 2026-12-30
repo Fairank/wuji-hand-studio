@@ -68,7 +68,13 @@ def connect_glove(manager,selected):
     if selected.get('source')=='official_address':
         from calibration_transport import validate_glove_route
         route=validate_glove_route(dict(source='official_discovery',serial=selected['serial'],address=selected.get('address')),selected['serial'])
-        glove=manager.connect(address=route['address'],device_name='studio_glove')
+        import os
+        address=route['address']
+        setting=os.environ.get('WUJI_GLOVE_LINK')
+        if setting:
+            from glove_guest_link import local_endpoint
+            address=local_endpoint(setting,route['serial'],address)
+        glove=manager.connect(address=address,device_name='studio_glove')
     elif selected.get('source')=='direct_address_probe':
         if selected['address'] not in FACTORY_ENDPOINTS:raise ValueError('Unknown direct glove endpoint')
         glove=manager.connect(address=selected['address'],device_name='studio_glove')

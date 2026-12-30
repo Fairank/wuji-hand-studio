@@ -151,7 +151,9 @@
   button._retry=retry?{owner:{...owner},context:state.connection_switch.expected_owner,virtual:virtualMode(),hand:feedback.device_id||null}:null;
   button.hidden=!shared||controllerBusy&&!retry||transferBusy;
   button.disabled=!online||pending||run.running===true||run.cleanup_required===true||calibration.cleanup_required===true||!!selectedSerial&&state?.connection_switch?.can_switch!==true;
-  button.textContent=!selectedSerial?t('选择手套','Choose glove'):retry||shared?.snapshot()?.error?t('重新接入','Retry teleoperation'):t('开始遥操作','Start teleoperation');
+  const viewer=owner?.mode==='official'&&owner.kind==='glove'&&owner.serial===selectedSerial;
+  button._viewer=viewer?{serial:selectedSerial,session:owner.session,context:state.connection_switch.expected_owner}:null;
+  button.textContent=!selectedSerial?t('选择手套','Choose glove'):viewer?t('结束官方画面并接管','End Viewer and take over'):retry||shared?.snapshot()?.error?t('重新接入','Retry teleoperation'):t('开始遥操作','Start teleoperation');
  }
  function beginSharedTeleoperation(event){
   const button=$('glove-start');if(event?.detail>1||button.hidden||button.disabled||!window.WujiDeviceUse)return;
@@ -165,6 +167,14 @@
    window.WujiDeviceUse.open('teleoperation',target,{navigate:false,retryOwner:retry.owner,expectedContext:retry.context}).catch(()=>{});
    return;
   }
+  const source=button._viewer,owner=window.WujiDeviceUse.current?.();
+  if(source){
+   if(owner?.mode!=='official'||owner.kind!=='glove'||source.serial!==owner.serial||source.session!==owner.session||
+      !/^[a-f0-9]{32}$/.test(source.session||'')||!/^[a-f0-9]{64}$/.test(source.context||'')||state.connection_switch?.expected_owner!==source.context)return;
+   window.WujiDeviceUse.open('teleoperation',{kind:'glove',serial:source.serial},{navigate:false,expectedContext:source.context}).catch(()=>{});
+   return;
+  }
+  if(owner?.mode==='official'&&owner.kind==='glove')return;
   window.WujiDeviceUse.open('teleoperation',null,{navigate:false}).catch(()=>{});
  }
  function visibleStopWarnings(rows,glove){
@@ -291,7 +301,7 @@
   if(!online){phaseTitle=t('服务离线','Service offline');reason=t('连接恢复后核对设备状态。','Verify device status when the service returns.');tone='warning';}
   else if(phase==='handover'){phaseTitle=t('正在切换连接','Switching connection');const switching=state?.connection_switch;if(switching?.busy===true||pendingName==='connection_switch'){reason=switching?.busy!==true?t('正在准备本次切换，请稍候。','Preparing this switch. Please wait.'):switching.phase==='stopping'?t('正在结束原连接。','Ending the original connection.'):switching.phase==='connecting'?t('正在接入所选设备。','Connecting the selected device.'):t('正在检查所选设备，原连接保持。','Checking the selected device. The original connection is retained.');}else reason=t('正在结束本次官方画面并准备遥操作，可取消。','Ending this Viewer and preparing teleoperation. You can cancel.');}
   else if(pending){phaseTitle=t('正在处理','Working');reason=pendingName==='glove_follow'&&g.sdk_release?.expired===true?t('正在核对 SDK 版本和启动条件，请稍候。','Checking the SDK version and follow requirements.'):t('正在提交本次操作，请稍候。','Submitting this operation. Please wait.');}
-  else if(phase==='viewer'){phaseTitle=t('从官方画面继续','Continue from the official Viewer');reason=t('切换后直接接入遥操作，保留已保存的档案。','Switch directly to teleoperation, retaining saved profiles.');}
+  else if(phase==='viewer'){phaseTitle=t('手套仍在官方画面中','Glove connected to Viewer');reason=t('切页会保持连接。接管后将关闭官方画面，打开手套预览。实机跟随需单独启动。','Changing pages keeps the connection. Taking over closes Viewer and opens glove preview. Start real following separately.');}
   else if(phase==='viewer_other'){phaseTitle=t('官方画面会话仍在运行','A Viewer session is active');reason=t('请先查看并结束原会话，再查找遥操作设备。','Review and end the original session before discovering teleoperation devices.');}
   else if(displayDisableUnconfirmed){phaseTitle=t('停用待确认','Stop unconfirmed');reason=t('点击暂停跟随，再核对当前会话。','Choose Pause following, then check the current session.');tone='warning';}
   else if(streamInterrupted){phaseTitle=t('反馈中断','Feedback interrupted');reason=t('请暂停跟随，再检查设备连接。','Pause following, then check the device connection.');tone='warning';}

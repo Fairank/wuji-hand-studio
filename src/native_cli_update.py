@@ -5,7 +5,9 @@ PATH modification, SDK user migration, device command or active-version switch.
 The OfficialCLI coordinator alone owns the idle reservation and pointer switch.
 """
 from datetime import date,datetime,timezone
+from collections import OrderedDict
 import hashlib
+import io
 import json
 import os
 from pathlib import Path,PurePosixPath
@@ -17,6 +19,12 @@ import zipfile
 
 from cli_release_store import CLIReleaseStore,MAX_ARCHIVE,MAX_METADATA,REPOSITORY,REPO_URL,ReleaseStoreError,verify_cli_help
 from native_cli import NativeCLIStore,PINNED_VERSION,MAX_MEMBERS,_default_folder,_redirect,_hash
+
+
+# Accessed under NativeCLIStore._cached's verification lock. Only memoize the
+# deterministic ZIP expansion, never the on-disk archive or executable hashes.
+_zip_members=OrderedDict()
+_SNAPSHOT_LIMIT=64*1024*1024
 
 
 def version(value):
@@ -103,15 +111,31 @@ class ManagedNativeCLIStore(NativeCLIStore):
             if (name in expected_files or not file.is_file() or file.stat().st_size!=entry.get('size') or _hash(file)!=entry.get('sha256')):
                 raise ReleaseStoreError('Native CLI payload failed integrity verification')
             expected_files[name]=entry
-        # Bind every payload file to the verified archive, including future DLLs.
-        with zipfile.ZipFile(archive) as source:
-            actual={}
-            for entry in source.infolist():
-                if entry.is_dir():continue
-                name=self._member_path(entry.filename).as_posix()
-                if name in actual or name not in expected_files or entry.file_size!=expected_files[name]['size']:raise ReleaseStoreError('Native CLI archive inventory differs')
-                with source.open(entry) as stream:actual[name]=hashlib.file_digest(stream,'sha256').hexdigest()
-            if actual!={k:v['sha256'] for k,v in expected_files.items()}:raise ReleaseStoreError('Native CLI archive and payload differ')
+        # A strict launch always rehashes the ZIP and every unpacked file above.
+        # Bind a reusable member index to the very bytes we inflate, so replacing
+        # a file between verification and ZIP open cannot poison later checks.
+        members=_zip_members.get(digest)
+        if members is None:
+            source_file=archive
+            if archive.stat().st_size<=_SNAPSHOT_LIMIT:
+                with archive.open('rb') as stream:data=stream.read(_SNAPSHOT_LIMIT+1)
+                if len(data)>_SNAPSHOT_LIMIT or hashlib.sha256(data).hexdigest()!=digest[7:]:
+                    raise ReleaseStoreError('Native CLI archive changed during verification')
+                source_file=io.BytesIO(data)
+            with zipfile.ZipFile(source_file) as source:
+                actual={}
+                for entry in source.infolist():
+                    if entry.is_dir():continue
+                    name=self._member_path(entry.filename).as_posix()
+                    if name in actual or name not in expected_files or entry.file_size!=expected_files[name]['size']:raise ReleaseStoreError('Native CLI archive inventory differs')
+                    with source.open(entry) as stream:actual[name]=(entry.file_size,hashlib.file_digest(stream,'sha256').hexdigest())
+                members=tuple(sorted(actual.items()))
+            if source_file is not archive:
+                _zip_members[digest]=members
+                while len(_zip_members)>4:_zip_members.popitem(last=False)
+        else:_zip_members.move_to_end(digest)
+        if members!=tuple(sorted((k,(v['size'],v['sha256'])) for k,v in expected_files.items())):
+            raise ReleaseStoreError('Native CLI archive and payload differ')
         found={p.relative_to(directory/'payload').as_posix() for p in (directory/'payload').rglob('*') if p.is_file()}
         binaries=[name for name in found if PurePosixPath(name).name.casefold()=='wuji.exe']
         if (found!=set(expected_files) or len(binaries)!=1 or paths!=dict(archive=asset['name'],payload='payload',binary='payload/'+binaries[0])

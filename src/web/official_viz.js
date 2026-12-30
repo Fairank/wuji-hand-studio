@@ -65,6 +65,11 @@
    }
    return devices;
   }
+  function viewerGloveOwner(){
+   const owner=window.WujiDeviceUse?.current?.(),row=state?.reported_device||state?.device;
+   return owner?.mode==='official'&&owner.kind==='glove'&&owner.serial===(row?.sn||row?.serial)&&
+    /^[a-f0-9]{32}$/.test(owner.session||'')&&owner.session===state?.session_id?owner:null;
+  }
   function render(){
    if(destroyed)return;const s=state||{},busy=!!pending||!!s.busy,active=s.active===true,phase=s.phase,scanCleanup=s.scan_cleanup_required===true&&!active;
    setText('ov-title',t('官方 CLI','Official CLI'));setText('ov-description','');
@@ -90,7 +95,7 @@
    $('ov-start').disabled=!fresh||busy||s.scan_cleanup_required===true||active&&!newDevice||!!s.scanning||s.supported!==true||s.can_start!==true&&!switchReady||!$('ov-device').value||calibrationRunning||calibrationBusy||!calibrationVerified;
    calibrate.disabled=!!pending||s.scan_cleanup_required===true||calibrationBusy||calibrationMeta.ready!==true;calibrate.setAttribute('aria-controls','ov-shared-stage');setText('ov-calibrate',calibrationBusy?t('正在准备…','Preparing…'):calibrationMeta.actionLabel||t('开始标定','Start calibration'));setText('ov-start',pending==='connection_switch'?t('正在切换…','Switching…'):newDevice?t('切换设备','Switch device'):t('接入并查看','Connect and view'));setText('ov-stop',pending==='official_viz_stop'?t('正在断开…','Disconnecting…'):t('断开设备画面','Disconnect device view'));
    const gloveOwned=ownedSN&&[s.reported_device,s.device].some(row=>(row?.sn||row?.serial)===ownedSN&&/glove/i.test([row.kind,row.type,row.device_type,row.model].join(' ')));
-   teleoperation.hidden=!active||!gloveOwned||calibrating||blank;teleoperation.disabled=!fresh||busy||s.scan_cleanup_required===true||!switchReady||calibrationRunning||calibrationBusy;teleoperation.textContent=t('切换到遥操作','Switch to teleoperation');
+   teleoperation.hidden=!active||!gloveOwned||calibrating||blank;teleoperation.disabled=!fresh||busy||s.scan_cleanup_required===true||!viewerGloveOwner()||window.WujiConnectionSwitch?.busy?.()===true||calibrationRunning||calibrationBusy;teleoperation.textContent=t('前往遥操作','Go to teleoperation');
    if(scanCleanup)setText('ov-stop',pending==='official_viz_stop'?t('正在结束查找…','Ending discovery…'):t('结束设备查找','Finish device discovery'));
    $('ov-stop').disabled=pending==='official_viz_stop'||!scanCleanup&&!active&&!s.reserved&&!['starting','running','stopping'].includes(phase);
    $('ov-focus').disabled=!frame;$('ov-reload').disabled=blank?!!offlineLoading:!fresh||!active||phase!=='running';$('ov-stop').hidden=!scanCleanup&&!active&&!s.reserved&&!['starting','running','stopping'].includes(phase);
@@ -103,11 +108,12 @@
     setText('ov-message',active||s.reserved?t('设备会话仍在运行，切回实时设备可查看或停止。','The device session is still running. Return to Live device to view or stop it.'):'');
    }
    const fault=blank?offlineError||viewerError:transportError||actionError||text(s.error)||viewerError;
+   const releasedError=fresh&&!blank&&!calibrating&&!active&&!s.reserved&&phase==='error'?noticeText(text(s.viewer_error)):'';
    const localized=noticeText(fault);
    const actionHint=blank?t('重载查看器，或在详细日志中核对原因。','Reload the Viewer or check the detailed log.'):!fresh?t('请刷新状态后再查看。','Refresh the status to continue.'):viewerError?t('请重新载入画面。','Reload the view.'):t('请查看详细日志后重试。','Review the detailed log and try again.');
-   setText('ov-error',fault?(localized!==fault?localized:actionHint):'');
+   setText('ov-error',fault?(localized!==fault?localized:actionHint):releasedError);
    setText('ov-empty-title',!fresh?t('设备状态待核对','Device status unverified'):s.supported===false?t('当前环境无法打开设备画面','Live view unavailable in this environment'):active?t('等待设备画面','Waiting for live view'):t('设备画面','Live view'));
-   setText('ov-empty-message',fault?'':active?t('可在上方停止画面会话。','Use the controls above to stop the Viewer session.'):fresh&&s.supported!==false?t('在设备页选择设备，再打开画面。','Select a device on Devices, then open its view.'):'');
+   setText('ov-empty-message',fault||releasedError?'':active?t('可在上方停止画面会话。','Use the controls above to stop the Viewer session.'):fresh&&s.supported!==false?t('在设备页选择设备，再打开画面。','Select a device on Devices, then open its view.'):'');
    if(blank){setText('ov-empty-title',offlineError?t('查看器暂不可用','Viewer unavailable'):t('正在打开查看器','Opening the Viewer'));setText('ov-empty-message','');}
    if(calibrating){setText('ov-state',text(calibrationMeta.status));setText('ov-message',noticeText(calibrationMeta.reason));setText('ov-version',text(calibrationMeta.runtime,200));root.querySelector('.ov-session').hidden=!calibrationRunning&&!calibrationBusy;setText('ov-identity','');}
    if(liveOwned)setText('ov-message','');sourceInfo.hidden=!$('ov-message').textContent&&connectDevice.hidden;
@@ -140,11 +146,17 @@
   function syncVisibility(){if(destroyed)return;const now=visible();if(!now){setFocus(false);detach();}if(now!==lastVisible){lastVisible=now;if(now){refresh();if(viewMode==='offline'&&!offline&&!offlineError)loadOffline();}}syncFrame();}
   async function switchTo(target){
    if(pending)return;readEpoch++;const own=++sequence;pending='connection_switch';actionError='';render();
-   try{if(!window.WujiConnectionSwitch)throw Error(t('切换入口尚未就绪，请稍后重试。','Connection switching is not ready. Retry shortly.'));const result=await window.WujiConnectionSwitch.run(target);if(result.routed)return;await refresh();if(target.mode==='teleoperation'){location.hash='#glove';window.WujiWorkspace?.showPage();}}
+   try{if(!window.WujiConnectionSwitch)throw Error(t('切换入口尚未就绪，请稍后重试。','Connection switching is not ready. Retry shortly.'));const result=await window.WujiConnectionSwitch.run(target);if(result.routed)return;await refresh();}
    catch(error){if(own===sequence)actionError=error.message;}
    finally{if(own===sequence)pending='';if(!destroyed){render();window.dispatchEvent(new CustomEvent('official-viz-update'));}}
   }
-  $('ov-scan').onclick=()=>act('official_viz_scan',{},previewOnly(consoleState));$('ov-start').onclick=()=>{if($('ov-start').disabled)return;selectMode('device');switchTo({mode:'official',serial:$('ov-device').value,theme:theme()});};teleoperation.onclick=()=>{if(teleoperation.disabled)return;const row=state?.reported_device||state?.device;if(window.WujiDeviceUse){window.WujiDeviceUse.open('teleoperation',{...row,kind:'glove',serial:row?.sn||row?.serial||''}).catch(()=>{});return;}switchTo({mode:'teleoperation',serial:row?.sn||row?.serial||''});};$('ov-stop').onclick=()=>act('official_viz_stop');$('ov-device').onchange=()=>{wantedSerial=$('ov-device').value;window.WujiDeviceInventory?.select(wantedSerial);options.onDeviceChange?.(wantedSerial,selection().device);render();};
+  $('ov-scan').onclick=()=>act('official_viz_scan',{},previewOnly(consoleState));$('ov-start').onclick=()=>{if($('ov-start').disabled)return;selectMode('device');switchTo({mode:'official',serial:$('ov-device').value,theme:theme()});};
+  teleoperation.onclick=()=>{
+   const owner=viewerGloveOwner();
+   if(teleoperation.disabled||teleoperation.hidden||!owner)return;
+   window.WujiDeviceUse.open('teleoperation',{kind:'glove',serial:owner.serial},{viewOwner:{...owner}}).catch(()=>{});
+  };
+  $('ov-stop').onclick=()=>act('official_viz_stop');$('ov-device').onchange=()=>{wantedSerial=$('ov-device').value;window.WujiDeviceInventory?.select(wantedSerial);options.onDeviceChange?.(wantedSerial,selection().device);render();};
   function selectMode(value){viewMode=value;setFocus(false);render();if(value==='offline'&&!offline)loadOffline();}
   function setTask(value){const next=value==='calibration'?'calibration':'view',changed=next!==task;task=next;if(changed)setFocus(false);render();if(changed)options.onTaskChange?.(task);}
   function showDeviceMode(){setTask('view');selectMode('device');$('ov-task-view').focus({preventScroll:true});}

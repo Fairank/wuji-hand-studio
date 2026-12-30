@@ -207,6 +207,15 @@
   const select=document.getElementById('demonstration-hand');
   if(select){select.value=serial;select.dispatchEvent(new Event('change'));}
  }
+ function checkNewPreview(value,serial){
+  const sw=value?.connection_switch,v=value?.official_viz,g=value?.glove;
+  const owner=currentOwner(value);
+  if(!value?.csrf||!sw||sw.busy||sw.owner_error||!/^[a-f0-9]{64}$/.test(sw.expected_owner||'')||
+     sw.current_owner&&!owner||owner?.serial===serial||
+     g?.busy&&(owner?.mode!=='teleoperation'||g.glove_serial!==owner.serial)||
+     (v?.active||v?.reserved)&&(owner?.mode!=='official'||serialOf(v.reported_device||v.device)!==owner.serial))
+   throw Error(t('当前连接已变化，请重新核对。','The current connection changed. Verify it again.'));
+ }
  async function useFeature(purpose,device=null,options={}){
   if(!['official','teleoperation','calibration','hand'].includes(purpose)||featureOwner)return;
   const retryView=options.retryOwner?{epoch:viewEpoch,hash:location.hash}:null;
@@ -222,6 +231,7 @@
   try{
    const before=await state();ticket.owner_context=before.connection_switch?.expected_owner;ticket.before_transition={request_id:before.connection_switch?.request_id||null,attempt_id:before.connection_switch?.attempt_id||null};if(!current()||serviceToken&&before.csrf!==serviceToken)return;
    checkRetryView(retryView,before);
+   if(options.newPreview)checkNewPreview(before,ticket.serial);
    if(!options.viewOwner&&visibleContext!=null&&(!/^[a-f0-9]{64}$/.test(visibleContext)||before.connection_switch?.expected_owner!==visibleContext))throw Error(t('当前连接已变化，请重新核对。','The current connection changed. Verify it again.'));
    if(options.viewOwner||options.retryOwner){
     const expected=options.viewOwner||options.retryOwner,actual=currentOwner(before),observed=currentOwner(),target={mode:expected.mode,serial:expected.serial,user_id:expected.user_id,profile:expected.profile};
@@ -294,7 +304,11 @@
 
  directory.setUseHandler(async(mode,device)=>{
   const owner=currentOwner(),serialAtClick=serialOf(device),expectedContext=observedState?.connection_switch?.expected_owner;
-  if(mode==='official'&&device.kind==='glove'&&owner?.kind==='glove'&&owner.serial===serialAtClick&&['official','teleoperation'].includes(owner.mode)){await useFeature(owner.mode,device,{viewOwner:{...owner}});return;}
+  if(['official','preview'].includes(mode)&&device.kind==='glove'&&owner?.kind==='glove'&&owner.serial===serialAtClick&&['official','teleoperation'].includes(owner.mode)){
+   await useFeature(mode==='preview'?'teleoperation':owner.mode,{kind:'glove',serial:serialAtClick},{viewOwner:{...owner}});return;
+  }
+  const epoch=serviceEpoch;
+  if(mode==='preview')checkNewPreview(observedState,serialAtClick);
   if(mode==='hand'&&device.kind==='hand'&&owner?.mode==='hand'&&owner.kind==='hand'&&owner.serial===serialAtClick){
    await useFeature('hand',device,{viewOwner:{...owner},handViewProfile:observedState?.device_profile?.id});return;
   }
@@ -312,11 +326,10 @@
    await useFeature('hand',found,{navigate:false,expectedContext});return;
   }
   if(found.kind!=='glove')throw Error(t('请先选择手套','Select a glove first'));
-  chooseGlove(found);
-  if(mode==='calibration'){await useFeature('calibration',found,{expectedContext});return;}
+  if(mode==='calibration'){chooseGlove(found);await useFeature('calibration',found,{expectedContext});return;}
   if(mode!=='preview')throw Error('Unknown device workflow');
-  // This button is the explicit purpose choice. The shared coordinator ends
-  // only its exact source owner and opens the SDK; following remains separate.
-  await useFeature('teleoperation',found,{expectedContext});return;
+  if(epoch!==serviceEpoch||expectedContext!==observedState?.connection_switch?.expected_owner)return;
+  checkNewPreview(observedState,serial);
+  await useFeature('teleoperation',{kind:'glove',serial},{expectedContext,newPreview:true});return;
  });
 })();

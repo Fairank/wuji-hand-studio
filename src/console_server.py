@@ -260,13 +260,19 @@ class Controller:
                     raise ValueError('Saved profile side or teleoperation target changed')
         return current
 
+    def _warm_teleoperation_runtime(self,route):
+        if getattr(self,'factory',None) is vm_client and route.get('mode')=='wsl':
+            from managed_runtime import warm_for_teleoperation
+            warm_for_teleoperation()
+
     def _saved_profile_preflight(self,serial,side,profile=None,*,cancel_check=None):
         from saved_calibration import preflight_saved_profile
         from cli_coordination import gate,reservation
         from connection_switch import owner
         from bridge_config import load_config
         from official_device_discovery import use_native
-        if not use_native(load_config()):raise ValueError('Saved native profiles are unavailable for this controller')
+        route=load_config()
+        if not use_native(route):raise ValueError('Saved native profiles are unavailable for this controller')
         scope=self._saved_profile_scope(internal=True);attempt=scope['attempt_id'];config=self.connection_switch._config()
         def check():
             if cancel_check is not None:cancel_check()
@@ -279,6 +285,7 @@ class Controller:
             marker=reservation(self.official_viz.folder)
             if marker and not (source and source['mode']=='official' and marker.get('kind')=='viz' and marker.get('token')==source['session']):
                 raise ValueError('Another device task owns the official profile')
+            self._warm_teleoperation_runtime(route)
             proof=preflight_saved_profile(serial,side,profile,folder=self.reports.parent/'saved_profile_transfer',
                 workspace=os.environ.get('WUJI_FLEET_ID') or 'main',cancel_check=check)
             check()
@@ -311,10 +318,22 @@ class Controller:
         # route across Windows/managed-controller broadcast domains.
         from bridge_config import load_config
         from official_device_discovery import use_native
-        if use_native(load_config()):
+        controller_route=load_config()
+        startup={}
+        if use_native(controller_route):
             from calibration_transport import route_from_discovery
             check()
-            route=route_from_discovery(self.calibration_devices(fresh=True),proof['serial'])
+            recent=getattr(getattr(self,'official_viz',None),'take_entry_device',None)
+            row=(recent(proof['serial'],glove_side=proof['side'])
+                 if scope.get('source') is None and callable(recent) else None)
+            route=route_from_discovery([row],proof['serial']) if isinstance(row,dict) else None
+            if route is None:
+                # Only a committed handover needing a fresh scan has useful
+                # overlap. Keep this lookup local to this exact SDK start.
+                if (getattr(self,'factory',None) is vm_client and controller_route.get('mode')=='wsl'
+                        and sys.platform=='win32' and getattr(sys,'frozen',False)):
+                    startup['pending_release']=self.glove.prefetch_release()
+                route=route_from_discovery(self.calibration_devices(fresh=True),proof['serial'])
             check()
             if route is not None:private['glove_route']=route
         def ready(receipt):
@@ -353,7 +372,7 @@ class Controller:
             check()
             Controller._retire_sdk_session_config(self)
             started['session']=self.glove.start_calibrated(private,ready,expected_profile=expected_profile,
-                open_guard=lambda:self.connection_switch.open_guard(attempt))
+                open_guard=lambda:self.connection_switch.open_guard(attempt),**startup)
             self.sdk_session_configs[started['session']]=config
         return started['session']
 

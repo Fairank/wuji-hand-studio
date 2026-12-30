@@ -21,3 +21,18 @@ test('an empty in-flight response cannot lengthen the original shorter discovery
 test('raw unconnected unknown side is described as identified after connection, not a connection failure',()=>{const line=source.split(/\r?\n/).find(l=>l.includes('const sideLabel=')),c={t:(zh,en)=>zh,isOwned:()=>false};vm.runInNewContext(line+'\nthis.label=sideLabel;',c);assert.equal(c.label({side:null,in_use:false}),'连接后识别左右');});
 
 test('typed empty Default SDK user remains an exact current preview owner',()=>{const f=fixture();f.c.consoleState.glove.user.user_id='';f.c.consoleState.connection_switch.current_owner.user_id='';const r=f.rows()[0];assert.equal(r.side,'right');assert.equal(r.view_only,true);assert.equal(f.c.usable(r),true);});
+test('paired SDK feedback remains visible but cannot open a second hand session',()=>{
+ const state=sdkState(),serial='H_SYNTHETIC_PAIR';
+ state.glove.feedback={connection:'connected',device_id:serial,identified_device:{source:'sdk_identity',serial,profile:'hand2_right'}};
+ const paired={sn:serial,kind:'hand',generation:'hand2',side:'right',identity_verified:true,identity_source:'sdk_identity',
+  in_use:true,last_seen:999,stale:false,selectable:true};
+ const f=fixture({state,rows:[ownedRow(),paired]});
+ const row=()=>f.rows().find(r=>r.sn===serial);
+ assert.equal(f.rows().length,2);assert.equal(row().selectable,false);assert.equal(f.c.usable(row()),false);
+ f.inventory({devices:[ownedRow(),{...paired,stale:true,last_seen:null,conflict:true}]});
+ assert.equal(row().conflict,true);assert.equal(row().last_seen,null);assert.equal(f.c.usable(row()),false);
+ f.c.consoleState.glove.feedback.identified_device.profile='hand2_left';assert.equal(row(),undefined);
+ f.c.consoleState.glove.feedback.identified_device.profile='hand2_right';
+ f.c.consoleState.glove.session_id++;assert.equal(row(),undefined);
+ f.c.consoleState.glove.session_id--;f.c.consoleState.glove.feedback.connection='disconnected';assert.equal(row(),undefined);
+});

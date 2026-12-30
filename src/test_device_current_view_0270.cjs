@@ -4,6 +4,14 @@ const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm'),test
 const prelude=fs.readFileSync(path.join(__dirname,'test_device_connect_navigation_0267.cjs'),'utf8').split('for(const [kind,mode,viewHash]')[0],context={require,__dirname,process,structuredClone,console,AbortSignal,AbortController,setTimeout,setInterval,clearInterval,URL};vm.runInNewContext(prelude+'\nthis.fixture=fixture;',context);const fixture=context.fixture;
 const count=f=>f.calls.filter(c=>c.body?.name==='connection_switch').length;
 function home(f){f.location.hash='#home';}
+test('new preview enters SDK without inheriting hand or follow intent from the discovery row',async()=>{
+ const f=fixture();
+ Object.assign(f.row,{mode:'teleoperation',hand_serial:'IGNORED',user_id:'IGNORED',profile:'hand1_left',address:'192.0.2.111:50001'});
+ await f.use('preview');
+ assert.equal(f.location.hash,'#glove');
+ assert.deepEqual(Array.from(f.calls.filter(c=>c.body),c=>c.body.name),['connection_switch']);
+ assert.deepEqual({...f.calls.find(c=>c.body).body.target},{mode:'teleoperation',serial:f.sn});
+});
 test('same-SN SDK owner View preserves session/wearer/profile and sends no new switch or control',async()=>{const f=fixture();await f.use('preview');const owner=structuredClone(f.state().connection_switch.current_owner),before=count(f);home(f);await f.use('official');assert.equal(f.location.hash,'#glove');assert.deepEqual(JSON.parse(JSON.stringify(f.state().connection_switch.current_owner)),owner);assert.equal(count(f),before);});
 test('CLI View remains on its exact current purpose without another connection request',async()=>{const f=fixture();await f.use('official');home(f);const before=count(f);await f.use('official');assert.equal(f.location.hash,'#connection');assert.equal(count(f),before);});
 test('explicit CLI choice still transfers SDK purpose and Hand Connect keeps original navigation',async()=>{const f=fixture();await f.use('preview');await f.window.WujiDeviceUse.open('official',{kind:'glove',serial:f.sn});assert.equal(f.state().connection_switch.current_owner.mode,'official');assert.equal(count(f),2);const h=fixture('hand');await h.use('hand');assert.equal(h.location.hash,'#home');assert.equal(h.state().connection_switch.current_owner.mode,'hand');});

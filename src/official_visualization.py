@@ -23,6 +23,25 @@ def _backend(config):
     return 'windows_native' if native_network(config) else 'linux_controller'
 
 
+def _unique_fields(pairs):
+    fields={}
+    for key,value in pairs:
+        if key in fields:raise ValueError('Duplicate Viewer record field')
+        fields[key]=value
+    return fields
+
+
+def _connect_timeout(text,serial):
+    """Match the single Windows 12.21 diagnostic, never a command suggestion alone."""
+    if not text or len(text)>2048:return False
+    try:report=json.loads(text,object_pairs_hook=_unique_fields)
+    except (ValueError,RecursionError):return False
+    return (report==dict(error=dict(code=4,kind='unavailable',reason='no_response',
+        hint='wuji device check --sn '+serial,message='Connection timeout - please check: '
+        '1) Device IP is reachable (same subnet) 2) Device static IP configuration 3) Firewall settings'))
+        and type(report['error']['code']) is int)
+
+
 def viewer_url(value,theme=None):
     if not isinstance(value,str) or len(value)>4096:raise ValueError('Invalid official viewer URL')
     parsed=urlsplit(value)
@@ -37,6 +56,24 @@ def viewer_url(value,theme=None):
         if theme not in {'light','dark'}:raise ValueError('Unsupported viewer theme')
         pairs=[(k,v) for k,v in pairs if k!='theme']+[('theme',theme)]
     return urlunsplit((parsed.scheme,parsed.netloc,parsed.path,urlencode(pairs),''))
+
+
+def _viewer_selector(serial,version,route):
+    """Recheck the same wired link in the worker immediately before CLI launch."""
+    fallback=['--sn',serial]
+    if (version!='2026.12.21' or not serial.startswith('WG1') or not isinstance(route,dict)
+            or route.get('serial')!=serial or route.get('side') not in ('right','left')):
+        return fallback
+    from calibration_transport import validate_glove_route
+    from glove_windows_link import _sources
+    try:
+        if not (0<=time.time()-route['seen']<8 and 0<=monotonic()-route['tick']<8):return fallback
+        address=validate_glove_route(dict(source='official_discovery',serial=serial,address=route['address']),serial)['address']
+        host,port=address.split(':')
+        if (port=='50001' and route['address']=='udp://'+address and
+                _sources(host)=={route['local']}):return ['--address',address]
+    except (ValueError,TypeError,KeyError,OSError,AttributeError):pass
+    return fallback
 
 
 def native_worker_main(arguments):
@@ -61,7 +98,8 @@ def native_worker_main(arguments):
             component=prepare(strict=True)
             if component['version']!=marker.get('cli_version'):raise ValueError('Official CLI changed before Viewer launch')
         from native_jsonl_worker import run
-        return run([component['binary'],'viz','--sn',serial,'--no-zero','--no-open','--jsonl'])
+        selector=_viewer_selector(serial,component['version'],marker.get('viewer_route'))
+        return run([component['binary'],'viz',*selector,'--no-zero','--no-open','--jsonl'])
     except Exception as error:
         print(json.dumps(dict(type='error',message=str(error)[:700])),flush=True)
         return 1
@@ -83,7 +121,9 @@ class OfficialVisualization:
         self.scan_finished=threading.Event();self.scan_finished.set()
         self.scan_token=None;self.scan_job=None;self.scan_needs_close=False
         self.observation_config=None
+        self._entry_observation=None
         self.observation_network=self.scan_network=None
+        self._viewer_observation=None
         self.scan_pauses=0
         self.state=dict(supported=sys.platform=='win32' or sys.platform.startswith('linux'),busy=False,active=False,phase='idle',device=None,devices=[],scanning=False,scan_cleanup_required=False,scanned_at=None,scan_completed_at=None,network_revision=None,sdk_devices=[],sdk_scanned_at=None,sdk_error=None,viewer_url=None,cli_version=None,error=None,logs=[],started_at=None,stream_freshness='not_reported',zero_on_start=False)
         self.state['network_notice']=None
@@ -97,6 +137,8 @@ class OfficialVisualization:
         return TOPOLOGY.read(refresh=refresh)
 
     def _retire_directory(self,*,network_changed=False):
+        self._entry_observation=None
+        self._viewer_observation=None
         self._controller_due=None
         if network_changed:
             # Passive controller observations can outlive a dock's interface.
@@ -214,12 +256,12 @@ class OfficialVisualization:
                 self.scan_network=network
                 # Keep the last complete observations while refreshing. Their
                 # original timestamps still expire; a refresh never renews them.
-                self.state.update(busy=True,scanning=True,scan_cleanup_required=False,error=None,phase='idle',
+                self.state.update(busy=True,scanning=True,scan_cleanup_required=False,error=None,viewer_error=None,phase='idle',
                                   network_revision=network)
                 self.scan_cancel.clear();self.scan_done.clear();self.scan_finished=threading.Event()
         return token
 
-    def _finish_scan(self,token,*,observations=None,config=None,network_changed=False):
+    def _finish_scan(self,token,*,observations=None,config=None,network_changed=False,entry_observed=None):
         """Publish idle only after the exact discovery marker was released."""
         try:
             with gate(self.folder):
@@ -247,6 +289,7 @@ class OfficialVisualization:
                             self._controller_due=0
                         self.observation_config=copy.deepcopy(config)
                         self.observation_network=self.scan_network
+                        self._entry_observation=(observations['scanned_at'],entry_observed) if entry_observed is not None else None
                     self.scan_finished.set()
                     self.scan_token=None;self.scan_job=None;self.scan_needs_close=False
                     self.scan_network=None
@@ -307,6 +350,8 @@ class OfficialVisualization:
             devices=value.get('devices')
             if not isinstance(devices,list):raise ValueError('Invalid official device list')
             native_seen=time.time()
+            observed=monotonic() if native_network(config) else None
+            entry_observed=observed if supplement else None
             # Only this completed Windows inventory read can suggest a route.
             # Never use a cached directory or an inline calibration/firmware read.
             if (supplement and native_network(config) and callable(self.after_discovery)
@@ -377,6 +422,7 @@ class OfficialVisualization:
                 if self.scan_token!=token or self.scan_cancel.is_set() or config!=load_config():
                     raise DiscoveryDeferred('Device discovery scope changed')
                 check_network()
+                self._viewer_observation=(native_seen,observed) if observed is not None else None
                 publication=dict(devices=devices,scanned_at=native_seen,sdk_devices=sdk_rows,
                                  host_devices=host_rows,host_scanned_at=host_seen,
                                  sdk_scanned_at=sdk_seen,sdk_error=sdk_error,sdk_backend=sdk_backend,network_notice=network_notice,
@@ -406,7 +452,8 @@ class OfficialVisualization:
                     self.state['error']=None if isinstance(error,DiscoveryDeferred) else str(error)[:700]
             devices=None
         finally:
-            if clean:finished=self._finish_scan(token,observations=publication,config=config,network_changed=network_changed)
+            if clean:finished=self._finish_scan(token,observations=publication,config=config,network_changed=network_changed,
+                                               entry_observed=entry_observed if publication is not None else None)
             else:
                 with self.lock:
                     if self.scan_token==token:self.scan_finished.set()
@@ -445,6 +492,73 @@ class OfficialVisualization:
             if not self._finish_scan(token):raise ValueError(self.snapshot()['error'])
             self._set(phase='idle',error=None)
             return self.snapshot()
+
+    def take_entry_device(self,serial,*,glove_side=None):
+        """Consume one recent Windows inventory result for a new preview.
+
+        Never use this after releasing an owner, for calibration, or for a
+        firmware action. The Viewer and SDK still verify the connected serial.
+        """
+        from bridge_config import load_config
+        from device_inventory import normalize_devices
+        with self.lock:
+            stamp,self._entry_observation=self._entry_observation,None
+            s=self.state
+            if (stamp is None or s['phase']!='idle' or s['busy'] or s['active'] or s['scanning']
+                    or self.scan_token or self.token or s.get('scan_cleanup_required')
+                    or s.get('error') or s.get('viewer_error') or s.get('sdk_error')
+                    or s.get('backend')!='windows_native' or s.get('scanned_at')!=stamp[0]
+                    or not 0<=monotonic()-stamp[1]<8 or not 0<=time.time()-stamp[0]<8):
+                return None
+            config=load_config()
+            if not native_network(config) or self.observation_config!=config:return None
+            from windows_ethernet import TOPOLOGY
+            revision=self._network_revision(config,refresh=True)
+            if not revision or self.observation_network!=revision or not TOPOLOGY.links():return None
+            rows=s['devices']
+            if len(rows)>512:return None
+            info=normalize_devices(rows,source='official_cli',observed_at=stamp[0],ttl=8)
+            if info['conflicts'] or info['rejected'] or len(rows)!=len(info['devices']):return None
+            device=next((r for r in info['devices'] if r['sn']==serial),None)
+            if (not device or not device['selectable'] or device.get('address_conflicts')
+                    or device.get('kind_source')!='device' or device.get('side_source')!='device'
+                    or len(device.get('addresses',[]))!=1):return None
+            if glove_side is not None and (device['kind']!='glove' or device['side']!=glove_side):return None
+            return device
+
+    def _viewer_route(self,serial,version,config):
+        """Only a recent, unambiguous CLI observation may skip a second CLI scan."""
+        stamp=self._viewer_observation
+        s=self.state
+        if (version!='2026.12.21' or not serial.startswith('WG1') or not stamp
+                or s.get('backend')!='windows_native' or s.get('scanned_at')!=stamp[0]
+                or s.get('error') or s.get('scanning') or s.get('scan_cleanup_required')
+                or not 0<=time.time()-stamp[0]<8 or not 0<=monotonic()-stamp[1]<8
+                or self.observation_config!=config or not self.observation_network
+                or self.observation_network!=self._network_revision(config,refresh=True)):
+            return None
+        from device_inventory import normalize_devices
+        from calibration_transport import route_from_discovery
+        from glove_windows_link import _sources
+        rows=s['devices']
+        if len(rows)>512:return None
+        info=normalize_devices(rows,source='official_cli',observed_at=stamp[0],ttl=8)
+        if info['conflicts'] or info['rejected'] or len(rows)!=len(info['devices']):return None
+        device=next((row for row in info['devices'] if row['sn']==serial),None)
+        raw=next((row for row in rows if row.get('sn')==serial),None)
+        if (not device or not raw or not device['selectable'] or device.get('address_conflicts')
+                or device['kind']!='glove' or raw.get('device_type')!='wuji_glove'
+                or raw.get('handedness') not in ('right','left') or device['side']!=raw['handedness']
+                or device['transport']!='udp' or raw.get('status') not in (None,'online','available','reachable')
+                or len(device['addresses'])!=1):return None
+        try:
+            route=route_from_discovery(rows,serial)
+            if not route or raw.get('address')!='udp://'+route['address']:return None
+            host,port=route['address'].split(':')
+            if port!='50001':return None
+            local,=_sources(host)
+        except (OSError,ValueError,AttributeError):return None
+        return dict(serial=serial,side=device['side'],address=raw['address'],local=local,seen=stamp[0],tick=stamp[1])
 
     def discover_inline(self):
         """Explicit synchronous scan for calibration, with identical ownership."""
@@ -490,10 +604,11 @@ class OfficialVisualization:
                     kind=' '.join(str(found.get(k,'')) for k in ('model','type','device_type','device_name')).lower()
                     if serial.startswith('WH1') or ('hand' in kind and '2' not in kind and not serial.startswith('WH2')):raise ValueError('官方 viz 当前支持 Hand 2 和 Glove / Official viz supports Hand 2 and Glove')
                     self.token=token;self.config=config
+                    self._entry_observation=None
                     self.native_stop.clear()
                     self.native_cancel_sent=False
                     self.state['native_release']=None
-                    self.state.update(busy=True,active=False,phase='starting',viewer_url=None,error=None,logs=[],device=found,reported_device=None,started_at=time.time())
+                    self.state.update(busy=True,active=False,phase='starting',viewer_url=None,error=None,viewer_error=None,logs=[],device=found,reported_device=None,started_at=time.time())
                     if native_network(config):
                         marker=reservation(self.folder)
                         marker.update(backend='windows_native',job_name='Local\\HandWorkbench-OfficialViz-'+token,serial=serial)
@@ -582,6 +697,7 @@ class OfficialVisualization:
         """Read original JSONL directly on macOS or via the Windows Ctrl+C worker."""
         job=None;p=None;reader=None;timer_done=threading.Event();finished=threading.Event();cleanup=False
         child_exit=None;exit_seen=False;transport_error=None;pending='';token=self.token
+        diagnostic=None;startup_failed=False;interrupt_seen=None;controlled_stop=False
         try:
             if mac:
                 from native_cli_macos import prepare, prepare_viewer, OwnedProcess
@@ -600,6 +716,9 @@ class OfficialVisualization:
                         or marker.get('serial')!=serial or marker.get('pid')!=os.getpid()
                         or not marker.get('start') or marker['start']!=identity(os.getpid())):
                     raise ValueError('Mac Viewer ownership changed')
+                route=None if mac else self._viewer_route(serial,component['version'],self.config)
+                marker.pop('viewer_route',None)
+                if route:marker['viewer_route']=route
                 marker['cli_version']=component['version'];atomic(self.folder/'session.json',marker)
                 if mac:
                     command=[component['binary'],'viz','--sn',serial,'--no-zero','--no-open','--jsonl']
@@ -632,11 +751,13 @@ class OfficialVisualization:
                     if not finished.wait(7):job.terminate_and_wait(5)
             threading.Thread(target=timeout,daemon=True).start()
             def accept(line):
-                try:event=json.loads(line)
+                try:event=json.loads(line,object_pairs_hook=_unique_fields)
                 except ValueError:self._log(line.rstrip());return
                 if not isinstance(event,dict) or event.get('status')!='running':return
                 reported=event.get('device') or {}
                 if reported.get('sn')!=serial:raise ValueError('Official Viewer returned a different device serial')
+                if route and reported.get('handedness')!=route['side']:
+                    raise ValueError('手套左右手与查找结果不一致，请重新查找 / Official Viewer glove side mismatch')
                 url=viewer_url((event.get('viewer') or {}).get('url'),theme)
                 for endpoint in (url,dict(parse_qsl(urlsplit(url).query))['url']):
                     with socket.create_connection(('127.0.0.1',urlsplit(endpoint).port),timeout=5):pass
@@ -653,13 +774,22 @@ class OfficialVisualization:
                     accept(line)
                     continue
                 if len(line)>128*1024:raise ValueError('Viewer worker transport record too large')
-                event=json.loads(line)
+                event=json.loads(line,object_pairs_hook=_unique_fields)
                 if not isinstance(event,dict) or exit_seen:raise ValueError('Invalid or late Viewer worker event')
                 kind=event.get('type')
                 if kind in ('output','diagnostic'):
                     text=event.get('text')
                     if not isinstance(text,str) or len(text)>65536:raise ValueError('Invalid Viewer worker output')
-                    if kind=='diagnostic':self._log(text.rstrip());continue
+                    if interrupt_seen is not None:
+                        interrupt_seen=False  # Only the final, unique disconnect report counts.
+                    elif kind=='diagnostic' and text.rstrip('\r\n')=='interrupted, disconnecting...':
+                        with self.lock:
+                            interrupt_seen=(set(event)=={'type','text'} and self.native_cancel_sent
+                                and self.native_stop.is_set() and self.state['phase']=='stopping')
+                    if kind=='diagnostic':
+                        diagnostic=text if diagnostic is None and set(event)=={'type','text'} else ''
+                        self._log(text.rstrip());continue
+                    diagnostic=''  # No stdout, including a previous running report, is eligible.
                     pending+=text
                     while '\n' in pending:
                         row,pending=pending.split('\n',1)
@@ -669,6 +799,7 @@ class OfficialVisualization:
                 elif kind=='exit':
                     child_exit=event.get('exitstatus');exit_seen=True
                     if type(child_exit) is not int:raise ValueError('Invalid Viewer CLI exit status')
+                    if set(event)!={'type','exitstatus'}:diagnostic='';interrupt_seen=False
                 elif kind=='error':transport_error=str(event.get('message') or 'Viewer worker failed')[:700]
                 else:raise ValueError('Unsupported Viewer worker event')
             if pending:accept(pending)
@@ -678,16 +809,34 @@ class OfficialVisualization:
                 # proof of a successful handover.
                 if code==130 and self.native_cancel_sent and self.state['phase']=='stopping':code=0
                 child_exit=code
-            if code or child_exit!=0 or transport_error:
+            windows_1221=(not mac and type(code) is int and code==0 and exit_seen and component['version']=='2026.12.21')
+            no_response=windows_1221 and child_exit==4 and _connect_timeout(diagnostic,serial)
+            # The CLI can log 130 while Windows reports STATUS_CONTROL_C_EXIT
+            # to its parent. Neither result alone is a handover receipt.
+            interrupted=(windows_1221 and child_exit in (130,0xC000013A,-1073741510)
+                         and interrupt_seen and not pending)
+            if code or transport_error or (child_exit!=0 and not no_response and not interrupted):
                 raise ValueError(transport_error or 'Official Viewer CLI exit is unconfirmed')
             deadline=time.monotonic()+2
             while job.active_processes() and time.monotonic()<deadline:time.sleep(.02)
-            if job.active_processes():raise ValueError('Official Viewer descendants did not exit after Ctrl+C')
+            remaining=job.active_processes()
+            if remaining or ((no_response or interrupted) and type(remaining) is not int):
+                raise ValueError('Official Viewer descendants did not exit after Ctrl+C')
             with self.lock:
                 if self.token!=token or self.process is not p:raise ValueError('Viewer worker ownership changed before release')
                 requested=self.state['phase']=='stopping'
-                self.state.update(active=False,busy=False,phase='idle' if requested else 'exited',viewer_url=None,native_release='graceful')
-                if child_exit and not requested:self.state.update(phase='error',error='官方可视化进程退出 / Official visualization exited ('+str(child_exit)+')')
+                if interrupted:
+                    if self.native_job is not job or job.process is not p:
+                        raise ValueError('Viewer worker ownership changed before release')
+                    controlled_stop=True
+                elif no_response:
+                    if (self.state['phase']!='starting' or self.state['active'] or self.state.get('reported_device')
+                            or self.native_stop.is_set() or self.native_cancel_sent or self.native_job is not job):
+                        raise ValueError('Official Viewer CLI exit is unconfirmed')
+                    # Publish nothing until the worker, relay and exact session have all closed.
+                    startup_failed=True
+                else:
+                    self.state.update(active=False,busy=False,phase='idle' if requested else 'exited',viewer_url=None,native_release='graceful')
         except Exception as error:
             with self.lock:
                 if self.token==token:self._set(active=False,busy=False,phase='error',viewer_url=None,error=str(error)[:700],native_release='unconfirmed')
@@ -711,12 +860,48 @@ class OfficialVisualization:
                 for stream in (p.stdin,p.stdout,p.stderr):
                     if stream is not None and (stream is not p.stderr or reader is None or not reader.is_alive()):
                         try:stream.close()
-                        except (OSError,AttributeError):pass
+                        except (OSError,AttributeError):
+                            if startup_failed or controlled_stop:cleanup=False
             if cleanup:
                 with gate(self.folder),self.lock:
-                    release(token,self.folder)
-                    if self.token==token:self.token=None
-            elif current:self._set(phase='error',busy=False,active=False,viewer_url=None,error='原生 CLI 退出未确认，请重试停止 / Native CLI cleanup unconfirmed; retry Stop')
+                    if (startup_failed or controlled_stop) and self.token==token:
+                        self._finish_windows_exit(marker,serial,reader,controlled_stop)
+                    else:
+                        release(token,self.folder)
+                        if self.token==token:self.token=None
+            else:
+                with self.lock:
+                    if self.token==token:self._set(phase='error',busy=False,active=False,viewer_url=None,
+                        native_release='unconfirmed',error='原生 CLI 退出未确认，请重试停止 / Native CLI cleanup unconfirmed; retry Stop')
+
+    def _finish_windows_exit(self,marker,serial,reader,controlled_stop):
+        """Publish an exceptional Windows exit only after exact session cleanup under gate and lock."""
+        if controlled_stop:
+            confirmed=(self.state['phase']=='stopping' and self.native_stop.is_set() and self.native_cancel_sent
+                       and self.state.get('native_release') is None and not self.state.get('error')
+                       and self.state['active'] is True and (self.state.get('reported_device') or {}).get('sn')==serial)
+        else:
+            confirmed=(self.state['phase']=='starting' and not self.native_stop.is_set() and not self.native_cancel_sent)
+        confirmed=(confirmed and not reader.is_alive() and self.process is None
+                   and self.native_job is None and self.transport is None)
+        self.state.update(phase='error',busy=False,active=False,viewer_url=None,
+            native_release='unconfirmed',error='原生 CLI 退出未确认，请重试停止 / Native CLI cleanup unconfirmed; retry Stop')
+        if (reservation(self.folder)!=marker or marker.get('kind')!='viz'
+                or marker.get('token')!=self.token or marker.get('job_name')!='Local\\HandWorkbench-OfficialViz-'+self.token
+                or marker.get('backend')!='windows_native' or marker.get('serial')!=serial
+                or marker.get('pid')!=os.getpid() or not marker.get('start')
+                or marker['start']!=identity(os.getpid())):return
+        try:release(marker['token'],self.folder)
+        except OSError:return
+        if reservation(self.folder):return
+        self.token=None
+        if confirmed and controlled_stop:
+            self.state.update(phase='idle',native_release='graceful',error=None,viewer_error=None)
+        elif confirmed:
+            self.state.update(native_release='startup_failed',error=None,viewer_error=(
+                '设备接入超时。请重新查找设备，再检查固件。未确认前请勿刷写。 / '
+                'Device connection timed out. Find devices again and check firmware. '
+                'Do not flash without confirmation.'))
 
     def _cancel_native(self,process,token):
         """One cancel on the exact owned private worker, never another console."""
@@ -861,5 +1046,5 @@ class OfficialVisualization:
         with self.lock:
             if self.token not in (None,expected_token):return self.snapshot()
             if native:self.native_job=None;self.process=None;self.token=None
-            self.state.update(phase='idle',busy=False,active=False,viewer_url=None,error=None)
+            self.state.update(phase='idle',busy=False,active=False,viewer_url=None,error=None,viewer_error=None)
         return self.snapshot()

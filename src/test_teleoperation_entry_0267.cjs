@@ -8,6 +8,22 @@ function entry({selected=null,error='',online=true,pending=false,busy=false,tran
  const button={hidden:false,disabled:false,textContent:''},calls=[],window={WujiDeviceUse:{selected:()=>selected,snapshot:()=>({error}),open:async(...args)=>calls.push(args)}},context={window,state:{connection_switch:{can_switch:canSwitch},calibration},online,pending,$:id=>{assert.equal(id,'glove-start');return button;},t:(zh,en)=>en};
  vm.runInNewContext(fn(glove,'renderSharedStart')+'\n'+fn(glove,'beginSharedTeleoperation')+'\nthis.render=renderSharedStart;this.begin=beginSharedTeleoperation;',context);context.render(busy,transfer);return {button,calls,window,context};
 }
+test('taking over an active viewer requires a separate click bound to this exact glove session',()=>{
+ const e=entry({selected:{kind:'glove',serial:'WG_TEST'}});
+ let owner={mode:'official',kind:'glove',serial:'WG_TEST',session:'1'.repeat(32)};
+ e.window.WujiDeviceUse.current=()=>owner;
+ e.context.state.connection_switch.expected_owner='2'.repeat(64);
+ e.context.render(false,false);
+ assert.equal(e.button.textContent,'End Viewer and take over');
+ assert.equal(e.calls.length,0);
+ owner={...owner,session:'3'.repeat(32)};
+ e.context.begin();assert.equal(e.calls.length,0);
+ e.context.render(false,false);
+ e.context.state.connection_switch.expected_owner='4'.repeat(64);
+ e.context.begin();assert.equal(e.calls.length,0);
+ e.context.render(false,false);e.context.begin();
+ assert.deepEqual(JSON.parse(JSON.stringify(e.calls)),[['teleoperation',{kind:'glove',serial:'WG_TEST'},{navigate:false,expectedContext:'4'.repeat(64)}]]);
+});
 test('SDK optional model-path errors never request recalibration',()=>{for(const message of ['Parameter not set: calibration.hand_model_path','Saved calibration archive changed during verification','Official saved model file metadata is unverified; refresh wearer data','标定资料核对临时文件清理未确认 / Saved calibration readback cleanup is unconfirmed','Calibration continuation identity changed; glove was not opened'])assert.equal(missing(message),false,message);});
 test('only the two official saved-model absence cases offer calibration',()=>{for(const message of ['请先选择已标定的命名佩戴者，或进行标定 / Select a calibrated named wearer or calibrate first','这位佩戴者尚无此侧标定，请先标定 / This wearer has no calibration for this side; calibrate first'])assert.equal(missing(message),true,message);});
 test('idle without selection presents one explicit shared Choose glove entry',async()=>{const e=entry();assert.equal(e.button.hidden,false);assert.equal(e.button.disabled,false);assert.equal(e.button.textContent,'Choose glove');e.context.begin();await Promise.resolve();assert.deepEqual(JSON.parse(JSON.stringify(e.calls)),[['teleoperation',null,{navigate:false}]]);});

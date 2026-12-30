@@ -10,11 +10,33 @@ function fixture({saved=false,current=false,hold=false}={}){
  const context={window,document:{documentElement:{dataset:{}},querySelector:()=>null,querySelectorAll:()=>[],getElementById:()=>null,addEventListener:()=>{}},location,crypto:crypto.webcrypto,CustomEvent:class{constructor(type,options={}){this.type=type;this.detail=options.detail;}},Event:class{constructor(type){this.type=type;}},AbortSignal,AbortController,setInterval,clearInterval,setTimeout,URL,Date,console,fetch:async(url,options={})=>{const action=options.body&&JSON.parse(options.body);calls.push({url,action});if(url==='/api/state')return {ok:true,json:async()=>structuredClone(state)};if(url.startsWith('/api/task-view'))return {ok:true,json:async()=>({current:true,owner_context:AFTER,last_transition_receipt:receipt})};if(action?.name==='connection_switch'){if(hold)await new Promise(resolve=>pending.push({resolve,action}));receipt={version:1,request_id:action.request_id,attempt_id:'d'.repeat(32),expected_owner:action.expected_owner,after_context:AFTER,target_task_id:'synthetic-owned-task',target:action.target};state={...state,official_viz:{active:false},glove:{busy:true,connection:'receiving',session_id:43,glove_serial:SN,user:{user_id:USER},profile:'hand2_left'},connection_switch:{can_switch:true,busy:false,expected_owner:AFTER,attempt_id:receipt.attempt_id,current_owner:{mode:'teleoperation',kind:'glove',serial:SN,session:43,user_id:USER,profile:'hand2_left',purpose:'teleoperation'}}};return {ok:true,json:async()=>({ok:true,connection_switch_receipt:receipt})};}throw Error('Unexpected synthetic request '+url);}};
  vm.createContext(context);vm.runInContext(source,context);window.dispatchEvent(new context.CustomEvent('console-state',{detail:structuredClone(state)}));return {window,context,calls,events,location,pending,replaceService(token){window.dispatchEvent(new context.Event('console-offline'));state={...structuredClone(state),csrf:token,connection_switch:{...state.connection_switch,expected_owner:'e'.repeat(64)}};window.dispatchEvent(new context.CustomEvent('console-state',{detail:structuredClone(state)}));},use:(mode)=>handler(mode,row),state:()=>state};
 }
-test('directory teleoperation choice transfers the exact already-owned glove in one explicit request',async()=>{const f=fixture();await f.use('preview');const switched=f.calls.filter(x=>x.action?.name==='connection_switch');assert.equal(switched.length,1);assert.equal(switched[0].action.expected_owner,BEFORE);assert.deepEqual(JSON.parse(JSON.stringify(switched[0].action.target)),{mode:'teleoperation',serial:SN,user_id:USER,profile:'hand2_left'});assert.equal(f.state().glove.glove_serial,SN);assert.equal(f.location.hash,'#glove');});
+test('explicit SDK takeover transfers the exact already-owned glove in one explicit request',async()=>{const f=fixture();await f.window.WujiDeviceUse.open('teleoperation');const switched=f.calls.filter(x=>x.action?.name==='connection_switch');assert.equal(switched.length,1);assert.equal(switched[0].action.expected_owner,BEFORE);assert.deepEqual(JSON.parse(JSON.stringify(switched[0].action.target)),{mode:'teleoperation',serial:SN,user_id:USER,profile:'hand2_left'});assert.equal(f.state().glove.glove_serial,SN);assert.equal(f.location.hash,'#glove');});
+test('directory Teleoperation views either current glove session without discovery or commands',async()=>{
+ for(const current of [false,true]){
+  const f=fixture({current}),before=structuredClone(f.state());
+  f.window.WujiDeviceInventory.refresh=()=>assert.fail('no discovery');
+  await f.use('preview');
+  assert.equal(f.location.hash,'#glove');
+  assert.equal(f.calls.some(c=>c.action),false);
+  assert.deepEqual(f.state(),before);
+ }
+});
+test('a changed or unverified glove session cannot turn navigation into a switch',async()=>{
+ for(const current of [false,true]){
+  const f=fixture({current});
+  f.state().connection_switch.current_owner=null;
+  await assert.rejects(f.use('preview'));
+  assert.equal(f.location.hash,'#home');
+  assert.equal(f.calls.some(c=>c.action),false);
+  f.window.dispatchEvent({type:'console-state',detail:structuredClone(f.state())});
+  await assert.rejects(f.use('preview'));
+  assert.equal(f.calls.some(c=>c.action),false);
+ }
+});
 test('initial script setup and service reads do not connect, follow or stop a device',()=>{const f=fixture();assert.equal(f.calls.filter(x=>x.action).length,0);assert.equal(f.location.hash,'#home');});
 
-test('native saved-profile capability delegates exact wearer loading without a second Linux profile picker',async()=>{const f=fixture({saved:true});let error;try{await f.use('preview');}catch(e){error=e;}const switches=f.calls.filter(x=>x.action?.name==='connection_switch');assert.equal(switches.length,1,error?.message);assert.equal(f.calls.filter(x=>x.action?.name==='connection_switch_users').length,0);assert.equal(Object.hasOwn(switches[0].action.target,'user_id'),false);assert.equal(switches[0].action.target.serial,SN);});
-test('an actual current SDK owner wins over an earlier calibration continuation offer',async()=>{const f=fixture({current:true});await f.use('preview');const request=f.calls.find(x=>x.action?.name==='connection_switch');assert.equal(request.action.target.user_id,USER);assert.equal(request.action.target.profile,'hand2_left');});
+test('native saved-profile capability delegates exact wearer loading without a second Linux profile picker',async()=>{const f=fixture({saved:true});let error;try{await f.window.WujiDeviceUse.open('teleoperation');}catch(e){error=e;}const switches=f.calls.filter(x=>x.action?.name==='connection_switch');assert.equal(switches.length,1,error?.message);assert.equal(f.calls.filter(x=>x.action?.name==='connection_switch_users').length,0);assert.equal(Object.hasOwn(switches[0].action.target,'user_id'),false);assert.equal(switches[0].action.target.serial,SN);});
+test('an actual current SDK owner wins over an earlier calibration continuation offer',async()=>{const f=fixture({current:true});await f.window.WujiDeviceUse.open('teleoperation');const request=f.calls.find(x=>x.action?.name==='connection_switch');assert.equal(request.action.target.user_id,USER);assert.equal(request.action.target.profile,'hand2_left');});
 
 test('explicit teleoperation function entry uses the active owner without another device selection',async()=>{const f=fixture();await f.window.WujiDeviceUse?.open('teleoperation');const requests=f.calls.filter(x=>x.action?.name==='connection_switch');assert.equal(requests.length,1);assert.equal(requests[0].action.target.serial,SN);assert.equal(f.location.hash,'#glove');});
 
@@ -29,13 +51,13 @@ test('an explicit SDK profile or pairing edit crosses the same purpose adapter w
 test('native ordinary purpose does not turn an old continuation or resume into an explicit wearer',async()=>{
  const f=fixture({saved:true});f.state().calibrated_teleoperation={serial:SN,can_continue:true,run_id:'f'.repeat(32),expected_revision:'old-person-proof',side:'right'};
  f.state().connection_switch.resume={serial:SN,user_id:'old-person-A',profile:'hand2_right',timeout_ms:650};
- await f.use('preview').catch(()=>{});const request=f.calls.find(x=>x.action?.name==='connection_switch');assert.equal(Object.hasOwn(request.action.target,'user_id'),false);assert.equal(Object.hasOwn(request.action.target,'profile'),false);
+ await f.window.WujiDeviceUse.open('teleoperation').catch(()=>{});const request=f.calls.find(x=>x.action?.name==='connection_switch');assert.equal(Object.hasOwn(request.action.target,'user_id'),false);assert.equal(Object.hasOwn(request.action.target,'profile'),false);
 });
 test('native ordinary purpose ignores a resume wearer even without a continuation',async()=>{
  const f=fixture({saved:true});f.state().connection_switch.resume={serial:SN,user_id:'old-person-A',profile:'hand2_right',timeout_ms:650};
- await f.use('preview').catch(()=>{});const request=f.calls.find(x=>x.action?.name==='connection_switch');assert.equal(Object.hasOwn(request.action.target,'user_id'),false);assert.equal(Object.hasOwn(request.action.target,'profile'),false);
+ await f.window.WujiDeviceUse.open('teleoperation').catch(()=>{});const request=f.calls.find(x=>x.action?.name==='connection_switch');assert.equal(Object.hasOwn(request.action.target,'user_id'),false);assert.equal(Object.hasOwn(request.action.target,'profile'),false);
 });
 test('native saved capability still preserves the actual SDK owner and explicitly selected wearer',async()=>{
- const f=fixture({saved:true,current:true});await f.use('preview');let request=f.calls.find(x=>x.action?.name==='connection_switch');assert.equal(request.action.target.user_id,USER);assert.equal(request.action.target.profile,'hand2_left');
+ const f=fixture({saved:true,current:true});await f.window.WujiDeviceUse.open('teleoperation');let request=f.calls.find(x=>x.action?.name==='connection_switch');assert.equal(request.action.target.user_id,USER);assert.equal(request.action.target.profile,'hand2_left');
  const e=fixture({saved:true});await e.window.WujiDeviceUse.open('teleoperation',{kind:'glove',mode:'teleoperation',serial:SN,user_id:'explicit-person-B',profile:'hand2_right'}).catch(()=>{});request=e.calls.find(x=>x.action?.name==='connection_switch');assert.equal(request.action.target.user_id,'explicit-person-B');assert.equal(request.action.target.profile,'hand2_right');
 });

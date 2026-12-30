@@ -11,6 +11,7 @@ PYTHON='/opt/hand-workbench-venv/bin/python'
 CLI='/usr/local/bin/wuji'
 ROOT=user_data_dir('WujiStudio')/'runtime'
 _lock=threading.Lock()
+_warm_lock=threading.Lock()
 _state=dict(busy=False,stage='idle',error=None)
 
 def _decode(raw):
@@ -64,6 +65,26 @@ def args(command,user='workbench'):
 def check_ready():
     state=status()
     if not state['ready']:raise ValueError('请在连接页安装内置控制环境 / Install the built-in controller on the Connection page')
+
+def warm_for_teleoperation():
+    """Overlap a cold WSL boot with native checks or Viewer exit, never open an SDK session."""
+    if sys.platform!='win32' or not getattr(sys,'frozen',False) or not _warm_lock.acquire(blocking=False):
+        return
+    def wake():
+        try:
+            state=status()
+            if state.get('ready') is True and not state.get('busy'):
+                subprocess.run(args(['/usr/bin/true']),stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL,timeout=5,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
+        except (OSError,ValueError,RuntimeError,subprocess.SubprocessError):
+            # The real controller still performs its own readiness and integrity checks.
+            pass
+        finally:
+            _warm_lock.release()
+    try:
+        threading.Thread(target=wake,name='teleoperation-wsl-wake',daemon=True).start()
+    except (RuntimeError,OSError):
+        _warm_lock.release()
 
 def _image():
     manifest=image_manifest()
@@ -238,8 +259,17 @@ class WslController:
         self.parameters_in_launch=True
         session=os.environ.get('WUJI_FLEET_ID','')
         self.recording_session=session
+        self._glove_link=None
         self.agent_command=args(['/usr/bin/env',parameter_environment(),'WUJI_HAND_PROFILE='+profile_id,
-                                 'WUJI_SESSION_ID='+session,PYTHON,'-u',self.agent_directory+'/agent_bootstrap.py'])
+                                 'WUJI_SESSION_ID='+session,'WUJI_GLOVE_LINK=',PYTHON,'-u',self.agent_directory+'/agent_bootstrap.py'])
+    def prepare_glove_link(self,route):
+        """Scope the Windows socket to a single requested guest glove session."""
+        if self.process is not None or self._glove_link is not None:
+            raise ValueError('Glove transport already started')
+        from glove_windows_link import WindowsGloveLink
+        self._glove_link=WindowsGloveLink(route,self.agent_directory)
+        if self._glove_link.setting:
+            self.agent_command[self.agent_command.index('WUJI_GLOVE_LINK=')]='WUJI_GLOVE_LINK='+self._glove_link.setting
     def open_sftp(self):return Files()
     def exec_command(self,command,timeout=None):
         from local_controller import ReadStream
@@ -248,4 +278,10 @@ class WslController:
         return self.process.stdin,ReadStream(self.process.stdout,self.process),ReadStream(self.process.stderr,self.process)
     def close(self):
         from local_controller import LocalController
-        LocalController.close(self)
+        try:
+            LocalController.close(self)
+        finally:
+            link=getattr(self,'_glove_link',None)
+            if link is not None:
+                if link.close() is not True:raise ValueError('Glove transport cleanup unconfirmed')
+                self._glove_link=None
