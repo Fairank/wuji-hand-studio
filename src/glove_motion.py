@@ -1,4 +1,4 @@
-"""Hand 2 live retarget adapter. Runs beside feedback on the Linux controller.
+"""Hand 2 live retarget adapters. Run beside feedback on the Linux controller.
 
 Reuses existing identity, feedback, official fault and publisher handling.
 No browser pose injection, recording replay, automatic resume or gain preset.
@@ -14,19 +14,20 @@ def _check_lease(start,now):
         raise ValueError('网页控制连接中断 / Browser lease expired')
 
 
-class GloveMotion(HardwareShowcase):
+class LiveMotion(HardwareShowcase):
+    """Shared enable, transition, cadence and stop policy for native inputs."""
     def __init__(self,*args,source,**kwargs):
         super().__init__(*args,**kwargs)
-        self.source=source;self.raw_target=None;self.reason='手套遥操作 · 等待明确开始'
+        self.source=source;self.raw_target=None
         self._used_leases=set()
 
-    def target_from_glove(self,now):
+    def target_from_source(self,now):
         q=vector(self.source.target(now))
         if any(not lo<=x<=hi for x,lo,hi in zip(q,LOWER_RAD,UPPER_RAD)):
             raise ValueError('映射目标超出官方关节行程 / Retarget output outside documented limits')
         return q
 
-    def start(self,c,row,diag,now):
+    def start_follow(self,c,row,diag,now,*,action,reason):
         if self.active or self.owned:raise ValueError('已有动作或停用状态待确认')
         lease=c.get('lease')
         if (c.get('workspace_clear') is not True or not isinstance(lease,str)
@@ -42,12 +43,12 @@ class GloveMotion(HardwareShowcase):
         joints=sorted(self.hand.joints(),key=lambda j:j.index)
         if [j.index for j in joints]!=list(range(20)) or [j.label for j in joints]!=LABELS:
             raise ValueError('SDK joint order does not match retarget firmware order')
-        q=self.raw_position(row,now);self.target_from_glove(now)
+        q=self.raw_position(row,now);self.target_from_source(now)
         self.run_profile=self.motion_profile(row,lower_rad=LOWER_RAD,upper_rad=UPPER_RAD,
             max_velocity_rad_s=min(COMMAND_SPEED_RAD_S,PATH_SPEED_RAD_S))
         self._used_leases.add(lease)
-        self.action='glove_teleoperation';self.lease=lease;self.elapsed=0.;self.last_beat=issued
-        self.raw_target=None
+        self.action=action;self.lease=lease;self.elapsed=0.;self.last_beat=issued
+        self.raw_target=None;self.group_sync=None
         self.probe=self.trial=None;self.enabled_indices=list(range(20));self.owned=True;self.disable_confirmed=False
         from motion_timing import PublishTiming
         self.publish_timing=PublishTiming()
@@ -58,29 +59,21 @@ class GloveMotion(HardwareShowcase):
                 _check_lease(self.last_beat,now)
                 if not self.check_probe_ready(row,diag,now):raise ValueError(self.probe_reason)
                 q=self.raw_position(row,now)
-            self.target_from_glove(now)
+            self.target_from_source(now)
             self.follow_origin=q[:]
-            self.enable_verified(q,now,source_check=self.target_from_glove)
-            self.reason='手套跟随 · 当前控制端参数'
+            self.enable_verified(q,now,source_check=self.target_from_source)
+            self.reason=reason
         except Exception as e:
             self.stop('启动失败：'+str(e));raise
 
-    def command(self,c,row,diag,now):
-        if c.get('name')=='hardware_keepalive' and self.active and c.get('lease')==self.lease:
-            # A delayed heartbeat cannot extend an already expired run.
-            try:_check_lease(self.last_beat,now)
-            except ValueError as error:
-                self.stop(str(error));return
-        return super().command(c,row,diag,now)
-
-    def tick(self,row,diag,now):
+    def tick_follow(self,row,diag,now):
         if not self.active:return
         try:
             _check_lease(self.last_beat,now)
             q=self.raw_position(row,now);self.diagnostic(diag,now)
             if any(not a<=x<=b for x,a,b in zip(q,LOWER_RAD,UPPER_RAD)):
                 raise ValueError('实际姿态超出官方文档行程')
-            desired=self.target_from_glove(self.check_write_time());self.raw_target=desired
+            desired=self.target_from_source(self.check_write_time());self.raw_target=desired
             if self.phase=='enabling':
                 if all(j['state']==2 for j in diag['joints']):
                     self.phase='following';self.last_tick=now;self.follow_started_at=now
@@ -99,9 +92,31 @@ class GloveMotion(HardwareShowcase):
             self.publish(self.target)
         except Exception as e:self.stop(str(e))
 
-    def status(self):
+    def follow_status(self,source,description):
         s=super().status()
-        s.update(source='official_sdk_live_retarget',action_source='Wuji Glove → RetargetSession → Hand 2',
+        s.update(source=source,action_source=description,
                  teleop_version=1,raw_target_rad=self.raw_target,applied_target_rad=getattr(self,'target',None),
                  max_velocity_rad_s=min(COMMAND_SPEED_RAD_S,PATH_SPEED_RAD_S))
         return s
+
+
+class GloveMotion(LiveMotion):
+    def __init__(self,*args,**kwargs):
+        super().__init__(*args,**kwargs)
+        self.reason='手套遥操作 · 等待明确开始'
+
+    def start(self,c,row,diag,now):
+        self.start_follow(c,row,diag,now,action='glove_teleoperation',reason='手套跟随 · 当前控制端参数')
+
+    def command(self,c,row,diag,now):
+        if c.get('name')=='hardware_keepalive' and self.active and c.get('lease')==self.lease:
+            # A delayed heartbeat cannot extend an already expired run.
+            try:_check_lease(self.last_beat,now)
+            except ValueError as error:
+                self.stop(str(error));return
+        return super().command(c,row,diag,now)
+
+    tick=LiveMotion.tick_follow
+
+    def status(self):
+        return self.follow_status('official_sdk_live_retarget','Wuji Glove → RetargetSession → Hand 2')

@@ -117,6 +117,17 @@ if '--package-only' not in sys.argv:
                              '--add-data',str(Path(preview)/'preview-models')+os.pathsep+'preview-models']
             subprocess.run(args,check=True)
 binary=ROOT/'dist'/name/(name+('.exe' if sys.platform=='win32' else ''))
+if sys.platform=='win32':
+    candidate=ROOT/'runtime_payload/vision'
+    installed=binary.parent/'_internal/vision'
+    if candidate.exists() or installed.exists() or '--with-vision' in sys.argv:
+        sys.path.insert(0,str(ROOT/'src'))
+        from vision_payload import verify as verify_camera
+        if '--package-only' not in sys.argv:
+            verify_camera(candidate,ROOT)
+            shutil.copytree(candidate,installed)
+        verify_camera(installed,ROOT)
+        sys.path.pop(0)
 if sys.platform=='darwin':binary=ROOT/'dist'/(name+'.app')/'Contents/MacOS'/name
 if sys.platform=='darwin':
     app=ROOT/'dist'/(name+'.app')

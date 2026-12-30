@@ -4,6 +4,7 @@ All motion requires a live browser lease. Commissioning never implies a
 reviewed full-action profile. stdin EOF ends the session; no auto reconnect.
 """
 import collections
+import io
 import ipaddress
 import json
 import math
@@ -40,6 +41,8 @@ def validate_command(command):
     if not isinstance(command, dict):
         raise ValueError('Invalid request')
     name = command.get('name')
+    if command.get('action') == 'vision_follow' or 'vision' in command:
+        raise ValueError('Camera poses require the native controller transport')
     if name=='sdk_user_catalog':
         if set(command)!={'name'}:raise ValueError('Invalid SDK wearer read')
         return command
@@ -72,6 +75,38 @@ def validate_command(command):
         if command.get('label') not in LABELS:
             raise ValueError('Unknown human annotation')
     return command
+
+
+def transport_command(command, *, glove_mode):
+    """The host-only camera channel must not be exposed in validate_command."""
+    if not glove_mode and isinstance(command, dict):
+        if command.get('name') == 'vision_target' or (
+                command.get('name') == 'hardware_start' and command.get('action') == 'vision_follow'):
+            # Deliver malformed native frames too: only the worker can check
+            # the exact active lease and stop if that source is defective.
+            return command
+    return validate_command(command)
+
+
+def read_request(stream, pending):
+    """Read one JSON line without hiding a queued stop in TextIO read-ahead."""
+    if b'\n' not in pending:
+        if not select.select([stream], [], [], .04)[0]:
+            return None
+        try:
+            fd = stream.fileno()
+        except (AttributeError, io.UnsupportedOperation):
+            return stream.readline()
+        chunk = os.read(fd, 65536)
+        if not chunk:
+            return b''
+        pending.extend(chunk)
+    end = pending.find(b'\n')
+    if end < 0:
+        return None
+    line = pending[:end+1]
+    del pending[:end+1]
+    return line
 
 
 def rate(rows, field):
@@ -376,7 +411,13 @@ def worker(address, requests, events, motion_factory=HardwareShowcase, prepared=
                 from wuji_sdk import JointCommand
                 command_type=JointCommand
             return command_type(**kwargs)
-        motion = motion_factory(hand,device_id,make_command)
+        from vision_motion import VisionMotion, available
+        next_request = requests.get_nowait
+        if motion_factory is HardwareShowcase and available():
+            motion = VisionMotion(hand,device_id,make_command,side=selected['side'],requests=requests)
+            next_request = motion.next_request
+        else:
+            motion = motion_factory(hand,device_id,make_command)
         # Parse/validate public data before subscribing, not inside an active
         # 1000 Hz feedback loop where disk work could make diagnostics stale.
         from hardware_trial import make_trial
@@ -484,7 +525,7 @@ def worker(address, requests, events, motion_factory=HardwareShowcase, prepared=
                 if motion.trial:motion.trial['fault']=motion.latest_observation
                 motion.stop('反馈队列未及时排空，已停止，不能用积压旧帧继续动作')
             try:
-                command = requests.get_nowait()
+                command = next_request()
             except queue.Empty:
                 command = None
             if command:
@@ -493,7 +534,7 @@ def worker(address, requests, events, motion_factory=HardwareShowcase, prepared=
                     motion.stop('反馈连接断开')
                     finish('disconnected',retry=True)
                     break
-                if name in HARDWARE_COMMANDS:
+                if name in HARDWARE_COMMANDS or name == 'vision_target' and isinstance(motion, VisionMotion):
                     try:
                         if name in {'hardware_start','hardware_probe','hardware_trial'} and recorder.active:
                             raise ValueError('先结束只读采集，再启动实机展示')
@@ -505,6 +546,8 @@ def worker(address, requests, events, motion_factory=HardwareShowcase, prepared=
                             startup_row,startup_diag=recent[-1] if recent else None,diagnostic
                         motion.command(command,recent[-1] if recent else None,diagnostic,now)
                     except (ValueError,RuntimeError) as error:
+                        if isinstance(motion, VisionMotion):
+                            motion.note_rejection(command)
                         events.put(dict(type='notice',message=str(error)))
                     finally:
                         if name in {'hardware_start','hardware_probe','hardware_trial'}:
@@ -599,6 +642,7 @@ def main():
     started = 0.
     received_feedback = False
     glove_mode = False
+    pending = bytearray()
     def halt():
         nonlocal process
         if process:
@@ -619,12 +663,12 @@ def main():
               sdk_proof=probe_runtime()))
     try:
         while True:
-            if select.select([sys.stdin], [], [], .04)[0]:
-                line = sys.stdin.readline()
+            line = read_request(sys.stdin, pending)
+            if line is not None:
                 if not line:
                     break
                 try:
-                    command = validate_command(json.loads(line))
+                    command = transport_command(json.loads(line), glove_mode=glove_mode)
                     name = command['name']
                     if name=='sdk_user_catalog':
                         if process:raise ValueError('Wearer metadata requires a separate read-only session')

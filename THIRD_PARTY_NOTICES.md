@@ -124,3 +124,39 @@ are downloaded into an isolated environment on first use, with exact versions
 and wheel hashes in requirements-linux-x86_64-py312.txt; their licenses remain
 in their installed distributions. No proprietary Wuji Studio application code
 is included.
+
+## Windows camera worker (0.2.112)
+
+The optional Windows worker uses [MediaPipe Tasks 0.10.35](https://pypi.org/project/mediapipe/0.10.35/)
+(Apache-2.0) for hand detection and [OpenCV](https://opencv.org/license/) 4.13
+(Apache-2.0, Python bindings MIT) with [cv2-enumerate-cameras](https://github.com/lukehugh/cv2_enumerate_cameras)
+1.3.4 (MIT) for DirectShow input. The WUJI SDK computes joint targets in the
+existing Linux control environment. The detector uses the camera image's
+original orientation. Only the preview image and its 2D overlay are mirrored.
+
+The local build retrieves Google's [Hand Landmarker float16 model bundle, version 1](https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task)
+from the [MediaPipe Hand Landmarker project](https://developers.google.com/edge/mediapipe/solutions/vision/hand_landmarker).
+The builder and the worker check SHA-256
+`fbc2a30080c3c557093b5ddfc334698132eb341044ccee322ccf8bcf3607cde1`.
+The model, images and binaries stay out of source control. Camera operation
+requires no network download. Wheel license files, including MediaPipe's
+Apache-2.0 terms and OpenCV's third-party notices, are in
+`vision/third-party-licenses`. FlatBuffers 25.12.19 also uses Apache-2.0.
+
+To prepare the component independently on Windows x64 in a fresh build directory,
+run these commands from the repository root using PowerShell.
+
+```powershell
+$envRoot = Join-Path $env:TEMP ('VisionBuild-' + [guid]::NewGuid())
+py -3.12 -m venv $envRoot
+$python = Join-Path $envRoot 'Scripts\python.exe'
+& $python -IB -m pip install --require-hashes --only-binary=:all: -r scripts/requirements-vision.txt
+& $python -IB scripts/prepare_vision.py --output runtime_payload/vision
+```
+
+The output directory must be new. Use `--model PATH` with a previously retrieved
+model for an offline build. The optional `--fixture PATH` runs a single local
+test photo through the frozen worker without opening a camera. Preserve the
+complete component folder, including its own `_internal` subdirectory, when
+copying it to `HandWorkbench/_internal/vision`. The component's
+`vision-manifest.json` records the source, dependency lock and packaged file hashes.

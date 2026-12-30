@@ -2,7 +2,9 @@
 
 [English](#english) · [Mac 构建与安装](docs/MACOS.md) · [Linux 安装 / Installation](docs/LINUX.md) · [Ubuntu CLI 操作指南](docs/UBUNTU_CLI_QUICKSTART_ZH.md) · [更新记录 / Changelog](docs/CHANGELOG.md)
 
-**开发版 0.2.111** · “灵巧手展示”新增 Hand 2 左右手的“官方对指 · 新版”，原版动作保留。在“参数调节 → 电机响应”中可分别调整 MIT_V2 和 MIT 的 Kp、Kd。保存只更新本机设置。已连接时，同步会重新接入同一台手，动作仍需手动启动。Windows 公开安装包仍为下方版本。[查看开发记录](docs/PROJECT_STATUS.md)
+**源码版 0.2.112** · Windows 工作台在“遥操作”中新增“相机跟随”，保留原有手套跟随。支持左手、右手、双手和离线 3D 预览。相机只在手动打开后采集，本地识别使用 MediaPipe，动作映射使用 WUJI SDK。实机需另行确认，尚待真实设备验收。[使用和构建说明](docs/PROJECT_STATUS.md)
+
+0.2.111 的新版与原版对指、MIT 和 MIT_V2 分组调节 Kp、Kd 均保留。下方公开安装包版本较早，未包含相机跟随。
 
 **Windows 0.2.104** · [下载与校验文件](https://github.com/Fairank/wuji-hand-studio/releases/tag/v0.2.104) · [项目状态与验收范围](docs/PROJECT_STATUS.md)
 
@@ -531,6 +533,8 @@ Ubuntu 已有历史 0.1.3 包。macOS 的原生构建在 GitHub Mac runner 上�
 0.2.0 的本地 Claude 按用户当时偏好使用 `claude-opus-5-5 --effort max`，仅辅助边界明确的播放列表基础设计；实际返回模型为 `claude-opus-5-5`。输出经主维护者审核，控制逻辑、设备边界和真实结果由主维护者核验。代码接口用于检视软件，不操作桌面。来源和许可证见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 
 ## English
+
+**Source version 0.2.112** adds opt-in local camera tracking alongside the existing glove input. A Windows camera component detects hand landmarks locally. The integrated Linux controller uses WUJI SDK retargeting for Hand 2. Preview works without a connected hand. Hardware follow requires a separate confirmation and has been tested with simulated hardware only. The older public installer does not include this feature. See [component build instructions](THIRD_PARTY_NOTICES.md).
 
 **Windows 0.2.104** · [Full x64 installer and SHA-256 checksum](https://github.com/Fairank/wuji-hand-studio/releases/tag/v0.2.104). The installer is unsigned. Verify the checksum before running it. Earlier releases check for updates at startup by default. Confirm the download, end device tasks and choose **Restart and install**. If your previous version cannot start or download the update, close it and run the full installer. Upgrading the workbench does not flash device firmware.
 

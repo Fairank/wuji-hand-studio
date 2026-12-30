@@ -1,0 +1,247 @@
+/* Scoped to the main teleoperation page. The glove task and embedded
+   workspaces keep their own controls and viewer. */
+html body .app #page-glove > .page-heading:has(#vision-source) {
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px 24px;
+}
+html body .app #page-glove:has(#vision-source) #wb-glove-settings-link { grid-column: 3; }
+html body .app #page-glove[data-teleop-source=camera] > :is(.glove-mode-bar,#glove-mode-panel),
+html body .app #page-glove[data-teleop-source=camera] #wb-glove-settings-link {
+  display: none !important;
+}
+#vision-source { grid-column: 2; grid-row: 1; justify-self: start; }
+#vision-panel { color: var(--ui-ink); display: grid; gap: 16px; min-width: 0; }
+#vision-panel[hidden] { display: none !important; }
+#vision-panel :is(header, h3, label, p, output) {
+  margin: 0;
+  line-height: 1.45;
+  letter-spacing: normal;
+  font-size: 13px;
+  color: inherit;
+}
+#vision-panel :is(strong, h3) { font-weight: 600; }
+.vision-real, .vision-preview {
+  min-width: 0;
+  background: var(--ui-card);
+  border: 1px solid var(--ui-line);
+  border-radius: 12px;
+}
+.vision-toolbar, .vision-real, .vision-caption, .vision-actions {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.vision-toolbar, .vision-real { padding: 16px 18px; }
+.vision-real, .vision-caption { justify-content: space-between; }
+.vision-real:has(#vision-stop:not([hidden])) {
+  position: sticky;
+  bottom: 4px;
+  z-index: 3;
+}
+html body .app #vision-panel :is(select, button) {
+  min-width: 0;
+  min-height: 34px;
+  height: auto;
+  width: auto;
+  padding: 7px 13px;
+  font-size: 13px;
+  font-weight: 500;
+  border-radius: 8px;
+  line-height: 1.35;
+  box-shadow: none;
+  margin: 0;
+}
+html body .app #vision-panel select { padding-right: 24px; }
+html body .app #vision-panel :is(button.primary, button.danger):enabled {
+  background: var(--solid-primary);
+  border-color: transparent;
+  color: white;
+}
+html body .app #vision-panel button.primary:hover:enabled { background: var(--solid-primary-hover); }
+html body .app #vision-panel button.danger:enabled { background: #c13230; }
+.vision-toolbar #vision-open { margin-inline-start: auto !important; }
+#vision-source, #vision-side {
+  display: inline-flex;
+  padding: 3px;
+  border-radius: 10px;
+  gap: 1px;
+  min-width: 0;
+  background: var(--ui-fill);
+}
+html body .app #page-glove :is(#vision-source,#vision-side) button {
+  background: transparent;
+  color: var(--ui-sub);
+  box-shadow: none;
+  min-width: 0;
+  height: auto;
+  padding: 6px 14px;
+  min-height: 28px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.25;
+  flex: 1 1 auto;
+  white-space: nowrap;
+  margin: 0;
+}
+html body .app #page-glove #vision-source button { padding-inline: 18px; }
+html body .app #page-glove :is(#vision-source,#vision-side) button:enabled:hover {
+  color: var(--ui-ink);
+  background: var(--ui-hover);
+}
+html body .app #page-glove :is(#vision-source,#vision-side) button[aria-pressed=true] {
+  color: var(--ui-ink);
+  background: var(--ui-card);
+  border-color: color-mix(in srgb, var(--ui-line), transparent 30%);
+  box-shadow: 0 1px 3px #0001;
+  font-weight: 600;
+}
+html body .app #page-glove :is(#vision-panel,#vision-source) :is(button,input,select):focus-visible {
+  outline: 2px solid var(--ui-blue);
+  outline-offset: 2px;
+}
+.vision-displays {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 1px;
+  padding: 0 18px;
+}
+.vision-display {
+  background: #141c29;
+  color: #f0f4fa;
+  border-radius: 9px 0 0 9px;
+  min-width: 0;
+  overflow: hidden;
+}
+.vision-display + .vision-display { border-radius: 0 9px 9px 0; background: var(--viewer-background); }
+#vision-panel .vision-display header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+  padding: 12px 16px 0;
+}
+.vision-display header span, .vision-model-empty, #vision-prompt { color: #bdc7d5; font-size: 12px; }
+.vision-video, .vision-models {
+  height: clamp(218px, min(26vw, 100dvh - 490px), 490px);
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  min-width: 0;
+}
+.vision-model { position: relative; flex: 1 1 0; display: grid; place-items: center; min-width: 0; height: 100%; }
+.vision-model + .vision-model { border-left: 1px solid #ffffff14; }
+.vision-model-empty { margin: 8px; text-align: center; }
+#vision-frame, .vision-model img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  min-width: 0;
+  min-height: 0;
+}
+#vision-prompt { display: grid; justify-items: center; text-align: center; gap: 12px; }
+#vision-prompt svg { width: 34px; height: 34px; fill: none; stroke: currentColor; stroke-width: 1.6; }
+.vision-score {
+  position: absolute;
+  bottom: 10px;
+  inset-inline-start: 10px;
+  padding: 4px 7px;
+  border-radius: 6px;
+  background: #060c16a6;
+  color: #e0eaf5;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.vision-tuning {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0,1fr));
+  gap: 24px;
+  padding: 17px 20px 14px;
+}
+.vision-tune {
+  display: grid;
+  grid-template-columns: minmax(0,1fr) auto;
+  align-items: center;
+  gap: 4px 8px;
+}
+#vision-panel .vision-tune output { color: var(--ui-sub); font-variant-numeric: tabular-nums; }
+html body .app #page-glove #vision-panel input[type=range] {
+  grid-column: 1/-1;
+  min-height: 22px;
+  height: 22px;
+  width: 100%;
+  min-width: 0;
+  padding: 0;
+  margin: 0;
+  cursor: pointer;
+  accent-color: var(--solid-primary);
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  background: transparent;
+}
+.vision-caption {
+  border-top: 1px solid var(--ui-line);
+  padding: 12px 18px;
+  font-size: 12px;
+  color: var(--ui-sub);
+}
+#vision-indicator { display: inline-flex; align-items: center; gap: 8px; }
+#vision-indicator::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: #9d9fa5; flex-shrink: 0; }
+#vision-indicator[data-state=ready]::before { background: #268560; }
+#vision-indicator[data-state=active]::before { background: #e69920; }
+.vision-target { min-width: 0; }
+#vision-targets {
+  margin-top: 4px;
+  color: var(--ui-sub);
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+  line-height: 1.65;
+}
+#vision-panel .vision-actions label { display: flex; align-items: center; gap: 7px; margin-inline-end: 4px; }
+#vision-panel .vision-actions input { min-width: 16px; width: 16px; height: 16px; accent-color: var(--ui-blue); margin: 0; }
+#vision-panel .vision-actions label:has(:disabled) { color: var(--ui-sub); }
+#vision-panel #vision-problem {
+  grid-row: 2;
+  color: var(--warning-ink);
+  background: var(--warning-fill);
+  padding: 10px 16px;
+  border-radius: 9px;
+  overflow-wrap: anywhere;
+}
+@media(max-width: 980px) {
+  html body .app #page-glove > .page-heading:has(#vision-source) { column-gap: 12px; }
+  html body .app #page-glove #vision-source button { padding-inline: 11px; }
+  .vision-actions { justify-content: space-between; flex: 1 1 auto; }
+  .vision-real { gap: 12px 24px; }
+}
+@media(max-width: 850px) {
+  html body .app #page-glove > .page-heading:has(#vision-source) { grid-template-columns: minmax(0,1fr) auto; }
+  html body .app #page-glove:has(#vision-source) #wb-glove-settings-link { grid-column: 2; }
+  #vision-source { grid-column: 1/-1; grid-row: 2; justify-self: stretch; }
+  .vision-tuning { gap: 12px; }
+  .vision-toolbar { gap: 9px 12px; }
+  html body .app #page-glove #vision-side button { padding-inline: 10px; }
+}
+@media(max-width: 720px) {
+  .vision-displays { grid-template-columns: minmax(0,1fr); padding-inline: 12px; }
+  .vision-display { border-radius: 9px 9px 0 0; }
+  .vision-display + .vision-display { border-radius: 0 0 9px 9px; }
+  .vision-video, .vision-models { height: clamp(165px, 49vw, 260px); }
+  .vision-toolbar, .vision-real, .vision-caption { padding: 12px; }
+  #vision-index-label { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden; }
+  #vision-side { width: 100%; order: 1; }
+  .vision-tuning { grid-template-columns: minmax(0,1fr); padding: 12px; }
+  .vision-tune { grid-template-columns: 86px minmax(0,1fr) 48px; }
+  html body .app #page-glove #vision-panel input[type=range] { grid-row: 1; grid-column: 2; }
+  .vision-tune output { justify-self: end; }
+  .vision-caption { gap: 5px; }
+  .vision-actions { width: 100%; }
+  .vision-actions:has(#vision-stop:not([hidden])) { order: -1; }
+}

@@ -21,6 +21,7 @@ import traceback
 from urllib.parse import parse_qs, urlsplit
 
 from console_agent import validate_command, HARDWARE_COMMANDS
+from vision_owner import VisionStart
 from feedback_stream import feedback_release_confirmed
 import recording_store
 from pose_view import PoseView, validate_mapping
@@ -172,6 +173,8 @@ class Controller:
         self.state['device_profile']=selected_profile()
         self.state['hardware'] = dict(ready=False,active=False,actions=[],probe_ready=False,reason='先连接左手，进行单关节试动')
         self.hardware_lease = None
+        self._vision_cancel_lock=threading.Lock()
+        self._vision_retired=set()
         self.hardware_seen_active = False
         self.hardware_lease_generation = None
         self.hardware_lease_device = None
@@ -987,6 +990,8 @@ class Controller:
                 budget()
                 self.program.stop()
                 budget()
+                camera=getattr(self,'_vision_session',None)
+                if camera:camera.close_current()
                 if self.group.active:self.group.stop('工作区正在关闭 / Workspace closing')
                 budget()
                 self.calibration.cancel()
@@ -1316,7 +1321,11 @@ class Controller:
                     if self.state['recording']['active']:raise ValueError('先停止采集')
                     if name in {'hardware_probe','hardware_trial'} and hardware.get('trial_controls_version')!=3:
                         raise ValueError('请断开后重新连接，加载官方参数版本的动作程序')
-                    if name=='hardware_start':
+                    if isinstance(command,VisionStart):
+                        from vision_owner import prepare
+                        outgoing=prepare(self,command)
+                    elif name=='hardware_start':
+                        if command.get('action')=='vision_follow':raise ValueError('Private camera owner required')
                         if not hardware['ready']:raise ValueError(hardware['reason'])
                         if command.get('action') not in hardware['actions']:raise ValueError('该动作尚未实机核验')
                         outgoing={k:command.get(k) for k in ('name','action','speed','cycles')}
@@ -1388,10 +1397,25 @@ class Controller:
                             self.termination.dirty=True
                             self.log('停用记录未保存，启动请求未发送 / Stop journal could not be saved; start was not sent')
                             raise
+                        if isinstance(command,VisionStart):
+                            # Durable storage can block. A queued stop or old
+                            # capture invalidates consent before lease creation.
+                            from vision_owner import dispatchable
+                            if not dispatchable(self,command):
+                                self.termination.rows=prior_rows
+                                self.termination.confirmed=prior_confirmed
+                                self.termination.dirty=True
+                                self.termination.save()
+                                raise ValueError('跟随已取消或画面过期，未发送 / Stale camera start cancelled')
                     self.hardware_lease=lease
                     self.hardware_lease_generation=self.generation
                     self.hardware_lease_device=self.state.get('device_id')
                     self.hardware_seen_active=False
+                    if isinstance(command,VisionStart):
+                        self._vision_owner=(command.ticket,command.target,lease)
+                        self._vision_beat=time.monotonic()
+                        self._vision_seq=command['vision']['seq']
+                        self._vision_captured=command['vision']['captured']
                     if name=='hardware_trial' and threading.current_thread() is self.program.thread:
                         # Bind only this playlist thread's actual allocated start,
                         # including a later failed write/flush, never a UI lease.
@@ -2283,11 +2307,11 @@ class Handler(BaseHTTPRequestHandler):
         assets['/task_window.css']=('task_window.css','text/css; charset=utf-8')
         for name in ('task_workspace.css','calibration_continuation.css','viewport_resize.css','workbench_visual.css'):assets['/'+name]=(name,'text/css; charset=utf-8')
         for name in ('connection_progress.js','health_snapshot.js','workbench_tools.js',
-                     'connection_guide.js','pose_workspace.js','workspace_polish.js',
+                     'connection_guide.js','pose_workspace.js','workspace_polish.js','vision.js',
                      'offline_lab.js','offline_traces.js','offline_model.js'):
             assets['/'+name]=(name,'text/javascript; charset=utf-8')
         for name in ('connection_progress.css','workbench_tools.css','offline_lab.css',
-                     'connection_guide.css','pose_workspace.css','workspace_polish.css'):
+                     'connection_guide.css','pose_workspace.css','workspace_polish.css','vision.css'):
             assets['/'+name]=(name,'text/css; charset=utf-8')
         assets['/offline_lab.html']=('offline_lab.html','text/html; charset=utf-8')
         assets['/mac-feedback']=('mac_feedback.html','text/html; charset=utf-8')
@@ -2311,6 +2335,9 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         self._post_body_read=False
         origin = self.headers.get('Origin')
+        if self.path in ('/api/vision','/api/vision-owner'):
+            from vision_service import handle
+            return handle(self,origin,ORIGIN,PORT)
         if self.path=='/api/connection-switch-owner-check':
             if not self.allowed_host() or os.environ.get('WUJI_FLEET_PARENT') or origin or not hasattr(self.server,'_fleet'):
                 return self.reply(403,dict(ok=False,error='Registered child controller required'))
@@ -3088,6 +3115,8 @@ class ConsoleHTTPServer(ThreadingHTTPServer):
         super().server_bind()
 
     def server_close(self):
+        camera=getattr(self,'_vision',None)
+        if camera:camera.shutdown()
         monitor=getattr(self,'_update_notifications',None)
         if monitor:monitor.close()
         super().server_close()
