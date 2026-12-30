@@ -28,9 +28,36 @@
   const samePreviewIntent=(owner,s,closed=false)=>!!owner&&owner.csrf===s?.csrf&&owner.session===s?.glove?.session_id&&Number.isSafeInteger(s.glove?.action_revision)&&s.glove.action_revision>=owner.revision&&s.glove.action_revision<=owner.revision+(closed?1:0);
   const theme=()=>document.documentElement.dataset.theme==='dark'?'dark':'light';
   const visible=()=>!document.hidden&&host.getClientRects().length>0&&getComputedStyle(host).visibility!=='hidden';
+  let warmSerial='',warmTimer=null,frameSession='',offlineService=false;
+  const serialOf=row=>row?.sn||row?.serial||'';
+  const native=v=>['windows_native','macos_native'].includes(v?.backend);
+  function viewerSession(v){
+   const serial=serialOf(v?.reported_device);
+   return v?.active===true&&v.phase==='running'&&!v.busy&&!v.error&&v.supported===true&&
+    native(v)&&/^[a-f0-9]{32}$/.test(v.session_id||'')&&
+    serial&&serial===serialOf(v.device)?v.backend+'|'+v.session_id+'|'+serial:'';
+  }
+  function verifiedSession(s){
+   const v=s?.official_viz,owner=s?.connection_switch?.current_owner;
+   return typeof s?.csrf==='string'&&s.csrf&&owner?.mode==='official'&&owner.session===v?.session_id&&owner.serial===serialOf(v?.reported_device)
+    &&!s.connection_switch.owner_error?viewerSession(v):'';
+  }
+  // Keep exactly one live renderer briefly in the main Devices page. A
+  // hidden document, task frame or unrelated page must never start a viewer.
+  const home=()=>window.parent===window&&!document.hidden&&document.body.dataset.page==='home';
+  function clearWarm(){if(warmTimer!==null)clearTimeout(warmTimer);warmTimer=null;warmSerial='';}
+  function warm(serial){
+   clearWarm();if(!serial||!home())return;
+   warmSerial=serial;
+   warmTimer=setTimeout(()=>{clearWarm();if(!visible())detach();},20000);
+  }
+  function canWarm(){
+   return !!warmSerial&&home()&&warmSerial===serialOf(consoleState?.official_viz?.reported_device)&&
+    !!verifiedSession(consoleState)&&viewMode==='device'&&task==='view'&&!calibrationRunning&&!calibrationBusy;
+  }
   function setText(id,value){if($(id).textContent!==value)$(id).textContent=value;}
   function setFocus(value){const next=!!value,changed=next!==focus,area=host.closest('.page-area');if(changed&&next)savedScroll=area?.scrollTop||0;focus=next;document.body.dataset.officialVizFocus=String(focus);root.dataset.focus=String(focus);if(changed&&area)area.scrollTop=focus?0:savedScroll;$('ov-focus').setAttribute('aria-pressed',String(focus));setText('ov-focus',focus?t('恢复布局','Restore layout'):t('专注查看','Focus view'));}
-  function detach(){if(frame){frame.removeAttribute('src');frame.remove();frame=null;}frameUrl='';frameLoaded=false;frameReady=false;root.dataset.rendererReady='false';}
+  function detach(){if(frame){frame.removeAttribute('src');frame.remove();frame=null;}frameSession=frameUrl='';frameLoaded=false;frameReady=false;root.dataset.rendererReady='false';}
   function checkedUrl(value){
    if(typeof value!=='string'||!value.trim())return '';
    const u=new URL(value,location.origin),loopback=['127.0.0.1','localhost','[::1]'].includes(u.hostname);
@@ -39,11 +66,16 @@
   }
   function syncFrame(){
    if(destroyed)return;
-   const blank=viewMode==='offline',show=visible()&&(blank?offline?.available===true:fresh&&state?.active===true&&state.phase==='running');let url='';
+   const blank=viewMode==='offline',shown=visible(),session=viewerSession(state),verified=verifiedSession(consoleState);
+   if(!home()||blank||task!=='view'||calibrationRunning||calibrationBusy||pending==='official_viz_stop')clearWarm();
+   const live=!offlineService&&fresh&&state?.active===true&&state.phase==='running'&&pending!=='official_viz_stop'&&
+    (!native(state)&&!native(consoleState?.official_viz)||!!session&&session===verified);
+   const show=task==='view'&&!calibrationRunning&&!calibrationBusy&&
+    (blank?shown&&offline?.available===true:live&&(shown||canWarm()&&session===verified));let url='';
    if(show)try{url=checkedUrl(blank?offline.url+'?hide_welcome_screen&persist=0&notebook=0&theme='+theme():state.viewer_url);}catch(error){viewerError=error.message;}
    if(!show||!url){detach();$('ov-empty').hidden=false;$('ov-frame-status').hidden=true;return;}
-   if(frame&&frameUrl===url)return;
-   detach();viewerError='';frameUrl=url;frame=document.createElement('iframe');frame.id='ov-frame';frame.title=t('Wuji CLI 原版可视化','Original Wuji CLI visualization');frame.referrerPolicy='no-referrer';frame.allow='fullscreen';
+   if(frame&&frameUrl===url&&frameSession===(blank?'':session))return;
+   detach();viewerError='';frameUrl=url;frameSession=blank?'':session;frame=document.createElement('iframe');frame.id='ov-frame';frame.title=t('Wuji CLI 原版可视化','Original Wuji CLI visualization');frame.referrerPolicy='no-referrer';frame.allow='fullscreen';
    const current=frame;frame.addEventListener('load',()=>{if(frame!==current)return;frameLoaded=true;renderFrameStatus();});
    frame.addEventListener('error',()=>{if(frame!==current)return;viewerError=t('画面载入失败，可重新载入；CLI 会话仍需单独停止。','Viewer loading failed. Reload the view; stop the CLI session separately.');render();});
    frame.src=url;viewStage.append(frame);$('ov-empty').hidden=true;renderFrameStatus();
@@ -123,7 +155,7 @@
    if(destroyed||loading)return loading;
    const epoch=readEpoch;loading=(async()=>{try{const r=await fetch('/api/official-viz?theme='+theme(),{cache:'no-store',signal:AbortSignal.timeout(6000)});if(!r.ok)throw Error(t('无法读取可视化状态，请重试。','Visualization status is unavailable. Retry.'));const next=await r.json();if(!next||typeof next.active!=='boolean'||typeof next.supported!=='boolean'||typeof next.phase!=='string')throw Error(t('可视化状态不完整。','Incomplete visualization state.'));if(epoch!==readEpoch)return;state=next;fresh=true;transportError='';}
     catch(error){if(epoch===readEpoch){fresh=false;transportError=error.message;}}
-    finally{loading=null;if(!destroyed){render();window.dispatchEvent(new CustomEvent('official-viz-update',{detail:{state,fresh}}));if(epoch!==readEpoch&&(visible()||state?.active))queueMicrotask(refresh);}}})();return loading;
+    finally{loading=null;if(!destroyed){render();window.dispatchEvent(new CustomEvent('official-viz-update',{detail:{state,fresh}}));if(epoch!==readEpoch&&!offlineService&&(visible()||state?.active||canWarm()))queueMicrotask(refresh);}}})();return loading;
   }
   async function loadOffline(){
    if(offlineLoading)return offlineLoading;
@@ -143,7 +175,23 @@
    catch(error){if(own===sequence&&(!endingPreview||samePreviewIntent(endingPreview,consoleState,true))){actionError=error.message;previewErrorOwner=endingPreview;}}
    finally{if(own===sequence)pending='';if(!destroyed){render();window.dispatchEvent(new CustomEvent('official-viz-update'));}}
   }
-  function syncVisibility(){if(destroyed)return;const now=visible();if(!now){setFocus(false);detach();}if(now!==lastVisible){lastVisible=now;if(now){refresh();if(viewMode==='offline'&&!offline&&!offlineError)loadOffline();}}syncFrame();}
+  function syncVisibility(){
+   if(destroyed)return;
+   const now=visible();
+   if(!now){
+    setFocus(false);
+    if(lastVisible&&frameSession&&frameSession===verifiedSession(consoleState))warm(serialOf(state.reported_device));
+   }
+   if(now!==lastVisible){
+    lastVisible=now;
+    if(now){
+     // Once discarded, a prior session's port is not authority to reopen it.
+     if(!frame&&native(state)&&state.active){fresh=false;if(loading)readEpoch++;}
+     refresh();if(viewMode==='offline'&&!offline&&!offlineError)loadOffline();
+    }
+   }
+   syncFrame();
+  }
   async function switchTo(target){
    if(pending)return;readEpoch++;const own=++sequence;pending='connection_switch';actionError='';render();
    try{if(!window.WujiConnectionSwitch)throw Error(t('切换入口尚未就绪，请稍后重试。','Connection switching is not ready. Retry shortly.'));const result=await window.WujiConnectionSwitch.run(target);if(result.routed)return;await refresh();}
@@ -168,7 +216,33 @@
   const onEscape=e=>{if(e.key==='Escape'&&focus){setFocus(false);$('ov-focus').focus();}},onLanguage=()=>render(),onTheme=()=>{render();if(visible()||state?.active)refresh();};
   const onReady=event=>{if(frame&&frameUrl&&event.source===frame.contentWindow&&event.origin===new URL(frameUrl).origin&&event.data==='READY'){frameReady=true;renderFrameStatus();}};
   window.addEventListener('message',onReady);
-  const onConsole=event=>{consoleState=event.detail;if(previewErrorOwner&&!samePreviewIntent(previewErrorOwner,consoleState,true)){actionError='';previewErrorOwner=null;}render();};window.addEventListener('console-state',onConsole);
+  function invalidateViewer(){
+   readEpoch++;clearWarm();state=null;fresh=false;
+   if(viewMode==='device')detach();
+  }
+  function onOffline(){offlineService=true;consoleState=null;invalidateViewer();render();}
+  function onConsole(event){
+   const before=verifiedSession(consoleState),next=event.detail,after=verifiedSession(next);
+   const changed=offlineService||consoleState?.csrf&&consoleState.csrf!==next?.csrf;
+   if(changed||before&&before!==after)invalidateViewer();
+   consoleState=next;offlineService=false;
+   if(previewErrorOwner&&!samePreviewIntent(previewErrorOwner,consoleState,true)){actionError='';previewErrorOwner=null;}
+   // A state transition wakes the authoritative, themed Viewer read. Never
+   // mount a URL from the notification or let a previous GET replace it.
+   if((after!==before||changed)&&(visible()||canWarm())){
+    if(loading)readEpoch++;
+    void refresh();
+   }
+   render();
+  }
+  function onUse(event){
+   const {mode,device}=event.detail||{};
+   if(mode==='official'&&device?.kind==='glove'&&home()&&(!verifiedSession(consoleState)||frameSession))warm(serialOf(device));
+   else clearWarm();
+   syncFrame();
+  }
+  window.addEventListener('console-state',onConsole);window.addEventListener('console-offline',onOffline);
+  window.addEventListener('device-inventory-use',onUse);
   window.addEventListener('connection-switch-update',render);
   document.addEventListener('keydown',onEscape);document.addEventListener('visibilitychange',syncVisibility);window.addEventListener('workspace-page',syncVisibility);window.addEventListener('hashchange',syncVisibility);window.addEventListener('wuji-language',onLanguage);
   const observer=new MutationObserver(syncVisibility);for(let node=host;node;node=node.parentElement)observer.observe(node,{attributes:true,attributeFilter:['hidden','class','style','data-page','data-hub-tab']});
@@ -177,9 +251,9 @@
   function selection(){const serial=$('ov-device').value,device=devicesForTask().find(d=>d.sn===serial)||null;return device?.side_conflict?{serial:'',device:null,conflict:true}:{serial,device};}
   function selectDevice(serial){wantedSerial=serial||'';optionKey='';render();options.onDeviceChange?.(wantedSerial,selection().device);}
   function setCalibrationState(value){const running=value?.running===true,busy=value?.busy===true,verified=value?.verified===true,meta={ready:value?.ready===true,human:value?.human===true,reason:text(value?.reason),runtime:text(value?.runtime,200),status:text(value?.status,100),terminal:value?.terminal===true,actionLabel:text(value?.actionLabel,80),guided:value?.guided===true};if(running===calibrationRunning&&busy===calibrationBusy&&verified===calibrationVerified&&JSON.stringify(meta)===JSON.stringify(calibrationMeta))return;if(running!==calibrationRunning||busy!==calibrationBusy)readEpoch++;calibrationRunning=running;calibrationBusy=busy;calibrationVerified=verified;calibrationMeta=meta;render();}
-  const onSelection=event=>{const serial=event.detail?.device?.sn||event.detail?.device?.serial||'';selectDevice(serial);};
+  const onSelection=event=>{const serial=serialOf(event.detail?.device);if(serial!==warmSerial)clearWarm();selectDevice(serial);};
   window.addEventListener('device-inventory-selection',onSelection);
-  const api={refresh,syncVisibility,showDeviceMode,selectDevice,selection,setFocus,setTask,attachCalibration(node){calibrationLayer=node;stage.append(node);render();},setCalibrationState,snapshot:()=>({state,fresh,pending,task}),destroy(){destroyed=true;clearInterval(timer);observer.disconnect();themeObserver.disconnect();sizeObserver.disconnect();document.removeEventListener('keydown',onEscape);document.removeEventListener('visibilitychange',syncVisibility);window.removeEventListener('workspace-page',syncVisibility);window.removeEventListener('hashchange',syncVisibility);window.removeEventListener('wuji-language',onLanguage);window.removeEventListener('message',onReady);window.removeEventListener('console-state',onConsole);window.removeEventListener('device-inventory-selection',onSelection);window.removeEventListener('connection-switch-update',render);setFocus(false);detach();root.remove();mounted=null;}};
+  const api={refresh,syncVisibility,showDeviceMode,selectDevice,selection,setFocus,setTask,attachCalibration(node){calibrationLayer=node;stage.append(node);render();},setCalibrationState,snapshot:()=>({state,fresh,pending,task}),destroy(){destroyed=true;clearWarm();window.removeEventListener('console-offline',onOffline);window.removeEventListener('device-inventory-use',onUse);clearInterval(timer);observer.disconnect();themeObserver.disconnect();sizeObserver.disconnect();document.removeEventListener('keydown',onEscape);document.removeEventListener('visibilitychange',syncVisibility);window.removeEventListener('workspace-page',syncVisibility);window.removeEventListener('hashchange',syncVisibility);window.removeEventListener('wuji-language',onLanguage);window.removeEventListener('message',onReady);window.removeEventListener('console-state',onConsole);window.removeEventListener('device-inventory-selection',onSelection);window.removeEventListener('connection-switch-update',render);setFocus(false);detach();root.remove();mounted=null;}};
   mounted={host,api};render();syncVisibility();return api;
  }
  window.WujiOfficialViz={mount,showDeviceMode(){mounted?.api.showDeviceMode();},async selectDevice(serial){await mounted?.api.refresh();mounted?.api.selectDevice(serial);}};

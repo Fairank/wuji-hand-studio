@@ -49,7 +49,11 @@ test('selection hides idle timing on the device page until opening, including an
  assert.equal(panel.dataset.selectionOnly,'true');
  r.start();assert.equal(panel.dataset.selectionOnly,'false');
  const other=rig();other.state(report());
- assert.equal(other.document.getElementById('device-inventory').children[0].dataset.selectionOnly,'false');
+ const attrs=other.document.getElementById('device-inventory').children[0].dataset;
+ assert.equal(attrs.selectionOnly,'false');
+ assert.equal(attrs.showTiming,'false');
+ other.select({kind:'hand',serial});assert.equal(attrs.sameDevice,'true');
+ other.select({kind:'hand',serial:'another'});assert.equal(attrs.sameDevice,'false');
 });
 test('passive discovery shows a real timestamp, never a fabricated duration or a connection',()=>{
  const r=rig();assert.equal(r.text(),'');

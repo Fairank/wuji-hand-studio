@@ -320,6 +320,7 @@ class Controller:
         from official_device_discovery import use_native
         controller_route=load_config()
         startup={}
+        guard_link=None
         if use_native(controller_route):
             from calibration_transport import route_from_discovery
             check()
@@ -327,6 +328,14 @@ class Controller:
             row=(recent(proof['serial'],glove_side=proof['side'])
                  if scope.get('source') is None and callable(recent) else None)
             route=route_from_discovery([row],proof['serial']) if isinstance(row,dict) else None
+            source=scope.get('source')
+            if (route is None and scope.get('source_released') is True and scope.get('phase')=='connecting'
+                    and isinstance(source,dict) and source.get('mode')=='official' and source.get('kind')=='glove'
+                    and source.get('serial')==proof['serial'] and source.get('session')):
+                handover=getattr(self.official_viz,'take_released_glove',None)
+                if callable(handover):
+                    released=handover(source,proof['serial'],proof['side'],controller_route)
+                    if released is not None:route,guard_link=released
             if route is None:
                 # Only a committed handover needing a fresh scan has useful
                 # overlap. Keep this lookup local to this exact SDK start.
@@ -345,6 +354,7 @@ class Controller:
             # The switch's main thread owns the workflow/file gate while it
             # awaits this reader. Do not acquire that gate again in the reader.
             verify_saved_snapshot(proof,cancel_check=check)
+            if guard_link is not None:guard_link()
             with self.lock:
                 check()
                 with self.glove.lock:

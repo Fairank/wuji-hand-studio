@@ -65,7 +65,9 @@ class DirectViewerTests(unittest.TestCase):
                   patch.object(viz,'gate',return_value=nullcontext()),patch.object(viz,'reservation',return_value=marker),
                   patch.object(viz,'identity',return_value='test'),patch('native_cli.prepare',return_value=component),
                   patch('native_jsonl_worker.run',return_value=0) as run):
-                self.assertEqual(viz.native_worker_main([token,SN]),0)
+                with patch('builtins.print') as signal:
+                    self.assertEqual(viz.native_worker_main([token,SN]),0)
+                    self.assertEqual(json.loads(signal.call_args.args[0]),dict(type='direct',address='192.168.2.101:50001'))
                 run.assert_called_once_with([component['binary'],'viz','--address','192.168.2.101:50001','--no-zero','--no-open','--jsonl'])
 
     def test_wrong_or_missing_side_never_exposes_viewer(self):

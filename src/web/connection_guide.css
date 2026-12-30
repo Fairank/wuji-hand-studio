@@ -135,6 +135,16 @@ html body #page-home #device-inventory > .cp-track {
  gap:2px 12px;
 }
 #device-inventory .cp-value { margin:0; }
+/* Keep the active serial when the user selects another device. */
+html body #page-home #device-inventory > .cp-track[data-same-device=true] .cp-name,
+html body #page-home #device-inventory > .cp-track[data-show-timing=false] .cp-steps { display:none; }
+html body #page-home #device-inventory > .cp-track[data-same-device=true][data-show-timing=false]:not([hidden]) {
+ display:flex;
+ align-items:baseline;
+ flex-wrap:wrap;
+ gap:4px 16px;
+}
+html body #page-home #device-inventory > .cp-track[data-same-device=true] .cp-note { margin:0; }
 html body #page-glove .glove-actionbar[data-tone=info]:not([data-quiet=true]) {
  padding:2px 4px;
  border:0;

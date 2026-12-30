@@ -316,6 +316,9 @@
   // A bare identifier is already visible in the selected row. Keep ownership,
   // expiry and generation-specific instructions next to the actions.
   selectionNote.hidden=hasSelection&&selectionNote.textContent===sn(row);
+  if(hasSelection&&selectedOwner&&row.generation!=='hand1'){
+   setText(selectionNote,fresh(row)?selectedOwner:t('发现记录已过期，当前会话仍保留','Discovery record expired; current session retained'));
+  }
   const connectedOwner=sessionOwner(),gloveView=row?.kind==='glove'&&connectedOwner?.kind==='glove'&&['official','teleoperation'].includes(connectedOwner?.mode)&&connectedOwner.serial===sn(row),handView=row?.kind==='hand'&&connectedOwner?.mode==='hand'&&connectedOwner.serial===sn(row);
   setText(buttons.official,row?.kind==='glove'?(gloveView?t('查看','View'):t('官方画面','Official view')):t('原版画面','Official view'));
   setText(buttons.preview,gloveView?t('遥操作','Teleoperation'):t('接入遥操作','Connect for teleoperation'));

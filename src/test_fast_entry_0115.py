@@ -15,7 +15,7 @@ ROW=dict(sn=SN,device_type='wuji_glove',handedness='right',address='udp://192.16
 
 class PreviewEntryTests(unittest.TestCase):
     @contextmanager
-    def discovered(self,rows=None,*,supplement=True):
+    def discovered(self,rows=None,*,supplement=True,interruption=None):
         with tempfile.TemporaryDirectory() as tmp, \
                 patch('bridge_config.load_config',return_value=dict(mode='wsl')), \
                 patch.object(viz,'native_network',return_value=True), \
@@ -24,10 +24,50 @@ class PreviewEntryTests(unittest.TestCase):
                 patch('windows_ethernet.TOPOLOGY.links',return_value=((1,'wired',1),)), \
                 patch('calibration_cli.cli_json',return_value={'devices':[ROW] if rows is None else rows}) as read:
             v=viz.OfficialVisualization(folder=Path(tmp))
+            if interruption:
+                from official_device_discovery import DiscoveryDeferred,DiscoveryCleanupUnconfirmed
+                def ongoing(config,cancelled,token):
+                    from windows_ethernet import TOPOLOGY
+                    v.scan_pauses=1
+                    v.scan_cancel.set()
+                    if interruption!='owner':self.assertTrue(cancelled())
+                    if interruption=='network':TOPOLOGY.read.return_value=12
+                    if interruption=='error':v.state['sdk_error']='previous failure'
+                    if interruption=='conflict':v.state['sdk_devices']=[dict(ROW,sn='WG_OTHER')]
+                    if interruption=='second_address':
+                        v.state['host_devices']=[dict(ROW,address='udp://192.168.2.111:50001')]
+                    if interruption=='returned':return dict(devices=[],observed_at=viz.time.time())
+                    if interruption=='cleanup':raise DiscoveryCleanupUnconfirmed('unconfirmed')
+                    raise DiscoveryDeferred('supplement yielded')
+                v.supplement_scan=ongoing
+                v.host_supplement_scan=Mock(side_effect=ongoing)
             token=v._begin_scan()
+            if interruption=='deep':v._controller_due=0
             v._collect_scan(token,supplement=supplement)
-            self.assertIsNone(v.snapshot().get('error'))
+            if interruption:v.scan_pauses=0
+            if interruption!='cleanup':self.assertIsNone(v.snapshot().get('error'))
             yield v,read
+
+    def test_completed_native_read_survives_only_clean_supplement_yield(self):
+        with self.discovered(interruption='click') as (v,read):
+            stamp=v.state['scanned_at']
+            self.assertEqual(v.take_entry_device(SN,glove_side='right')['sn'],SN)
+            self.assertIsNone(v.take_entry_device(SN))
+            self.assertEqual(v.state['scanned_at'],stamp)
+            self.assertIsNone(v.state['sdk_scanned_at'])
+            read.assert_called_once()
+        for case in ('owner','network','error','conflict','second_address','deep','returned','cleanup'):
+            with self.subTest(case=case),self.discovered(interruption=case) as (v,_):
+                self.assertIsNone(v.take_entry_device(SN))
+                self.assertIsNone(v._viewer_observation)
+
+    def test_yielded_read_keeps_both_original_expiration_clocks(self):
+        for clock in ('wall','tick'):
+            with self.subTest(clock=clock),self.discovered(interruption='click') as (v,_):
+                wall,tick=v._entry_observation
+                with patch('official_visualization.monotonic',return_value=tick+(8 if clock=='tick' else 0)), \
+                        patch('official_visualization.time.time',return_value=wall+(8 if clock=='wall' else 0)):
+                    self.assertIsNone(v.take_entry_device(SN))
 
     def test_single_use_same_target_without_renewing_directory(self):
         with self.discovered() as (v,read):
