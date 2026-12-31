@@ -3,6 +3,7 @@ import base64
 import json
 import os
 import math
+import re
 import subprocess
 import sys
 import time
@@ -37,6 +38,95 @@ for line in sys.stdin:
 
 def number(x,lo,hi):
     return type(x) in (int,float) and lo<=x<=hi
+
+
+def camera_args(source):
+    """Keep automatic and legacy numeric clients; named choices always bind both fields."""
+    if source is None:return []
+    if type(source) is int and 0<=source<=9:return ['--camera',str(source)]
+    if (type(source) is dict and set(source)=={'index','id'}
+            and type(source['index']) is int and 0<=source['index']<=255
+            and isinstance(source['id'],str) and re.fullmatch('[0-9a-f]{64}',source['id'])):
+        return ['--camera',str(source['index']),'--camera-id',source['id']]
+    raise ValueError('Invalid camera selector')
+
+
+def camera_executable():
+    from vision_payload import verify
+    if sys.platform!='win32':raise ValueError('相机跟随需要 Windows / Camera mode requires Windows')
+    return str(verify(Path(__file__).resolve().parent/'vision'))
+
+
+def _owned_process(argv,pipe=False):
+    from windows_process_job import OwnedProcess
+    env=dict(os.environ,PYINSTALLER_RESET_ENVIRONMENT='1')
+    env.pop('WUJI_FLEET_OWNER_TOKEN',None)
+    return OwnedProcess(argv,stdin=subprocess.PIPE if pipe else subprocess.DEVNULL,
+                        stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,env=env)
+
+
+def _camera_rows(payload):
+    if len(payload)>65536:raise ValueError('Camera list too long')
+    data=json.loads(payload.decode('utf-8'))
+    if (type(data) is not dict or set(data)!={'cameras'}
+            or type(data['cameras']) is not list or len(data['cameras'])>48):
+        raise ValueError('Invalid camera list')
+    ids,indices=set(),set()
+    for row in data['cameras']:
+        if type(row) is not dict or set(row)!={'id','index','name'}:
+            raise ValueError('Invalid camera entry')
+        camera_args(dict(index=row['index'],id=row['id']))
+        name=row['name']
+        if (not isinstance(name,str) or not 1<=len(name)<=80 or not name.isprintable()
+                or not name.strip() or '\\' in name or name.startswith('/')
+                or row['index'] in indices or row['id'] in ids):
+            raise ValueError('Invalid or duplicate camera entry')
+        ids.add(row['id'])
+        indices.add(row['index'])
+    return data
+
+
+class CameraCatalog:
+    """Short-lived, read-only worker. Never hold the live pipeline lock for discovery."""
+    def __init__(self):
+        self.lock=threading.Lock()
+        self.owner=None
+
+    def _release(self):
+        if self.owner is not None:
+            if self.owner.close(timeout=1) is not True:
+                raise RuntimeError('摄像头枚举程序退出未确认 / Camera enumeration exit unconfirmed')
+            self.owner=None
+
+    def read(self):
+        if not self.lock.acquire(False):
+            raise ValueError('正在读取摄像头列表 / Camera scan already in progress')
+        try:
+            self._release()
+            self.owner=_owned_process([camera_executable(),'--list-cameras'])
+            proc=self.owner.process
+            output=[]
+            def drain():
+                try:
+                    with proc.stdout as stream:output.append(stream.read(65537))
+                except (OSError,ValueError):
+                    pass
+            reader=threading.Thread(target=drain,daemon=True)
+            try:
+                reader.start()
+                if proc.wait(timeout=5)!=0:raise ValueError('Camera enumeration failed')
+                reader.join(.5)
+                if reader.is_alive() or not output:raise ValueError('Missing camera list')
+                return _camera_rows(output[0])
+            finally:
+                # Retain an unconfirmed owner for cleanup on the next explicit scan.
+                self._release()
+        except subprocess.TimeoutExpired:
+            raise ValueError('读取摄像头列表超时，请重试 / Camera scan timed out') from None
+        except (OSError,ValueError,RecursionError,subprocess.SubprocessError):
+            raise ValueError('无法读取摄像头列表，请检查相机组件 / Check the camera component') from None
+        finally:
+            self.lock.release()
 
 
 def quality_metrics(obj):
@@ -132,22 +222,16 @@ class Pipeline:
         self.lock=threading.Lock()
 
     def launch(self,argv,*,pipe=False):
-        from windows_process_job import OwnedProcess
-        env=dict(os.environ,PYINSTALLER_RESET_ENVIRONMENT='1')
-        # Never propagate a private fleet capability to the detector.
-        env.pop('WUJI_FLEET_OWNER_TOKEN',None)
         with self.lock:
             if self.closed:raise ValueError('Camera session cancelled')
-            owner=OwnedProcess(argv,stdin=subprocess.PIPE if pipe else subprocess.DEVNULL,
-                               stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,env=env)
+            owner=_owned_process(argv,pipe)
             self.owners.append(owner)
             return owner.process
 
     def start(self,index,cancelled):
         from managed_runtime import args, PYTHON, registered
-        from vision_payload import verify
-        if sys.platform!='win32':raise ValueError('相机跟随需要 Windows / Camera mode requires Windows')
-        exe=verify(Path(__file__).resolve().parent/'vision')
+        flags=camera_args(index)
+        exe=camera_executable()
         if cancelled.is_set():return
         if not registered():raise ValueError('请先安装内置控制环境 / Install the integrated controller first')
         program=base64.b64encode(SOLVER.encode()).decode()
@@ -155,7 +239,7 @@ class Pipeline:
         if self.sdk.stdout.readline(128).strip()!=b'ready':
             raise ValueError('官方重定向组件启动失败 / Could not start the WUJI retargeting SDK')
         if cancelled.is_set():return
-        self.camera=self.launch([str(exe)]+([] if index is None else ['--camera',str(index)]))
+        self.camera=self.launch([exe]+flags)
 
     def close(self):
         # Retain failed owners for an explicit retry. Close the camera first.

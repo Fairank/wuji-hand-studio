@@ -63,7 +63,7 @@
    }
    if(host.hidden)details();else {info.replaceChildren();delete info.dataset.content;}
   }
-  expand.onclick=()=>{root.dataset.expanded=String(root.dataset.expanded!=='true');updateTabs();};
+  expand.onclick=()=>{root.dataset.expanded=String(root.dataset.expanded!=='true');updateTabs();window.dispatchEvent(new Event('workbench-hand-view'));};
   place.onclick=()=>{placing=!placing;drag=null;updateTabs();};
   modes.forEach((b,i)=>b.onclick=()=>{
    if(pane===pages[i])return;
@@ -336,6 +336,81 @@
   let open=false,scheduled=false;
   const en=()=>document.documentElement.lang==='en';
   const label=()=>open?(en()?'Close side panel':'收起侧栏'):(en()?'Open side panel · View, voltage, report':'打开侧栏 · 效果、电压、报告');
+  // A single drag surface resizes the existing view, never the stream.
+  const area=app.querySelector(':scope > .page-area');
+  function installSplitter(){
+   if(!area?.getBoundingClientRect||!document.body.append)return ()=>{};
+   const bar=document.createElement('div');
+   bar.id='wb-inspector-splitter';bar.tabIndex=0;bar.hidden=true;
+   bar.setAttribute('role','separator');bar.setAttribute('aria-orientation','vertical');
+   document.body.append(bar);
+   const widths=new Map();
+   let key='',drag=null,lo=0,hi=0,width=0;
+   function set(value){
+    width=Math.max(lo,Math.min(hi,Math.round(value)));
+    document.body.style.setProperty('--inspect-width',width+'px');
+    bar.setAttribute('aria-valuenow',String(innerWidth-width));
+    bar.setAttribute('aria-valuetext',en()?width+' px right panel':'右栏 '+width+' 像素');
+   }
+   function remember(value){
+    const storage='wuji-inspector-width-'+key;
+    widths.set(key,value);
+    try{if(value===null)localStorage.removeItem(storage);else localStorage.setItem(storage,String(value));}catch{}
+   }
+   function update(){
+    const mode=document.body.dataset.inspector;
+    if(drag){const id=drag.id;drag=null;bar.releasePointerCapture(id);}
+    bar.hidden=innerWidth<=900||mode==='closed';
+    document.body.style.removeProperty('--inspect-width');
+    if(bar.hidden)return;
+    const big=mode==='group'&&!!document.querySelector('#page-devices .wsx-views[data-expanded=true]');
+    key=big?'expanded':mode;
+    const available=area.getBoundingClientRect().width;
+    const minimum=innerWidth>1260&&en()?534:innerWidth>1120?458:innerWidth>977?395:356;
+    lo=Math.min(334,Math.round(innerWidth*.39));
+    hi=Math.max(lo,Math.floor(available-minimum-26));
+    const initial=big?Math.min(innerWidth*.56,innerWidth-520):Math.min(innerWidth*.4,760);
+    if(!widths.has(key)){
+     let stored;
+     try{stored=Number(localStorage.getItem('wuji-inspector-width-'+key));}catch{}
+     widths.set(key,Number.isFinite(stored)&&stored>=300?stored:null);
+    }
+    bar.title=en()?'Drag to resize · Double-click to reset':'拖动调节宽度 · 双击复位';
+    bar.setAttribute('aria-label',en()?'Preview panel width':'预览栏宽度');
+    bar.setAttribute('aria-controls',mode==='group'?'wb-group-view':'pose-console');
+    bar.setAttribute('aria-valuemin',String(innerWidth-hi));
+    bar.setAttribute('aria-valuemax',String(innerWidth-lo));
+    set(widths.get(key)??initial);
+   }
+   function reset(){remember(null);update();}
+   bar.addEventListener('dblclick',reset);
+   bar.addEventListener('keydown',e=>{
+    if(e.key==='Enter'){e.preventDefault();reset();return;}
+    const step=e.shiftKey?40:12;
+    const targets={ArrowLeft:width+step,ArrowRight:width-step,Home:hi,End:lo};
+    if(!Object.hasOwn(targets,e.key))return;
+    e.preventDefault();set(targets[e.key]);remember(width);
+   });
+   bar.addEventListener('pointerdown',e=>{
+    if(e.button!==0||drag||bar.hidden)return;
+    bar.setPointerCapture(e.pointerId);
+    drag={id:e.pointerId,x:e.clientX,width};
+   });
+   bar.addEventListener('pointermove',e=>{
+    if(e.pointerId===drag?.id)set(drag.width+drag.x-e.clientX);
+   });
+   bar.addEventListener('pointerup',e=>{
+    if(e.pointerId!==drag?.id)return;
+    if(drag.width!==width)remember(width);
+    drag=null;
+   });
+   bar.addEventListener('lostpointercapture',e=>{
+    if(e.pointerId===drag?.id){set(drag.width);drag=null;}
+   });
+   window.addEventListener('resize',update);
+   return update;
+  }
+  const updateSplitter=installSplitter();
   function render(){
    scheduled=false;
    const page=document.body.dataset.page;
@@ -346,6 +421,7 @@
    button.title=label();button.setAttribute('aria-label',button.title);
    button.setAttribute('aria-expanded',String(open));
    button.setAttribute('aria-controls',single?'pose-console':'wb-group-view');
+   updateSplitter();
    window.dispatchEvent(new Event('workbench-inspector'));
   }
   function schedule(){if(!scheduled){scheduled=true;queueMicrotask(render);}}

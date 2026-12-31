@@ -78,7 +78,8 @@
     window.scrollTo({top:0,behavior:'instant'});
   }
   nav.addEventListener('click',e=>{const a=e.target.closest('a');if(!a)return;if(document.body.classList.contains('presentation'))get('presentation').click();});
-  document.addEventListener('pointerdown',e=>{if(window.innerWidth<=700&&!advanced.contains(e.target))advanced.open=false;});
+  // Collapsing this in-flow menu on pointerdown moves the target before click.
+  document.addEventListener('click',e=>{if(window.innerWidth<=700&&!advanced.contains(e.target))advanced.open=false;});
   advanced.addEventListener('keydown',e=>{if(e.key==='Escape'){advanced.open=false;advanced.querySelector('summary').focus();}});
   window.addEventListener('hashchange',showPage);showPage();
   get('presentation').addEventListener('click',()=>{const enlarged=document.body.classList.contains('presentation');enlarge.textContent=enlarged?'退出放大':'放大画面';if(enlarged){beforePresentation=current;location.hash='feedback';}else location.hash=beforePresentation;});

@@ -102,6 +102,22 @@
       <input id="vision-${key}" type="range" min="${min}" max="${max}" value="${value}" step=".01">
     </div>`;
   };
+  // Landmark order matches the tracking model. The guide has no pose, frame
+  // or consent state and disappears as soon as a camera session starts.
+  function palmGuide(name){
+    const points=[[119,219],[80,190],[56,159],[31,143],[12,117],
+      [76,118],[64,80],[57,54],[51,29],[111,107],[106,63],[104,32],[102,6],
+      [144,111],[149,71],[153,44],[157,20],[173,125],[188,99],[197,79],[206,62]];
+    const path=indices=>indices.map(i=>points[i].join(',')).join(' ');
+    return `<svg class="vision-guide" data-hand="${name}" viewBox="0 0 218 232" fill="none" aria-hidden="true">
+      <polygon points="${path([0,1,5,9,13,17])}" fill="currentColor" opacity=".055"/>
+      <g stroke="currentColor" stroke-width="2.2" stroke-linejoin="round" opacity=".78">
+        ${[[0,1,2,3,4],[5,6,7,8],[9,10,11,12],[13,14,15,16],[17,18,19,20],[1,5,9,13,17,0]].map(ids=>`<polyline points="${path(ids)}"/>`).join('')}
+        <path d="M76 118 119 219 144 111 M111 107 119 219" opacity=".38" stroke-width="1.3"/>
+      </g>
+      ${points.map(([x,y],i)=>`<circle cx="${x}" cy="${y}" r="${i%4?3.7:5}" fill="${i%4?'var(--guide-paper)':'currentColor'}" stroke="currentColor" stroke-width="2"/>`).join('')}
+    </svg>`;
+  }
   const group=document.createElement('div');
   group.id='vision-source';group.setAttribute('role','group');
   group.innerHTML=`<button type="button" id="vision-source-glove" aria-controls="glove-mode-panel"></button>
@@ -111,11 +127,35 @@
   pane.id='vision-panel';pane.hidden=true;pane.setAttribute('aria-labelledby','vision-source-camera');
   pane.innerHTML=`
     <div class="vision-preview">
+      <div class="vision-idle" hidden>
+        <div class="vision-idle-state" id="vision-off"></div>
+        <div class="vision-guides">${sides.map(palmGuide).join('')}</div>
+        <div class="vision-local">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="10" width="14" height="11" rx="2.8"/><path d="M8 10V7a4 4 0 1 1 8 0v3m-4 4v3"/></svg>
+          <span id="vision-local-label"></span>
+        </div>
+      </div>
       <div class="vision-toolbar">
-        <label for="vision-index" id="vision-index-label"></label>
-        <select id="vision-index"><option value=""></option>${Array.from({length:10},(_,n)=>'<option value="'+n+'"></option>').join('')}</select>
-        <div id="vision-side" role="group">${[...sides,'both'].map(s=>'<button type="button" id="vision-'+s+'"></button>').join('')}</div>
-        <button type="button" id="vision-open" class="primary"></button>
+        <div class="vision-devices">
+          <label for="vision-index" id="vision-index-label"></label>
+          <select id="vision-index" disabled></select>
+          <button type="button" id="vision-refresh" disabled>
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 5v6h-6M4 19v-6h6M20 11a8 8 0 0 0-14-4M4 13a8 8 0 0 0 14 4"/></svg>
+          </button>
+        </div>
+        <div class="vision-hand-field">
+          <span id="vision-hand-label"></span>
+          <div id="vision-side" role="group">${[...sides,'both'].map(s=>'<button type="button" id="vision-'+s+'"></button>').join('')}</div>
+        </div>
+        <button type="button" id="vision-adjust" aria-controls="vision-tuning" aria-expanded="false">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h4m5 0h9M3 17h9m5 0h4"/><circle cx="9.5" cy="7" r="2.5"/><circle cx="14.5" cy="17" r="2.5"/></svg>
+          <span id="vision-adjust-label"></span>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+        </button>
+        <button type="button" id="vision-open" class="primary">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="5" width="14" height="14" rx="3"/><path d="m16 10 5-3q1-.5 1 1v8q0 1.5-1 1l-5-3"/></svg>
+          <span id="vision-open-label"></span>
+        </button>
       </div>
       <div class="vision-displays">
         <section class="vision-display" aria-labelledby="vision-video-label">
@@ -147,6 +187,7 @@
           </div>
         </section>
       </div>
+      <div id="vision-tuning" hidden>
       <div class="vision-tuning">
         ${['amplitude','sensitivity','smoothing'].map(slider).join('')}
         <button type="button" id="vision-more" aria-controls="vision-options" aria-expanded="false"><span id="vision-more-label"></span>
@@ -157,7 +198,8 @@
         ${slider('thumbScale')}${slider('fingerScale')}
         <label><input type="checkbox" id="vision-adaptive" checked><span id="vision-adaptive-label"></span></label>
         <button type="button" id="vision-defaults"></button>
-        <p id="vision-option-note"></p>
+        <p id="vision-option-note" hidden></p>
+      </div>
       </div>
       <div class="vision-caption"><span id="vision-indicator" role="status"></span><span id="vision-quality"></span><span id="vision-privacy"></span></div>
     </div>
@@ -171,6 +213,7 @@
     </div>
     <p id="vision-problem" role="alert" hidden></p>`;
   page.append(pane);
+  const idleGuide=pane.querySelector('.vision-idle'),guides=[...idleGuide.querySelectorAll('.vision-guide')];
   const box=$('vision-clear'),open=$('vision-open'),follow=$('vision-follow'),stop=$('vision-stop');
   const camera=$('vision-index'),frame=$('vision-frame'),ctx=frame.getContext('2d');
   const adaptive=$('vision-adaptive'),regionButton=$('vision-region'),full=$('vision-full');
@@ -197,14 +240,93 @@
     for(const k of Object.keys(bars)){
       const n=Number($('vision-'+k).value);
       const value=k==='sensitivity'?n.toFixed(2)+'×':Math.round(n*100)+'%';
+      $('vision-'+k).style.setProperty('--level',100*(n-bars[k][0])/(bars[k][1]-bars[k][0])+'%');
       set('vision-'+k+'-out',value);$('vision-'+k).setAttribute('aria-valuetext',value);
     }
   }
+  const refresh=$('vision-refresh');
+  let devices=[],choice='',listing=false,inventory=0,refreshTimer,inventoryError='';
+  let readingDevices=false,refreshQueued=false;
+  // Only the host knows the ordering used by DirectShow. Never substitute
+  // a browser device ID or open a stream just to obtain friendly names.
+  function showDevices(){
+    const rows=[];
+    const automatic=listing?t('正在查找…','Searching…'):devices.length?t('自动选择','Automatic'):t('未发现摄像头','No cameras found');
+    rows.push(new Option(automatic,''));
+    const names=devices.map(row=>row.name);
+    for(const row of devices){
+      const duplicate=names.indexOf(row.name)!==names.lastIndexOf(row.name);
+      rows.push(new Option(duplicate?row.name+' · '+(row.index+1):row.name,row.id));
+    }
+    if(devices.length&&choice&&!devices.some(row=>row.id===choice)){
+      const missing=new Option(t('请重新选择摄像头','Reselect camera'),choice);
+      missing.disabled=true;rows.unshift(missing);
+    }
+    camera.replaceChildren(...rows);
+    camera.value=devices.length?choice:'';
+    camera.title=camera.selectedOptions[0]?.textContent||'';
+  }
+  function invalidateDevices(){
+    inventory++;listing=false;refreshQueued=false;clearTimeout(refreshTimer);
+  }
+  function canList(){
+    return cameraMode&&activePage()&&token&&!blocked&&!owner&&!snapshot?.run&&!action;
+  }
+  async function listCameras(){
+    if(!canList())return;
+    // The host has one enumerator. A hot-plug during a slow scan replaces
+    // its result and queues one fresh scan after the worker has exited.
+    clearTimeout(refreshTimer);
+    if(readingDevices){
+      inventory++;refreshQueued=true;listing=true;render();return;
+    }
+    readingDevices=true;
+    const req=++inventory;
+    listing=true;inventoryError='';showDevices();render();
+    try{
+      const result=await send(token,{name:'cameras'});
+      if(req!==inventory||!canList())return;
+      const ids=new Set(),indices=new Set();
+      if(!Array.isArray(result.cameras)||result.cameras.length>48)throw Error(t('无法核对相机列表','Invalid camera list'));
+      for(const row of result.cameras){
+        if(!row||typeof row.id!=='string'||!/^[a-f0-9]{64}$/.test(row.id)||ids.has(row.id)||
+           !Number.isInteger(row.index)||row.index<0||row.index>255||indices.has(row.index)||
+           typeof row.name!=='string'||!row.name.trim()||row.name.length>160)
+          throw Error(t('相机信息已变化，请刷新','Camera details changed. Refresh the list.'));
+        ids.add(row.id);indices.add(row.index);
+      }
+      devices=result.cameras;
+      if(choice&&!ids.has(choice))choice='missing';
+    }catch(e){
+      if(req!==inventory)return;
+      devices=[];inventoryError=e.message;
+    }finally{
+      readingDevices=false;
+      if(refreshQueued){
+        refreshQueued=false;
+        if(canList())void listCameras();
+        else{listing=false;render();}
+      }else if(req===inventory){listing=false;showDevices();render();}
+    }
+  }
+  refresh.onclick=()=>{if(!refresh.disabled)void listCameras();};
+  camera.onchange=()=>{
+    if(camera.disabled)return;
+    choice=camera.value;camera.title=camera.selectedOptions[0]?.textContent||'';
+    region=null;message='';forget();render();
+  };
+  navigator.mediaDevices?.addEventListener?.('devicechange',()=>{
+    if(!canList())return;
+    invalidateDevices();listing=true;render();
+    refreshTimer=setTimeout(listCameras,350);
+  });
   function translate(){
     group.setAttribute('aria-label',t('跟随方式','Input source'));
     $('vision-side').setAttribute('aria-label',t('跟随侧别','Tracked hands'));
     const copy={
       'source-glove':['手套跟随','Glove tracking'],'source-camera':['相机跟随','Camera tracking'],
+      'local-label':['本机识别','Processed locally'],
+      'hand-label':['跟随侧别','Tracked hands'],'adjust-label':['动作调节','Motion settings'],
       'index-label':['摄像头','Camera'],'video-label':['镜像画面','Mirrored video'],'retarget-label':['映射预览','Target preview'],
       'amplitude-label':['动作幅度','Range'],'sensitivity-label':['灵敏度','Sensitivity'],'smoothing-label':['平滑度','Smoothing'],
       'more-label':['高级调节','Advanced'],'thumbScale-label':['拇指比例','Thumb scale'],'fingerScale-label':['其余四指比例','Finger scale'],
@@ -220,7 +342,10 @@
     for(const name of sides)$('vision-score-'+name).title=t('左右手分类置信度','Handedness confidence');
     for(const [key,values] of Object.entries(copy))set('vision-'+key,t(...values));
     for(const key of [...sides,'both'])set('vision-'+key,label(key));
-    for(const opt of camera.options)opt.textContent=opt.value?t('摄像头 ','Camera ')+opt.value:t('自动选择','Automatic');
+    $('vision-adaptive').parentElement.title=$('vision-option-note').textContent;
+    refresh.title=t('刷新摄像头列表','Refresh cameras');
+    refresh.setAttribute('aria-label',refresh.title);
+    showDevices();
     outputs();render();
   }
   function guidance(stats){
@@ -269,10 +394,15 @@
     const state=action==='open'?'starting':action==='close'?'closing':action==='status'?'checking':snapshot?.status||'idle';
     const stats=held&&fresh()&&v?.side===side&&settingsMatch(v)?v.stats:null;
     const ready=!!stats&&v.ready===true&&verified(v,selected(side));
-    open.disabled=!token||state==='stopping'||['close','status'].includes(action)||(!known&&!held&&blocked);
+    open.disabled=!token||state==='stopping'||['close','status'].includes(action)||(!known&&!held&&(blocked||listing||!devices.length||choice==='missing'));
     open.classList.toggle('primary',!known&&!held);
-    set('vision-open',action==='close'||state==='stopping'?t('正在关闭…','Closing…'):held?t('关闭相机','Close camera'):known?t('释放相机','Release camera'):t('打开相机','Open camera'));
-    camera.disabled=known||held||!!action;
+    const idle=!held&&!known&&!!token&&['idle','checking'].includes(state);
+    idleGuide.hidden=!idle;
+    if(idle)set('vision-off',state==='checking'||!snapshot?t('核对相机状态','Checking camera'):t('相机已关闭','Camera off'));
+    for(const guide of guides)guide.toggleAttribute('hidden',!visibleSide(side,guide.dataset.hand));
+    set('vision-open-label',action==='close'||state==='stopping'?t('正在关闭…','Closing…'):held?t('关闭相机','Close camera'):known?t('释放相机','Release camera'):t('打开相机','Open camera'));
+    refresh.disabled=!canList()||listing;
+    camera.disabled=refresh.disabled||!devices.length;
     const fixed=!!draft||pending||known&&!held;
     for(const key of [...sides,'both']){
       const b=$('vision-'+key);b.disabled=fixed;b.setAttribute('aria-pressed',String(side===key));
@@ -321,9 +451,9 @@
     const targets=targetsFor(snapshot,side);
     const detail=targets.length?targets.map(row=>label(row.side)+'  ·  '+row.serial+'  ·  '+row.mode).join('\n'):
       held?t('请在设备页接入对应的 Hand 2，等待 MIT 或 MIT_V2 模式就绪。','Connect the matching Hand 2 on Devices and wait for MIT or MIT_V2.'):
-      t('打开相机后核对已接入的 Hand 2。','Open the camera to check connected Hand 2 devices.');
+      '';
     set('vision-targets',detail+(targets.length&&targets.length<selected(side).length?t('\n请接入另一侧 Hand 2。','\nConnect the other Hand 2.'):''));
-    const problem=message||(state==='following'&&held?'':snapshot?.message)||'';
+    const problem=inventoryError||message||(state==='following'&&held?'':snapshot?.message)||'';
     set('vision-problem',window.WujiLocale?.notice?.(problem)||problem);
     $('vision-problem').hidden=!problem;
   }
@@ -419,7 +549,7 @@
         if(v.status==='stopping')watchClose(v.run,own);
       }
     }catch(e){if(own===epoch)message=e.message;}
-    finally{if(own===epoch){action='';render();}}
+    finally{if(own===epoch){action='';render();if(canList())void listCameras();}}
   }
   function release(o){
     return send(o.token,{name:'close',run:o.run});
@@ -433,6 +563,7 @@
   }
   async function closeCamera(reason='',explicit=false){
     const o=owner||(explicit&&idOK(snapshot?.run)?{run:snapshot.run,token}:null);
+    invalidateDevices();
     const currentEpoch=++epoch;owner=null;action=o?'close':'';
     snapshot=null;message=reason;region=null;clearVideo();render();
     if(!o)return;
@@ -448,7 +579,7 @@
         message=t('关闭状态未确认，请核对相机与实机。','Close unconfirmed. Check camera and hand. ')+e.message;
         snapshot={run:o.run,status:'error'};
       }
-    }finally{if(currentEpoch===epoch){action='';render();}}
+    }finally{if(currentEpoch===epoch){action='';render();if(canList())void listCameras();}}
   }
   function update(o,v){
     if(v.run!==o.run)throw Error(v.message||t('相机会话已更换，请重新打开。','Camera session changed. Open again.'));
@@ -482,10 +613,15 @@
   }
   async function openCamera(){
     if(!token||!activePage()||!cameraMode||owner||action||blocked)return;
+    if(listing||!devices.length||snapshot?.run)return;
+    const item=devices.find(row=>row.id===choice);
+    if(choice&&!item)return;
+    const selector=item?{id:item.id,index:item.index}:null;
+    invalidateDevices();
     const o={token,run:newRun()};
     owner=o;epoch++;action='open';snapshot=null;message='';clearVideo();render();
     try{
-      const v=await send(o.token,{name:'open',run:o.run,camera:camera.value===''?null:Number(camera.value),side,settings:config()});
+      const v=await send(o.token,{name:'open',run:o.run,camera:selector,side,settings:config()});
       if(!isOwner(o)){
         // A close can reach the host before the in-flight open. Retire
         // only the exact run this view created, even after navigation.
@@ -531,6 +667,7 @@
     // A service change invalidates every read, close and open receipt. A late
     // close must not publish old ownership under the replacement token.
     const prior=owner;
+    invalidateDevices();devices=[];inventoryError='';showDevices();
     epoch++;owner=null;token=next;snapshot=null;action='';message='';region=null;
     if(prior){
       clearTimeout(prior.timer);
@@ -540,6 +677,12 @@
   }
   $('vision-source-camera').onclick=()=>changeMode(true);
   $('vision-source-glove').onclick=()=>changeMode(false);
+  $('vision-adjust').onclick=()=>{
+    const tuning=$('vision-tuning');
+    tuning.hidden=!tuning.hidden;
+    $('vision-adjust').setAttribute('aria-expanded',String(!tuning.hidden));
+    if(!tuning.hidden)tuning.scrollIntoView({block:'nearest'});
+  };
   $('vision-more').onclick=()=>{
     const options=$('vision-options');
     options.hidden=!options.hidden;

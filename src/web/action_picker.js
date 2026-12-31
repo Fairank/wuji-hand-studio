@@ -14,6 +14,7 @@
     // Keep different stages (text, digits, clock etc.) intact.
     const dance=p.action.startsWith('dance_')&&/^(.+?) · \1 \/ (.+)$/.exec(label);
     return {
+      finished,
       label:dance?text(dance[1],dance[2]):label,
       phase:p.running?text('播放中','Playing'):finished?text('已完成','Completed'):text('已暂停','Paused'),
       button:p.running?text('暂停','Pause'):finished?text('重播','Replay'):text('继续','Resume'),
@@ -34,20 +35,38 @@
           </svg><span id="action-browse-label"></span>
         </button>
       </div>
-      <div class="symbol-shortcuts"><button type="button" id="choose-letter"></button><button type="button" id="choose-digit"></button></div></div><p class="action-selection-note" id="action-selection-note"></p><div id="phrase-strip" class="phrase-strip"></div><p id="performance-status" class="performance-status" role="status"></p><a id="performance-export" class="performance-export" hidden></a>`;
+    </div>
+    <p class="action-selection-note" id="action-selection-note"></p>
+    <div id="phrase-strip" class="phrase-strip"></div>
+    <p id="performance-status" class="performance-status" role="status"></p>
+    <div id="action-extra">
+      <div class="symbol-shortcuts"><button type="button" id="choose-letter"></button><button type="button" id="choose-digit"></button></div>
+      <a id="performance-export" class="performance-export" hidden></a>
+    </div>`;
     const dialog=document.createElement('dialog');dialog.className='symbol-dialog';dialog.setAttribute('aria-labelledby','symbol-title');
     dialog.innerHTML=`<form id="symbol-form"><header><h2 id="symbol-title"></h2><button type="button" id="symbol-close">×</button></header><div class="symbol-kinds"><button type="button" data-kind="letters"></button><button type="button" data-kind="numbers"></button></div><label for="symbol-input" id="symbol-input-label"></label><input id="symbol-input" autocomplete="off" spellcheck="false" maxlength="16" aria-describedby="symbol-help symbol-error"><p id="symbol-error" role="status"></p><div id="symbol-options" class="symbol-options"></div><p id="symbol-help"></p><footer><button type="button" id="symbol-cancel"></button><button type="submit" id="symbol-apply" class="primary"></button></footer></form>`;
     document.body.append(dialog);
     const $=id=>document.getElementById(id), select=$('studio-action'), input=$('symbol-input');
     const eligible=item=>!!item&&(allowPreview||item.hardware!==false);
     const browse=$('action-browse');
+    // The same tools keep their disabled state and export URL when moved
+    // into the action library. Never clone inputs or their listeners.
+    const tools=$('action-extra');
     let menu=null;
+    function placeTools(){
+      if(menu?.open)return;
+      tools.hidden=document.body.dataset.inspector==='single'&&window.innerWidth>=901;
+    }
+    window.addEventListener?.('workbench-inspector',placeTools);
+    window.addEventListener?.('resize',placeTools);
+    placeTools();
     function closeMenu(){if(menu?.open)menu.close();}
     // The native select is the sole list of choices. Rebuild only on demand,
     // and retire the dialog on a profile, target, language or catalog change.
     function openMenu(){
       if(select.disabled||menu?.open)return;
       // Native close events are queued, so a fast reopen can precede cleanup.
+      if(menu)root.append(tools);
       menu?.remove();
       const sheet=document.createElement('dialog');
       sheet.className='action-browser';
@@ -57,6 +76,7 @@
         <input type="search" id="ab-search" autocomplete="off" spellcheck="false" maxlength="80" autofocus aria-controls="ab-results"></div>
         <div id="ab-types" role="group"></div><div id="ab-results"></div><p id="ab-note"></p>`;
       document.body.append(sheet);menu=sheet;
+      sheet.append(tools);tools.hidden=false;
       const search=$('ab-search'),types=$('ab-types'),results=$('ab-results');
       $('action-browser-title').textContent=text('选择动作','Choose an action');
       $('ab-close').setAttribute('aria-label',text('关闭','Close'));
@@ -84,6 +104,7 @@
           for(const item of matches){
             const button=document.createElement('button');
             button.type='button';button.textContent=text(item.zh,item.en);
+            if(item.group==='dance')button.title=text('真人教程启发 · 连续关节曲线 · 固定底座改编','Inspired by human tutorials · continuous curves · fixed-base adaptation');
             button.setAttribute('aria-pressed',String(item.id===selected));
             if(item.hardware===false&&key!=='preview'){
               const badge=document.createElement('small');badge.textContent=text('仅预览','Preview only');button.append(badge);
@@ -129,7 +150,14 @@
         const r=sheet.getBoundingClientRect();
         if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)closeMenu();
       });
-      sheet.addEventListener('close',()=>{sheet.remove();if(menu===sheet)menu=null;});
+      sheet.addEventListener('close',()=>{
+        if(menu===sheet){
+          root.append(tools);
+          menu=null;
+          placeTools();
+        }
+        sheet.remove();
+      });
       showResults();sheet.showModal();search.focus();
     }
     browse.addEventListener('click',openMenu);
@@ -190,13 +218,20 @@
       $('studio-action-label').textContent=text('展示动作','Selected action');
       $('choose-letter').textContent=text('输入文字…','Enter text…');$('choose-digit').textContent=text('选择数字…','Choose digit…');
       const item=catalog.find(x=>x.id===selected);
-      $('action-selection-note').textContent=!item?text('正在加载动作','Loading actions'):item.hardware===false?text('仅供画面预览；切回真实手时恢复上次实机动作。','Preview only; switching to Real hand restores its previous selection.'):item.group==='letters'?text('近似手指造型 · 尚未实机验收','Approximate finger shape · not hardware-validated'):item.id==='clock'?text('播放时读取本机 HH:MM，依次展示四位数字。','Captures local HH:MM at start and displays four digits.'):item.source==='official'?text('官方源码适配 · 按当前幅度和速度播放','Adapted official example · uses selected amplitude and speed'):text('项目编排动作 · 新选择在下次播放时生效','Scripted motion · changes apply on the next playback');
+      // Keep only information needed to use this action in the editor.
+      const note=$('action-selection-note');
+      let hint='';
+      if(!item)hint=text('正在加载动作','Loading actions');
+      else if(item.hardware===false)hint=text('仅供画面预览','Preview only');
+      else if(selected==='text_sequence')hint=text('依次展示：','Sequence: ')+phrase;
+      else if(item.group==='letters')hint=text('近似手指造型 · 尚未实机验收','Approximate finger shape · not hardware-validated');
+      else if(selected==='clock')hint=text('按本机时间展示四位数字','Shows local time as four digits');
+      else if(selected==='official_opposition_202612')hint=text('原轨迹 14.6 秒','14.6 s at source speed');
+      else if(selected==='official_opposition'&&item.source==='official')hint=text('原轨迹约 30 秒','About 30 s at source speed');
+      else if(item.id.startsWith('digit_'))hint=text(item.description_zh,item.description_en);
+      note.textContent=hint;
+      note.hidden=!hint;
       controls();
-      if(selected==='text_sequence')$('action-selection-note').textContent=text('依次展示：','Sequence: ')+phrase;
-      if(selected==='official_opposition_202612')$('action-selection-note').textContent=text('官方新版 · 原轨迹 14.6 秒，实机按幅度和速度调整用时。','New recording · 14.6 s at source speed. Hardware timing depends on amplitude and speed.');
-      if(selected==='official_opposition'&&item?.source==='official')$('action-selection-note').textContent=text('官方原版 · 原轨迹约 30 秒，实机按幅度和速度调整用时。','Original recording · about 30 s at source speed. Hardware timing depends on amplitude and speed.');
-      if(item?.group==='dance')$('action-selection-note').textContent=text('真人教程启发 · 连续关节曲线 · 固定底座改编','Inspired by human tutorials · continuous curves · fixed-base adaptation');
-      if(item?.id.startsWith('digit_'))$('action-selection-note').textContent=text(item.description_zh,item.description_en);
       const exportable=selected==='text_sequence'||selected==='letter_J'||selected==='letter_Z'||item?.group==='dance';
       const link=$('performance-export');link.hidden=!exportable;link.textContent=text('下载关节轨迹 · 1000 Hz CSV','Download joint trajectory · 1000 Hz CSV');
       link.title=link.textContent;
@@ -208,7 +243,8 @@
       if(dialog.open)dialogLabels();
     }
     select.addEventListener('change',()=>choose(select.value));
-    $('choose-letter').addEventListener('click',()=>open('letters'));$('choose-digit').addEventListener('click',()=>open('numbers'));
+    $('choose-letter').addEventListener('click',()=>{closeMenu();open('letters');});
+    $('choose-digit').addEventListener('click',()=>{closeMenu();open('numbers');});
     input.addEventListener('input',draft);
     for(const b of dialog.querySelectorAll('[data-kind]'))b.addEventListener('click',()=>{kind=b.dataset.kind;input.value='';dialogLabels();input.focus();});
     $('symbol-close').addEventListener('click',()=>dialog.close());$('symbol-cancel').addEventListener('click',()=>dialog.close());
@@ -235,6 +271,7 @@
       // prominent even while the model is showing a different routine.
       const status=$('performance-status');
       status.dataset.hardware=String(!!h?.active);
+      status.hidden=!!preview?.finished&&!h?.active;
       if(h?.active){
         const hand=h.paused?text('实机已暂停','Hand paused'):text('实机任务','Hand task');
         status.textContent=allowPreview?[hand,h.trial_phase].filter(Boolean).join(' · '):h.trial_phase||'';

@@ -7,13 +7,13 @@ import threading
 import time
 from collections import deque
 
-from vision_input import Pipeline, number
+from vision_input import CameraCatalog, Pipeline, camera_args, number
 from vision_owner import SIDES, VisionRouter, owner_action
 from vision_preview import CameraPreview
 from vision_tracking import Intent
 
 FIELDS={
-    'status':set(),'open':{'run','side','settings','camera'},'close':{'run'},
+    'status':set(),'cameras':set(),'open':{'run','side','settings','camera'},'close':{'run'},
     'read':{'run','after'},'configure':{'run','side','settings','revision'},
     'follow':{'run','targets','revision','workspace_clear'},'stop':{'run','revision'},
 }
@@ -35,7 +35,7 @@ def validate(body):
     name=body.get('name')
     if not isinstance(name,str) or name not in FIELDS or set(body)!=FIELDS[name]|{'name'}:
         raise ValueError('Invalid camera request')
-    if name!='status' and (not isinstance(body['run'],str) or not re.fullmatch('[a-f0-9]{32}',body['run'])):
+    if 'run' in body and (not isinstance(body['run'],str) or not re.fullmatch('[a-f0-9]{32}',body['run'])):
         raise ValueError('Invalid camera session')
     for key in ('revision','after'):
         if key in body and (type(body[key]) is not int or not 0<=body[key]<=2**53-1):
@@ -44,9 +44,7 @@ def validate(body):
         s=body['settings']
         if body['side'] not in (*SIDES,'both') or not options_valid(s):
             raise ValueError('请核对跟随设置 / Check camera settings')
-    index=body.get('camera')
-    if index is not None and (type(index) is not int or not 0<=index<=9):
-        raise ValueError('Invalid camera selector')
+    if name=='open':camera_args(body['camera'])
     return name
 
 
@@ -58,6 +56,7 @@ class VisionService:
     def __init__(self,router,pipeline=Pipeline,preview=CameraPreview):
         self.router=router
         self.pipeline=pipeline
+        self.catalog=CameraCatalog()
         self.preview=preview
         self.lock=threading.RLock()
         self.used=set()
@@ -113,6 +112,18 @@ class VisionService:
 
     def command(self,body):
         name=validate(body)
+        if name=='cameras':
+            with self.lock:
+                if self.closed or self.run or self.flight:
+                    raise ValueError('请先关闭相机 / Close the camera before refreshing')
+                revision=self.revision
+            # Component verification and waiting for DirectShow must never
+            # delay a stop, heartbeat or session change.
+            result=self.catalog.read()
+            with self.lock:
+                if self.closed or self.run or self.flight or revision!=self.revision:
+                    raise ValueError('相机会话已变更 / Camera session changed')
+                return result
         with self.lock:
             run=body.get('run')
             if name=='status':return self._snapshot()

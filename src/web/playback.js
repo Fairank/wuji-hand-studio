@@ -347,6 +347,81 @@
     finally{setTimeout(beat,200);}
   }
   beat();
+  // Announce only transitions seen on this hand. A saved last frame,
+  // a cancelled preview or a different device is not a new completion.
+  let playingRun=null,noticeTimer;
+  function clearPreviewNotice(){
+    clearTimeout(noticeTimer);
+    const message=get('demo-complete');
+    if(message){message.hidden=true;message.textContent='';}
+  }
+  function resetFeedback(){
+    playingRun=null;
+    clearPreviewNotice();
+    get('demo-problem')?.close();
+  }
+  let parentVisible=true;
+  function feedbackVisible(){
+    return parentVisible&&!document.hidden&&!document.body.classList.contains('wb-child-active')&&
+      document.body.dataset.page==='library'&&get('mode-preview')?.getAttribute('aria-pressed')==='true';
+  }
+  function feedbackSessionChanged(){
+    previewUIEpoch++;
+    resetFeedback();
+  }
+  window.addEventListener('workbench-session-visibility',feedbackSessionChanged);
+  window.addEventListener('message',event=>{
+    if(window.parent===window||event.source!==window.parent||!document.referrer||
+       event.origin!==new URL(document.referrer).origin||event.data?.type!=='wb-visibility'||
+       typeof event.data.visible!=='boolean'||event.data.visible===parentVisible)return;
+    parentVisible=event.data.visible;
+    feedbackSessionChanged();
+  });
+  function previewProblem(message){
+    if(!feedbackVisible())return;
+    clearPreviewNotice();
+    let box=get('demo-problem');
+    if(!box){
+      box=document.createElement('dialog');
+      box.id='demo-problem';
+      box.setAttribute('aria-labelledby','demo-problem-title');
+      box.setAttribute('aria-describedby','demo-problem-message');
+      box.innerHTML='<div><strong id="demo-problem-title"></strong><p id="demo-problem-message" role="alert"></p></div><button type="button" id="demo-problem-close"></button>';
+      document.body.append(box);
+      get('demo-problem-close').onclick=()=>box.close();
+      box.addEventListener('keydown',event=>{if(event.key==='Escape')box.close();});
+    }
+    get('demo-problem-title').textContent=tr('预览操作未完成','Preview action failed');
+    get('demo-problem-close').textContent=tr('关闭','Close');
+    get('demo-problem-message').textContent=message;
+    // Keep the global hardware stop accessible.
+    if(!box.open)box.show();
+  }
+  function announcePreview(p,info){
+    const visible=feedbackVisible();
+    const id=visible&&info&&typeof p.run_id==='string'&&p.run_id?JSON.stringify([displayProfile(),p.run_id,p.action]):null;
+    const ended=id&&playingRun===id&&info.finished;
+    playingRun=id&&p.running?id:null;
+    if(!id||p.running){
+      if(get('demo-complete')?.hidden===false)clearPreviewNotice();
+      return;
+    }
+    if(!ended||get('demo-problem')?.open)return;
+    let message=get('demo-complete');
+    if(!message){
+      message=document.createElement('div');
+      message.id='demo-complete';
+      message.setAttribute('role','status');
+      document.body.append(message);
+    }
+    clearTimeout(noticeTimer);
+    message.hidden=false;
+    message.textContent=tr('预览已完成','Preview complete');
+    noticeTimer=setTimeout(clearPreviewNotice,2500);
+  }
+  for(const name of ['workspace-page','demonstration-mode','demonstration-profile','console-offline'])
+    window.addEventListener(name,resetFeedback);
+  document.addEventListener('visibilitychange',resetFeedback);
   function render(){
     const p=displayPlayback(),control=get('play-start'),next=String(pending),changed=control.dataset.pending!==next;
     control.dataset.pending=next;
@@ -358,13 +433,19 @@
     const info=window.WujiActionPicker?.previewInfo?.(p,tr);
     get('play-pause').textContent=info?.button||(p?.running?tr('暂停','Pause'):tr('继续','Resume'));
     const status=get('play-status');
+    announcePreview(p,info);
+    // Keep conflicting selections and missing state visible. The picker
+    // already carries live progress for the selected action.
+    const sameChoice=p.action===get('play-action').value&&
+      (p.action!=='text_sequence'||p.text===window.WujiPerformancePayload?.().text);
+    status.hidden=info ? sameChoice&&(info.finished||(p.running&&!state?.hardware?.active)) : !!state&&!p.active;
     if(!info){
       status.textContent=!state||p?.active?tr('等待预览状态','Waiting for preview status'):tr('尚未播放','Not playing');
       return;
     }
     const cycle=String(p.cycle)+(p.cycles?'/'+p.cycles:'');
     const elapsed=p.elapsed_s.toFixed(1);
-    status.textContent=[p.action!==get('play-action').value?info.label:'',info.phase,
+    status.textContent=[sameChoice?'':info.label,info.phase,
       tr('第 '+cycle+' 轮','Cycle '+cycle),tr(elapsed+' 秒',elapsed+' s')].filter(Boolean).join(' · ');
   }
   async function send(body){
@@ -372,6 +453,8 @@
     const profile=displayProfile(),choice=window.WujiDemonstration?.revision?.(),intent=previewUIEpoch,entry=location.hash,scoped=['demo_pause','demo_resume','demo_stop'].includes(body.name),run=displayPlayback().run_id;
     if(body.name==='demo_start'&&window.WujiDemonstrationCatalog?.ready()!==true)return;body={...body,display_profile:profile};
     if(scoped){if(typeof run!=='string'||!run)return;body={...body,expected_run:run};}
+    get('demo-problem')?.close();
+    clearPreviewNotice();
     pending=true;render();let error='';
     try{const r=await fetch('/api/action',{method:'POST',headers:{'Content-Type':'application/json','X-Console-Token':state.csrf},body:JSON.stringify(body),signal:AbortSignal.timeout(4000)});const d=await r.json();if(!r.ok||!d.ok)throw Error(d.error||'播放操作失败');}
     catch(e){error=e.message;}
@@ -386,7 +469,10 @@
           if(scoped&&!error&&profile===displayProfile()&&displayPlayback(current).run_id!==run)error=tr('预览已切换，请核对当前动作后重试。','The preview changed. Check the current routine and retry.');
         }catch(e){state=null;error=error||e.message;}
       }
-      pending=false;render();if(profile===displayProfile()&&choice===window.WujiDemonstration?.revision?.()&&intent===previewUIEpoch&&entry===location.hash){if(error)document.getElementById('service-error').textContent=error;document.getElementById('service-error').hidden=!error;}
+      pending=false;
+      render();
+      if(error&&profile===displayProfile()&&choice===window.WujiDemonstration?.revision?.()&&
+         intent===previewUIEpoch&&entry===location.hash)previewProblem(error);
     }
   }
   get('play-start').addEventListener('click',()=>send({name:'demo_start',action:get('play-action').value,speed:Number(get('play-speed').value),cycles:Number(get('play-cycles').value),...(window.WujiPerformancePayload?.()||{})}));

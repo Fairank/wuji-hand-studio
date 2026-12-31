@@ -292,6 +292,10 @@
       ?window.WujiActionPicker?.previewInfo?.(meta.playback,text):null;
     const message=preview?.label&&meta.message==='仿真动作预览 · '+meta.playback.label+' · '+(meta.playback.running?'播放中':'已暂停或完成')
       ?preview.label+' · '+preview.phase:messageText(ready?meta.message:viewStatus.message);
+    // Suppress only a verified, routine preview caption inside the editor.
+    // Keep stale frames, real feedback and detached views self-describing.
+    const routine=!!preview&&message===preview.label+' · '+preview.phase&&!state?.hardware?.active;
+    host.dataset.routinePreview=String(routine);
     byId('pose-message').textContent=message;
     notice.hidden=ready;notice.textContent=message||(!ready?text('等待手部画面','Waiting for the hand view'):'');
     byId('render-rate').textContent=ready?(english()?`MuJoCo rendering ${fmt(meta.render_hz,1)} fps`:`MuJoCo 渲染 ${fmt(meta.render_hz,1)} 帧/秒`):text('画面刷新 —','Rendering —');

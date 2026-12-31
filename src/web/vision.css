@@ -61,6 +61,16 @@ html body .app #vision-panel :is(button.primary, button.danger):enabled {
 }
 html body .app #vision-panel button.primary:hover:enabled { background: var(--solid-primary-hover); }
 html body .app #vision-panel button.danger:enabled { background: #c13230; }
+.vision-devices {
+  display: flex; align-items: center; gap: 8px; flex: 1 1 255px; min-width: 0;
+}
+.vision-devices label { flex: none; font-size: 13px; }
+html body .app #vision-panel #vision-index { flex: 1; min-width: 0; text-overflow: ellipsis; }
+html body .app #vision-panel #vision-refresh {
+  display: grid; place-items: center; flex: 0 0 34px; padding: 0;
+  background: transparent; border: 1px solid var(--ui-line); color: var(--ui-ink);
+}
+html body .app #vision-panel #vision-refresh:enabled:hover { background: var(--ui-hover); }
 .vision-toolbar #vision-open { margin-inline-start: auto !important; }
 #vision-source, #vision-side {
   display: inline-flex;
@@ -294,4 +304,258 @@ html body .app #page-glove #vision-panel input[type=range] {
   .vision-caption { gap: 5px; }
   .vision-actions { width: 100%; }
   .vision-actions:has(#vision-stop:not([hidden])) { order: -1; }
+}
+
+/* A single standby surface. Only live sessions need two image planes. */
+#vision-panel .vision-preview, #vision-panel .vision-real {
+  background: color-mix(in srgb, var(--ui-card) calc(100% - 16% * var(--wb-glass)), transparent);
+  backdrop-filter: blur(calc(22px * var(--wb-glass)));
+  border-radius: 14px;
+  border-color: color-mix(in srgb, var(--ui-line) 82%, transparent);
+}
+.vision-idle {
+  --guide-paper: #eff4f9;
+  --guide-ink: #396994;
+  --guide-dot: #9aadc45e;
+  background: var(--guide-paper);
+  display: grid;
+  place-items: center;
+  position: relative;
+  overflow: hidden;
+  min-height: 270px;
+  border-radius: 10px;
+  isolation: isolate;
+}
+:root[data-theme=dark] .vision-idle {
+  --guide-paper: #1c252f;
+  --guide-ink: #94c6f4;
+  --guide-dot: #829bb451;
+}
+.vision-idle::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background: radial-gradient(var(--guide-dot) .8px,transparent 1.1px) center / 16px 16px;
+  mask-image: radial-gradient(ellipse at center,black 8%,transparent 82%);
+}
+.vision-idle-state, .vision-local {
+  position: absolute;
+  left: 16px;
+  font-size: 12px;
+  color: var(--ui-sub);
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+.vision-idle-state { top: 14px; }
+.vision-idle-state::before {
+  content: '';
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  background: currentColor;
+  opacity: .65;
+  border-radius: 50%;
+}
+.vision-local { bottom: 14px; gap: 5px; }
+.vision-guides {
+  position: absolute;
+  inset: 12% 9%;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 6%;
+  color: var(--guide-ink);
+}
+.vision-guide { height: 79%; max-width: 82%; min-width: 0; }
+.vision-guide[data-hand=left] { transform: scaleX(-1); }
+.vision-guides:has(.vision-guide:not([hidden]) + .vision-guide:not([hidden])) .vision-guide { max-width: 45%; }
+.vision-guides::before, .vision-guides::after {
+  --stroke: linear-gradient(currentColor,currentColor);
+  content: '';
+  position: absolute;
+  height: 100%;
+  width: 15px;
+  opacity: .52;
+  background: var(--stroke) top left/100% 1.5px, var(--stroke) top left/1.5px 15px,
+              var(--stroke) bottom left/100% 1.5px, var(--stroke) bottom left/1.5px 15px;
+  background-repeat: no-repeat;
+}
+.vision-guides::before { left: 2%; }
+.vision-guides::after { right: 2%; transform: scaleX(-1); }
+.vision-toolbar :is(#vision-open,#vision-adjust), .vision-local { display: flex; align-items: center; }
+.vision-toolbar :is(#vision-open,#vision-adjust) { justify-content: center; gap: 8px; }
+.vision-toolbar :is(#vision-open,#vision-adjust) svg, .vision-local svg {
+  width: 17px;
+  height: 17px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.65;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+.vision-local svg { width: 14px; height: 14px; }
+#vision-adjust svg:last-child { width: 14px; height: 14px; }
+#vision-adjust[aria-expanded=true] svg:last-child { transform: rotate(180deg); }
+#vision-hand-label, #vision-targets:empty { display: none; }
+#vision-panel .vision-preview:has(.vision-idle:not([hidden])) {
+  display: grid;
+  grid-template-columns: minmax(0,1fr) clamp(290px,36%,400px);
+  padding: 12px;
+  gap: 0;
+}
+.vision-idle:not([hidden]) ~ :is(.vision-displays,.vision-caption) { display: none; }
+.vision-idle:not([hidden]) ~ #vision-tuning { grid-column: 1/-1; }
+html body .app #vision-panel .vision-idle:not([hidden]) + .vision-toolbar {
+  display: grid;
+  grid-template-columns: minmax(0,1fr);
+  gap: 16px;
+  align-content: center;
+  row-gap: clamp(16px, 5dvh, 44px);
+  padding: clamp(12px,2.2vh,28px) clamp(14px,2vw,28px) clamp(12px,2.2vh,28px) clamp(24px,3vw,38px);
+  min-height: clamp(318px,100dvh - 270px,506px);
+}
+.vision-idle:not([hidden]) + .vision-toolbar .vision-devices,
+.vision-idle:not([hidden]) + .vision-toolbar .vision-hand-field {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 7px;
+  align-items: center;
+  min-width: 0;
+}
+.vision-idle:not([hidden]) + .vision-toolbar :is(#vision-index-label,#vision-hand-label) {
+  display: block;
+  font-size: 13px;
+  line-height: 20px;
+  font-weight: 600;
+}
+.vision-idle:not([hidden]) + .vision-toolbar :is(#vision-index,#vision-side) {
+  grid-column: 1/-1;
+  grid-row: 2;
+  width: 100%;
+}
+html body .app #vision-panel #vision-refresh {
+  background: transparent;
+  border-color: transparent;
+  color: var(--ui-sub);
+  box-shadow: none;
+}
+html body .app #vision-panel .vision-idle:not([hidden]) + .vision-toolbar #vision-refresh {
+  grid-area: 1 / 2;
+  min-height: 26px;
+  width: 28px;
+  margin: -3px -4px -3px 0;
+}
+html body .app #vision-panel .vision-idle:not([hidden]) + .vision-toolbar #vision-index {
+  width: 100%;
+  min-height: 39px;
+  padding-left: 12px;
+}
+html body .app #vision-panel .vision-idle:not([hidden]) + .vision-toolbar #vision-adjust {
+  justify-content: flex-start;
+  background: transparent;
+  border: 0;
+  border-top: 1px solid var(--ui-line);
+  border-radius: 0;
+  padding: 15px 0 2px;
+  font-weight: 500;
+}
+html body .app #vision-panel #vision-adjust:is(:enabled:hover,[aria-expanded=true]) { color: var(--ui-blue); }
+.vision-idle:not([hidden]) + .vision-toolbar #vision-adjust svg:last-child { margin-left: auto; }
+html body .app #vision-panel .vision-idle:not([hidden]) + .vision-toolbar #vision-open {
+  min-height: 40px;
+  width: 100%;
+  font-weight: 600;
+  border-radius: 9px;
+}
+html body .app #vision-panel .vision-real { padding: 16px 18px; }
+#vision-panel .vision-target h3 { font-size: 14px; }
+html body .app #page-glove #vision-panel .vision-tuning {
+  background: transparent;
+  margin: 0;
+  padding: 16px 14px 6px;
+  gap: 14px 22px;
+}
+html body .app #page-glove #vision-panel input[type=range] {
+  appearance: none;
+  background: linear-gradient(90deg, var(--ui-ink) var(--level),var(--ui-line) var(--level)) center / 100% 3px no-repeat;
+}
+#vision-panel input[type=range]::-webkit-slider-thumb {
+  appearance: none;
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  border: 1px solid #0002;
+  background: #fff;
+  box-shadow: 0 1px 3px #0003;
+}
+#vision-panel input[type=range]:disabled { opacity: .45; }
+html body .app #vision-panel .vision-display { border-radius: 10px; }
+.vision-displays { gap: 8px; }
+html body .app #vision-panel .vision-idle[hidden] ~ .vision-caption { margin-top: 10px; }
+.vision-idle[hidden] ~ .vision-toolbar .vision-devices { flex-basis: 175px; }
+@media (min-width: 721px) {
+  #vision-panel .vision-actions { justify-content: flex-end; }
+}
+@media (max-width: 980px) {
+  .vision-guides { inset: 16% 7%; }
+  .vision-idle[hidden] ~ .vision-toolbar #vision-index-label { position: absolute; clip-path: inset(50%); }
+}
+@media (max-width: 760px) {
+  #vision-panel .vision-preview:has(.vision-idle:not([hidden])) { grid-template-columns: minmax(0,1fr); }
+  .vision-idle { min-height: 192px; }
+  .vision-guides { inset: 18% 7%; }
+  html body .app #vision-panel .vision-idle:not([hidden]) + .vision-toolbar {
+    min-height: 0; gap: 14px; padding: 16px 3px 3px;
+  }
+  .vision-idle:not([hidden]) + .vision-toolbar #vision-index-label {
+    position: static; width: auto; height: auto; clip-path: none;
+  }
+  html body .app #page-glove #vision-panel .vision-tuning { padding-inline: 4px; }
+  .vision-idle[hidden] + .vision-toolbar .vision-hand-field { order: 1; width: 100%; }
+}
+@media (min-width: 761px) {
+  html body .app #vision-panel .vision-real {
+    display: grid;
+    grid-template-columns: minmax(0,1fr) auto;
+    gap: 8px 18px;
+    padding-block: 12px;
+  }
+  html body .app #vision-panel .vision-preview:has(#vision-tuning:not([hidden])) {
+    --adjust-space: 64px;
+  }
+  html body .app #vision-panel .vision-preview:has(#vision-tuning:not([hidden]) #vision-options:not([hidden])) {
+    --adjust-space: 126px;
+  }
+  html body .app #vision-panel .vision-preview:has(#vision-tuning:not([hidden])) .vision-toolbar {
+    row-gap: 12px;
+  }
+  html body .app #vision-panel .vision-preview:has(#vision-tuning:not([hidden])) .vision-idle:not([hidden]) + .vision-toolbar {
+    min-height: clamp(258px,100dvh - 270px - var(--adjust-space),440px);
+    padding-block: 6px;
+  }
+  html body .app #vision-panel .vision-idle[hidden] ~ .vision-displays :is(.vision-video,.vision-models) {
+    height: clamp(130px,min(27vw,100dvh - 403px - var(--adjust-space,0px)),480px);
+  }
+  html body .app #vision-panel #vision-options { padding-block: 9px; }
+}
+@media (min-width: 761px) and (max-width: 900px) {
+  html body .app #vision-panel .vision-idle:not([hidden]) + .vision-toolbar {
+    row-gap: 18px;
+    min-height: 302px;
+  }
+  html body .app #vision-panel .vision-idle[hidden] ~ .vision-displays :is(.vision-video,.vision-models) {
+    height: clamp(142px,min(24vw,100dvh - 565px - var(--adjust-space,0px)),295px);
+  }
+}
+@media (min-width: 761px) and (max-width: 1040px) {
+  html body .app #vision-panel .vision-idle[hidden] + .vision-toolbar {
+    gap: 8px;
+  }
+  html body .app #vision-panel .vision-idle[hidden] + .vision-toolbar .vision-devices {
+    flex-basis: 138px;
+  }
+  html body .app #vision-panel .vision-idle[hidden] + .vision-toolbar #vision-refresh { display: none; }
+  html body .app #vision-panel .vision-idle[hidden] + .vision-toolbar #vision-index-label { position: absolute; clip-path: inset(50%); }
 }

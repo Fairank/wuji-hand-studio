@@ -5,6 +5,7 @@ no commands over stdin. A standalone one-image fixture is marked explicitly.
 """
 import argparse
 import base64
+from collections import Counter
 import hashlib
 import json
 import math
@@ -33,8 +34,39 @@ def model_bytes():
     return data
 
 
-def select_camera(rows, requested):
+def directshow_cameras():
+    from cv2_enumerate_cameras import enumerate_cameras
+    from cv2_enumerate_cameras.windows_backend import CAP_DSHOW
+    return enumerate_cameras(CAP_DSHOW)
+
+
+def camera_choices(rows):
+    """Only expose unambiguous DirectShow endpoints. Names are not identities."""
+    rows = list(rows)
+    indices = Counter(c.index for c in rows)
+    paths = [(c.path or '').strip().casefold() for c in rows]
+    counts = Counter(paths)
+    choices = []
+    for c, path in zip(rows, paths):
+        if (not path or counts[path] != 1 or indices[c.index] != 1
+                or type(c.index) is not int or not 0 <= c.index <= 255):
+            continue
+        name = ' '.join((c.name or '').split())
+        if not name or '\\' in name or name.startswith('/') or path in name.casefold():
+            name = 'Camera'
+        key = hashlib.sha256(('dshow\0' + path).encode()).hexdigest()
+        choices.append(dict(index=c.index, id=key, name=name[:80]))
+    if len(choices) > 48:
+        raise CameraError('摄像头列表过长 / Too many camera sources')
+    return choices
+
+
+def select_camera(rows, requested, camera_id=None):
     """Use the same backend for enumeration and capture. Never probe by opening."""
+    if camera_id is not None:
+        if any(c['index'] == requested and c['id'] == camera_id for c in camera_choices(rows)):
+            return requested
+        raise CameraError('摄像头已变更，请刷新后重选 / Camera changed. Refresh and reselect')
     if requested is not None:
         if requested >= 0 and any(c.index == requested for c in rows):
             return requested
@@ -144,12 +176,18 @@ class Latest:
             return self.frame
 
 
-def capture(cv, stream, index):
+def capture(cv, stream, index, camera_id=None):
     dev = None
     try:
+        # DirectShow opens by ordinal. Reject hot-plug reordering on either
+        # side of open before reading or publishing even the first frame.
+        if camera_id is not None:
+            select_camera(directshow_cameras(), index, camera_id)
         dev = cv.VideoCapture(index, cv.CAP_DSHOW)
         if not dev.isOpened():
             raise CameraError('无法打开摄像头，请检查权限和占用情况 / Cannot open camera')
+        if camera_id is not None:
+            select_camera(directshow_cameras(), index, camera_id)
         while not stream.stop.is_set():
             ok, image = dev.read()
             wall, clock = time.time(), time.monotonic()
@@ -184,9 +222,9 @@ def detect(cv, mp, detector, sample, stamp):
     return dict(packet(seq, wall, jpeg, result), quality=quality)
 
 
-def live(cv, mp, detector, index):
+def live(cv, mp, detector, index, camera_id=None):
     stream = Latest()
-    reader = threading.Thread(target=capture, args=(cv, stream, index), daemon=True)
+    reader = threading.Thread(target=capture, args=(cv, stream, index, camera_id), daemon=True)
     reader.start()
     seq, stamp = 0, -1
     start = time.monotonic()
@@ -206,13 +244,17 @@ def live(cv, mp, detector, index):
 
 
 def run(args):
+    if args.camera_id is not None and (args.camera is None or not re.fullmatch('[0-9a-f]{64}', args.camera_id)):
+        raise CameraError('无效的摄像头选择 / Invalid camera selection')
+    if args.list_cameras:
+        emit(dict(cameras=camera_choices(directshow_cameras())))
+        return
     # MediaPipe imports plotting helpers even in a headless task.
     os.environ['MPLBACKEND'] = 'Agg'
     os.environ.setdefault('MPLCONFIGDIR', str(Path(tempfile.gettempdir())/'HandWorkbench-MPL'))
     data = model_bytes()
     import cv2 as cv
     import mediapipe as mp
-    from cv2_enumerate_cameras import enumerate_cameras
     cv.setNumThreads(1)
     vision = mp.tasks.vision
     options = vision.HandLandmarkerOptions(
@@ -227,14 +269,16 @@ def run(args):
                 raise CameraError('测试图片无法读取 / Invalid test image')
             emit(dict(detect(cv, mp, detector, (1, time.time(), 0., image), 0), fixture=True))
             return
-        index = select_camera(enumerate_cameras(cv.CAP_DSHOW), args.camera)
-        live(cv, mp, detector, index)
+        index = args.camera if args.camera_id is not None else select_camera(directshow_cameras(), args.camera)
+        live(cv, mp, detector, index, args.camera_id)
 
 
 def main():
     parser = argparse.ArgumentParser(allow_abbrev=False)
     group = parser.add_mutually_exclusive_group()
+    group.add_argument('--list-cameras', action='store_true')
     group.add_argument('--camera', type=int)
+    parser.add_argument('--camera-id')
     group.add_argument('--fixture', type=Path, help='Offline single-image test, no camera')
     try:
         run(parser.parse_args())
