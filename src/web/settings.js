@@ -45,6 +45,48 @@
  // Keep one visible language control. Studio retains its detached select reference
  // for async rendering; changing the locale remains owned by this settings row.
  for(const tools of document.querySelectorAll('.top-actions .studio-tools')){for(const select of tools.querySelectorAll('select'))select.remove();if(!tools.children.length)tools.remove();}
+ function installGlassControl(parent){
+  const root=document.documentElement,key='wuji-glassTransparency',fallback=65;
+  const row=el('div',undefined,undefined,'settings-row settings-glass');
+  const label=el('label','磨砂通透度','Glass transparency'),range=el('input'),value=el('output');
+  const reset=el('button','恢复默认','Reset'),hint=el('small');
+  range.id='settings-glass';range.type='range';range.min='0';range.max='100';range.step='1';
+  label.htmlFor=range.id;value.setAttribute('for',range.id);
+  reset.id='settings-glass-reset';reset.type='button';
+  hint.id='settings-glass-hint';range.setAttribute('aria-describedby',hint.id);
+  row.append(label,range,value,reset,hint);parent.append(row);
+
+  let saved;
+  try{saved=localStorage.getItem(key);}catch{}
+  range.value=typeof saved==='string'&&/^(?:0|[1-9]\d?|100)$/.test(saved)?saved:String(fallback);
+  const reduced=window.matchMedia('(prefers-reduced-transparency: reduce)');
+  const forced=window.matchMedia('(forced-colors: active)');
+  function preview(){
+   root.style.setProperty('--wb-glass',String(Number(range.value)/100));
+   value.textContent=range.value+'%';
+   range.setAttribute('aria-valuetext',value.textContent);
+   reset.disabled=range.disabled||Number(range.value)===fallback;
+  }
+  function availability(){
+   const system=reduced.matches||forced.matches;
+   range.disabled=system||root.dataset.reduceTransparency==='true';
+   hint.textContent=system?t('系统已限制透明效果。','Transparency is limited by your system.')
+    :range.disabled?t('关闭“减少透明效果”后可调节。','Turn off Reduce transparency to adjust.')
+    :t('向右拖动让背景更通透。','Slide right for a clearer background.');
+   preview();
+  }
+  function commit(){
+   preview();
+   try{localStorage.setItem(key,range.value);}catch{}
+  }
+  range.oninput=preview;range.onchange=commit;
+  reset.onclick=()=>{range.value=String(fallback);commit();};
+  new MutationObserver(availability).observe(root,{attributeFilter:['data-reduce-transparency']});
+  for(const media of [reduced,forced])media.addEventListener('change',availability);
+  window.addEventListener('wuji-language',availability);
+  availability();
+ }
+ installGlassControl(appearance);
  // Move, do not clone: checked state, native callbacks and persistence stay intact.
  const oldPreferenceSection=$('desktop-transparency').closest('.desktop-menu-section');
  for(const id of ['desktop-transparency','desktop-motion']){const label=$(id).closest('label');label.className='settings-row settings-toggle';appearance.append(label);}

@@ -13,9 +13,11 @@ html:root {
   --window-light: #ededed;
   --window-warmth: #fff;
   --wb-workspace: #f7f7f8;
-  --wb-chrome-opacity: 74%;
-  --wb-glint: #ffffff70;
-  --wb-shade: #0000000f;
+  --wb-glass: .65;
+  --wb-chrome-opacity: calc(100% - 62% * var(--wb-glass));
+  --wb-page-opacity: calc(100% - 56% * var(--wb-glass));
+  --wb-glint: rgb(255 255 255 / calc(.42 - .34 * var(--wb-glass)));
+  --wb-shade: #00000006;
   --wb-haze: #5d77991c;
   --dg-canvas: #fff;
   --selection-fill: #e2efff;
@@ -47,10 +49,11 @@ html:root[data-theme=dark] {
   --window-light: #303030;
   --window-warmth: #1c1c1c;
   --wb-workspace: #1c1c1e;
-  --wb-chrome-opacity: 80%;
-  --wb-glint: #ffffff12;
+  --wb-chrome-opacity: calc(100% - 44% * var(--wb-glass));
+  --wb-page-opacity: calc(100% - 44% * var(--wb-glass));
+  --wb-glint: #ffffff06;
   --wb-shade: #00000024;
-  --wb-haze: #7890b219;
+  --wb-haze: #7890b212;
   --dg-canvas: #202023;
   --selection-fill: #203f61;
   --selection-ink: #c2e1ff;
@@ -361,6 +364,34 @@ html[data-theme=dark] body #page-devices .hg-flow :is(.hg-opt,.hg-targets label)
   html body #page-devices .wsx-group-card:has(> .wsx-views[hidden]) .hg-flow .hg-options { grid-column: 2; grid-row: 1; }
   html body #page-devices .wsx-group-card:has(> .wsx-views[hidden]) .hg-flow .hg-clear { grid-column: 1/-1; grid-row: 2; }
 }
+html body .app #page-settings .settings-glass {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(110px, 34%) 4ch auto;
+  gap: 2px 12px;
+}
+html body .app #page-settings #settings-glass {
+  width: 100%; min-width: 0; height: 28px; margin: 0; padding: 0;
+  accent-color: var(--ui-ink); border: none; box-shadow: none;
+  background: transparent; cursor: pointer;
+}
+html body .app #page-settings #settings-glass:disabled { cursor: default; }
+html body .app #page-settings .settings-glass output {
+  font-size: 13px; text-align: end; font-variant-numeric: tabular-nums;
+}
+html body .app #page-settings #settings-glass-reset {
+  min-width: 0; min-height: 28px; padding: 2px 4px; background: transparent;
+  border: 0; box-shadow: none; color: var(--ui-blue); font-size: 13px;
+}
+html body .app #page-settings #settings-glass-reset:disabled { color: var(--ui-sub); }
+html body .app #page-settings #settings-glass-reset:enabled:hover { background: var(--ui-hover); }
+html body .app #page-settings #settings-glass-hint {
+  grid-column: 1 / -1; color: var(--ui-sub); font-size: 12px; line-height: 1.5;
+}
+@media (max-width: 720px) {
+  html body .app #page-settings .settings-glass { grid-template-columns: minmax(0, 1fr) 4ch auto; }
+  html body .app #page-settings .settings-glass label { grid-column: 1 / -1; }
+}
+
 /* Start solid. Only the shared frame and the space between opaque task surfaces
    expose the compositor. The edge light remains when Windows deactivates acrylic. */
 html:root:not([data-embedded=true]) body > .app > .page-area { background: var(--wb-workspace); }
@@ -387,11 +418,11 @@ html:root[data-reduce-transparency=true] body > .app > .page-area { background: 
     }
     html:root:not([data-reduce-transparency=true]):not([data-embedded=true]) body > .app > .page-area {
       background: linear-gradient(145deg, var(--wb-glint), transparent 38%, var(--wb-haze)),
-                  color-mix(in srgb, var(--wb-workspace) 82%, transparent);
+                  color-mix(in srgb, var(--wb-workspace) var(--wb-page-opacity), transparent);
       box-shadow: inset 1px 1px var(--wb-glint);
     }
     html:not([data-reduce-transparency=true]):not([data-embedded=true]) body > .app :is(.directory,.top,.page-heading) {
-      --ui-sub: color-mix(in srgb, var(--ui-ink) 88%, var(--wb-rail));
+      --ui-sub: color-mix(in srgb, var(--ui-ink) 98%, var(--wb-rail));
     }
     html:not([data-reduce-transparency=true]) body #wb-jump {
       background: color-mix(in srgb, var(--ui-card) 90%, transparent);
