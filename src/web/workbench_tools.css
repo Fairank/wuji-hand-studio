@@ -78,9 +78,9 @@ html body .app #page-glove .glove-model-field select { min-width: 0; }
 html body .app #page-glove .glove-main-actions button { overflow-wrap: anywhere; }
 @media (min-width: 760px) {
   html body .app #page-glove[data-teleop-mode] .glove-layout {
-    grid-template-columns: minmax(0, 1fr) clamp(280px, 31vw, 344px);
-    grid-template-rows: auto 1fr;
-    column-gap: 14px;
+    grid-template-columns: minmax(0, 1fr) clamp(280px, var(--glove-panel-width, clamp(294px, 31vw, 360px)), min(480px, 100% - var(--glove-gap) - 320px));
+    grid-template-rows: auto auto;
+    gap: 12px var(--glove-gap);
     align-items: start;
   }
   html body .app #page-glove[data-teleop-mode] .glove-layout > .glove-display {
@@ -127,6 +127,37 @@ html body .app #page-glove .glove-main-actions button { overflow-wrap: anywhere;
   html body .app #page-glove .glove-display:has(> .cp-track:not([hidden])) #pose-console .pose-screen:not([data-vp-sized]) {
     height: clamp(240px, calc(100dvh - 360px), 680px);
   }
+}
+/* Splitter is outside the preview's clipping box. Its width is the grid gap. */
+#glove-splitter, .vp-size-panel > .vp-width { display: none; }
+@media (min-width: 760px) {
+  html body .app #page-glove .glove-layout { position: relative; --glove-gap: 18px; }
+  #glove-splitter {
+    display: grid; place-items: center;
+    position: absolute; grid-area: 1 / 1 / 3 / 2;
+    inset: 0 auto 0 100%; width: var(--glove-gap);
+    touch-action: none; cursor: col-resize;
+    border-radius: 6px;
+  }
+  #glove-splitter::before {
+    content: ""; width: 4px; height: 44px; border-radius: 4px;
+    background: color-mix(in srgb, var(--ui-ink) 25%, transparent);
+  }
+  #glove-splitter:focus-visible { outline: 2px solid var(--ui-blue); outline-offset: -3px; }
+  #glove-splitter:is(:hover,:focus-visible)::before,
+  [data-resizing=true] > #glove-splitter::before { background: var(--ui-blue); }
+  .glove-layout[data-resizing=true] { user-select: none; cursor: col-resize; }
+  html body .app #page-glove .vp-size-panel {
+    display: grid; gap: 12px; grid-template-columns: minmax(0,1fr);
+    position: absolute; inset: auto 10px calc(100% + 8px); z-index: 5;
+    margin: 0; max-width: none; box-shadow: 0 3px 15px rgb(0 0 0 / 12%);
+  }
+  html body .app #page-glove .vp-size-panel > .vp-width { display: flex; }
+  html body .app #page-glove .vp-size-panel input[type=range] { padding: 0; min-height: 22px; height: 22px; }
+  html body .app #page-glove .vp-size-panel .vp-reset { justify-self: end; }
+}
+@media (forced-colors: active) {
+  #glove-splitter::before { background: ButtonText; }
 }
 @media (max-width: 759px) {
   html body .app #page-glove[data-teleop-mode] .glove-layout > .glove-controls { grid-row: 1; }

@@ -305,20 +305,20 @@ html body .app #page-connection #hub-calibration > .hub-calibration {
     grid-area: 1 / 3;
   }
   html body .app #page-connection .ov-root:not([data-focus=true]) #ov-shared-stage[data-task=view]:not([data-vp-sized]) {
-    height: clamp(250px, calc(100dvh - 325px), 820px); min-height: 0;
+    height: clamp(250px, calc(100dvh - 350px), 980px); min-height: 0;
   }
   html body .app #page-connection .vp-resize .vp-settings { margin: 0; padding: 0; }
   html body .app #page-connection .vp-resize .vp-settings > summary { min-height: 26px; padding-block: 2px; }
   /* A task switch can precede the next calibration status event. */
   html body .app #page-connection .ov-root[data-task=view] :is(#hub-calib-refresh,#hub-calib-doc) { display: none; }
   html body .app #page-connection .ov-root:not([data-focus=true]) .ov-display-actions .ov-session { flex-basis: 165px; gap: 2px 8px; }
-  html body .app #page-connection .ov-root:not([data-focus=true]) .ov-display-actions { gap:6px; }
+  html body .app #page-connection .ov-root:not([data-focus=true]) .ov-display-actions { gap: 8px; }
   html body .app #page-connection .ov-root:not([data-focus=true]) .ov-display-actions :is(button,a) { padding-inline: 8px; }
   html body .app #page-connection .device-use-context > button[data-choose-only=true]:enabled {
     color:white; background:var(--solid-primary); border-color:transparent;
   }
   html body .app #page-connection .ov-root:not([data-focus=true]) #ov-shared-stage[data-task=view]:not([data-vp-sized]):has(#ov-empty:not([hidden])) {
-    height:clamp(200px, calc(100dvh - 375px), 410px);
+    height:clamp(220px, calc(100dvh - 375px), 920px);
   }
 }
 /* Focus mode has a flexible stage. Pin the viewer to its actual content box
@@ -351,20 +351,92 @@ html body .app #page-glove .glove-details {
   border-radius: 0;
   box-shadow: none;
 }
-/* Preserve priority and colours of stop controls, warnings and errors. */
-html body .app #page-glove .glove-layout:not([data-action-first=true]):has(> .glove-actionbar[data-tone=info]:not([data-quiet=true])) {
-  row-gap: 0;
-}
-html body .app #page-glove .glove-layout:not([data-action-first=true]):has(> .glove-actionbar[data-tone=info]:not([data-quiet=true])) > .glove-controls {
-  border-radius: 11px 11px 0 0;
-  border-bottom: 0;
-}
-html body .app #page-glove .glove-layout:not([data-action-first=true]) > .glove-actionbar[data-tone=info]:not([data-quiet=true]) {
-  align-self: start;
+/* Keep device identity, mapping choices and operation feedback distinct. */
+html body .app #page-glove .glove-layout > .glove-actionbar[data-tone=info]:not([data-quiet=true]) {
   background: var(--wb-surface);
   border: 1px solid var(--ui-line);
-  border-radius: 0 0 11px 11px;
-  padding: 12px var(--section-pad);
+  border-radius: 11px;
+}
+@media (min-width: 760px) {
+  html body .app #page-glove .glove-layout > .glove-controls {
+    display: flex; flex-direction: column; justify-content: center; align-self: stretch;
+  }
+  html body .app #page-glove .glove-layout > .glove-actionbar {
+    align-self: stretch; justify-content: center; border-radius: 11px;
+  }
+  html body .app #page-glove .glove-layout .device-use-context {
+    background: var(--ui-fill); border: 0; border-radius: 9px;
+    padding: 11px 12px; margin: 0 0 16px;
+  }
+  html body .app #page-glove .glove-layout .device-use-context button {
+    color: var(--ui-blue); background: transparent; border: 0;
+    padding-inline: 5px; font-weight: 500;
+  }
+  html body .app #page-glove .glove-layout .device-use-context button:enabled:hover { background: var(--ui-hover); }
+  html body .app #page-glove .glove-layout .glove-source-heading,
+  html body .app #page-glove .glove-layout .glove-source-fields { gap: 12px; }
+  html body .app #page-glove .glove-layout .glove-source-heading { margin-bottom: 12px; }
+  html body .app #page-glove .glove-layout .glove-status-copy p { margin-top: 5px; }
+  html body .app #page-glove .glove-layout > .glove-actionbar:not([data-quiet=true]) {
+    padding: 16px; gap: 14px;
+  }
+  html body .app #page-glove .glove-layout .glove-main-actions { flex: none; }
+  html body .app #page-glove .glove-layout .glove-main-actions > button { min-height: 40px; }
+  /* Keep Stop within reach even when a custom preview exceeds the window. */
+  html body .app #page-glove .glove-layout:has(.glove-display[data-vp-oversized]) {
+    grid-template-rows: auto 1fr;
+  }
+  html body .app #page-glove .glove-layout:has(.glove-display[data-vp-oversized]) > .glove-actionbar {
+    align-self: start;
+  }
+}
+@media (min-width: 760px) and (max-height: 740px), (min-width: 760px) and (max-width: 900px) {
+  html body .app #page-glove[data-teleop-mode=real] .glove-layout .device-use-context {
+    padding: 7px 10px; margin-bottom: 10px;
+  }
+  html body .app #page-glove[data-teleop-mode=real] .glove-layout .glove-source-heading,
+  html body .app #page-glove[data-teleop-mode=real] .glove-layout .glove-source-fields { gap: 8px; }
+  html body .app #page-glove[data-teleop-mode=real] .glove-layout .glove-source-heading { margin-bottom: 8px; }
+  html body .app #page-glove .glove-layout:has(#glove-disconnect:not([hidden])) {
+    row-gap: 8px;
+  }
+  html body .app #page-glove .glove-layout:has(#glove-disconnect:not([hidden])) .device-use-context {
+    padding: 0 0 6px; margin-bottom: 6px;
+    border-radius: 0; border-bottom: 1px solid var(--ui-line); background: transparent;
+  }
+  html body .app #page-glove .glove-layout:has(#glove-disconnect:not([hidden])) :is(.glove-source-heading,.glove-source-fields) { gap: 6px; }
+  html body .app #page-glove[data-teleop-mode] .glove-layout:has(#glove-disconnect:not([hidden])) > .glove-actionbar:not([data-quiet=true]) {
+    padding-block: 8px; gap: 5px;
+  }
+  html body .app #page-glove .glove-layout:has(#glove-disconnect:not([hidden])) .glove-status-copy p { margin-top: 0; }
+  html body .app #page-glove .glove-layout:has(#glove-disconnect:not([hidden])) .glove-main-actions > button { min-height: 36px; }
+}
+/* One device toolbar above the shared viewer or calibration form. */
+@media (min-width: 720px) {
+  html body:not([data-official-viz-focus=true]) .app #page-connection #hub-official {
+    background: var(--wb-surface); border: 1px solid var(--ui-line); border-radius: 13px;
+    padding: 0 16px 12px;
+  }
+  html body:not([data-official-viz-focus=true]) .app #page-connection #hub-official > .device-use-context {
+    padding: 12px 0; margin: 0 0 10px; background: transparent;
+    border: 0; border-bottom: 1px solid var(--ui-line); border-radius: 0;
+  }
+  html body .app #page-connection #hub-official .ov-root:not([data-focus=true]) > .ov-toolbar { gap: 8px; }
+  html body .app #page-connection .ov-root[data-task=view][data-view-mode=device]:not([data-focus=true]) #ov-empty {
+    background: color-mix(in srgb, var(--ui-fill) 70%, var(--wb-surface));
+  }
+  html body .app #page-connection .ov-root:not([data-focus=true]) #ov-shared-stage[data-task=calibration] {
+    border-color: var(--ui-line); border-radius: 10px;
+  }
+  html body .app #page-connection #hub-calibration[data-guided-native=true][data-running=false] .hub-calibration-setup {
+    padding: 16px; background: var(--ui-fill); border-radius: 10px;
+  }
+  html body .app #page-connection .ov-root:not([data-focus=true]) .ov-logs {
+    margin: 0; padding-block: 0;
+  }
+  html body .app #page-connection .ov-root:not([data-focus=true]) .ov-logs > summary {
+    padding: 10px 0 0;
+  }
 }
 html body:not(.presentation) .app #page-library .playback-modes { margin-bottom: 14px; }
 html body:not(.presentation) .app #page-feedback :is(.feedback-panel,#visual-slot > #pose-console:not([data-floating=true])) {
