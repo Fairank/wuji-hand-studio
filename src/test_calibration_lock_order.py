@@ -25,6 +25,7 @@ class CalibrationLockOrder(unittest.TestCase):
         connected=dict(source='native_viewer',serial='WG_SYNTH',side='left',viewer_token='a'*32,
                        owner_pid=os.getpid(),owner_start='live',checked_at=time.time())
         with patch('calibration_cli.load_config',return_value=dict(mode='wsl',cli='wuji')),\
+                patch('calibration_identity.read_current_sdk_user',side_effect=ValueError('no current wearer')),\
                 patch('official_device_discovery.use_native',return_value=True),\
                 patch('cli_coordination.identity',return_value='live'),\
                 patch('cli_coordination.gate',side_effect=lambda *a,**k:nullcontext()),\

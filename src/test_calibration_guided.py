@@ -544,6 +544,7 @@ class NativeHostStartTests(unittest.TestCase):
         with temporary_root() as folder, ExitStack() as stack:
             stack.enter_context(patch.dict(os.environ,WUJI_OFFICIAL_CLI_DATA=str(folder)))
             stack.enter_context(patch('official_device_discovery.use_native',return_value=True))
+            stack.enter_context(patch('calibration_identity.read_current_sdk_user',side_effect=ValueError('no current wearer')))
             stack.enter_context(patch.object(calibration_cli,'load_config',return_value=dict(mode='native_cli')))
             stack.enter_context(patch.object(cli_coordination,'identity',return_value='synthetic-start'))
             service=calibration_cli.CalibrationCLI(device_provider=lambda fresh=False:[])

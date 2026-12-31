@@ -26,6 +26,15 @@ from native_cli import NativeCLIStore,PINNED_VERSION,MAX_MEMBERS,_default_folder
 _zip_members=OrderedDict()
 _SNAPSHOT_LIMIT=64*1024*1024
 
+# Deterministic expansion of the exact published Windows archive. This mirrors
+# tuple(sorted(actual.items())) below and does not authorize a release. Each
+# fresh Viewer/calibration process must still hash the archive and payload.
+_INDEX_ARCHIVE=(
+    '2026.12.21','wuji_2026.12.21_x86_64-pc-windows-gnullvm.zip',
+    'sha256:005098154f134f5033c7ff174da30b2b5dee58f570e3076bbae4cb4ce0dea275',22081771)
+_INDEX_MEMBERS=(
+    ('wuji.exe',(59473920,'dbceb047b9ec61f6a298d3b80b441d206e21c893f066383ee7fe2c10ee92c7ce')),)
+
 
 def version(value):
     if not isinstance(value,str):raise ReleaseStoreError('Invalid stable CLI version')
@@ -114,7 +123,8 @@ class ManagedNativeCLIStore(NativeCLIStore):
         # A strict launch always rehashes the ZIP and every unpacked file above.
         # Bind a reusable member index to the very bytes we inflate, so replacing
         # a file between verification and ZIP open cannot poison later checks.
-        members=_zip_members.get(digest)
+        indexed=(value,asset['name'],digest,archive.stat().st_size)==_INDEX_ARCHIVE
+        members=_INDEX_MEMBERS if indexed else _zip_members.get(digest)
         if members is None:
             source_file=archive
             if archive.stat().st_size<=_SNAPSHOT_LIMIT:
@@ -133,7 +143,7 @@ class ManagedNativeCLIStore(NativeCLIStore):
             if source_file is not archive:
                 _zip_members[digest]=members
                 while len(_zip_members)>4:_zip_members.popitem(last=False)
-        else:_zip_members.move_to_end(digest)
+        elif not indexed:_zip_members.move_to_end(digest)
         if members!=tuple(sorted((k,(v['size'],v['sha256'])) for k,v in expected_files.items())):
             raise ReleaseStoreError('Native CLI archive and payload differ')
         found={p.relative_to(directory/'payload').as_posix() for p in (directory/'payload').rglob('*') if p.is_file()}

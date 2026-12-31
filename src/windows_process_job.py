@@ -73,6 +73,8 @@ class _WindowsAPI:
             'Thread32First': ([w.HANDLE, ctypes.POINTER(ThreadEntry)], w.BOOL),
             'Thread32Next': ([w.HANDLE, ctypes.POINTER(ThreadEntry)], w.BOOL),
             'OpenThread': ([w.DWORD, w.BOOL, w.DWORD], w.HANDLE),
+            'GetProcessIdOfThread': ([w.HANDLE], w.DWORD),
+            'GetCurrentProcess': ([], w.HANDLE),
             'ResumeThread': ([w.HANDLE], w.DWORD),
         }
         for name, (args, result) in prototypes.items():
@@ -111,7 +113,63 @@ class _WindowsAPI:
     def assign(self, job, process):
         self._check(self.kernel.AssignProcessToJobObject(job, int(process._handle)))
 
-    def resume_primary(self, pid):
+    def _child_thread(self, process):
+        """Return the sole thread in our suspended child, or None if PSS is unavailable."""
+        c, w, k = self.ctypes, self.w, self.kernel
+        class Entry(c.Structure):
+            # PSS_THREAD_ENTRY from processsnapshot.h. No context or memory is captured.
+            _fields_ = [
+                ('ExitStatus', w.DWORD), ('TebBaseAddress', c.c_void_p), ('ProcessId', w.DWORD),
+                ('ThreadId', w.DWORD), ('AffinityMask', c.c_size_t), ('Priority', c.c_int),
+                ('BasePriority', c.c_int), ('LastSyscallFirstArgument', c.c_void_p),
+                ('LastSyscallNumber', w.WORD), ('CreateTime', w.FILETIME), ('ExitTime', w.FILETIME),
+                ('KernelTime', w.FILETIME), ('UserTime', w.FILETIME), ('Win32StartAddress', c.c_void_p),
+                ('CaptureTime', w.FILETIME), ('Flags', w.DWORD), ('SuspendCount', w.WORD),
+                ('SizeOfContextRecord', w.WORD), ('ContextRecord', c.c_void_p)]
+
+        prototypes = {
+            'PssCaptureSnapshot': [w.HANDLE, w.DWORD, w.DWORD, c.POINTER(w.HANDLE)],
+            'PssWalkMarkerCreate': [c.c_void_p, c.POINTER(w.HANDLE)],
+            'PssWalkSnapshot': [w.HANDLE, c.c_int, w.HANDLE, c.c_void_p, w.DWORD],
+            'PssWalkMarkerFree': [w.HANDLE],
+            'PssFreeSnapshot': [w.HANDLE, w.HANDLE],
+        }
+        try:
+            for name, args in prototypes.items():
+                fn = getattr(k, name)
+                fn.argtypes, fn.restype = args, w.DWORD
+        except AttributeError:
+            return None
+
+        def checked(code):
+            if code:
+                raise c.WinError(code)
+
+        snap, marker = w.HANDLE(), w.HANDLE()
+        # PSS_CAPTURE_THREADS on this exact Popen handle, after job assignment.
+        if k.PssCaptureSnapshot(int(process._handle), 0x80, 0, c.byref(snap)):
+            return None
+        try:
+            checked(k.PssWalkMarkerCreate(None, c.byref(marker)))
+            try:
+                row = Entry()
+                def walk():
+                    return k.PssWalkSnapshot(snap, 3, marker, c.byref(row), c.sizeof(row))  # PSS_WALK_THREADS
+                checked(walk())
+                if row.ProcessId != process.pid or not row.ThreadId:
+                    raise OSError('Suspended child identity changed')
+                tid = row.ThreadId
+                end = walk()
+                if end != 259:  # ERROR_NO_MORE_ITEMS
+                    checked(end)
+                    raise OSError('Suspended child must have exactly one primary thread')
+                return tid
+            finally:
+                checked(k.PssWalkMarkerFree(marker))
+        finally:
+            checked(k.PssFreeSnapshot(k.GetCurrentProcess(), snap))
+
+    def _legacy_thread(self, pid):
         c, k = self.ctypes, self.kernel
         snapshot = k.CreateToolhelp32Snapshot(0x00000004, 0)  # TH32CS_SNAPTHREAD
         if snapshot == c.c_void_p(-1).value:
@@ -132,17 +190,28 @@ class _WindowsAPI:
                 raise c.WinError(c.get_last_error())
             if len(threads) != 1:
                 raise OSError('Suspended child must have exactly one primary thread')
-            thread = self._check(k.OpenThread(0x0002, False, threads[0]))  # THREAD_SUSPEND_RESUME
-            try:
-                previous = k.ResumeThread(thread)
-                if previous == 0xffffffff:
-                    raise c.WinError(c.get_last_error())
-                if previous != 1:
-                    raise OSError('Unexpected primary-thread suspend count: ' + str(previous))
-            finally:
-                self.close(thread)
+            return threads[0]
         finally:
             self.close(snapshot)
+
+    def resume_primary(self, process):
+        c, k = self.ctypes, self.kernel
+        tid = self._child_thread(process)
+        if tid is None:
+            tid = self._legacy_thread(process.pid)
+        # Check the opened handle as well as the snapshot. If the child
+        # exited and Windows reused a thread ID, never resume its new owner.
+        thread = self._check(k.OpenThread(0x0802, False, tid))  # QUERY_LIMITED_INFORMATION | SUSPEND_RESUME
+        try:
+            if k.GetProcessIdOfThread(thread) != process.pid or process.poll() is not None:
+                raise OSError('Suspended child thread owner changed')
+            previous = k.ResumeThread(thread)
+            if previous == 0xffffffff:
+                raise c.WinError(c.get_last_error())
+            if previous != 1:
+                raise OSError('Unexpected primary-thread suspend count: ' + str(previous))
+        finally:
+            self.close(thread)
 
     def active(self, job):
         info = self.Accounting()
@@ -254,7 +323,7 @@ class OwnedProcess:
             self._api.assign(self._job, self.process)
             if self.process.poll() is not None:
                 raise OSError('Suspended child exited before resume')
-            self._api.resume_primary(self.process.pid)
+            self._api.resume_primary(self.process)
         except BaseException:
             # A failed assignment must never fall back to an uncontained child.
             # At this point no user code has been intentionally resumed.

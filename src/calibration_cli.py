@@ -315,6 +315,36 @@ class CalibrationCLI:
         if not exists:raise ValueError('未找到佩戴者 / Unknown SDK user')
         return validate_profile(cli_json(config,'user','show',profile),profile,side,replace)
 
+    def _current_guided_profile(self,config,profile,side,replace,cancel_check):
+        """Bind one local CLI read to the same named registry entry on both sides."""
+        from calibration_guided import validate_profile
+        from calibration_identity import read_current_sdk_user,require_sdk_user
+        self.profile_read_check()
+        try:
+            expected=read_current_sdk_user(profile)
+        except (OSError,ValueError):
+            # Unknown/non-current name or no compatible registry. Keep the
+            # original list, named lookup and explicit switch transaction.
+            return None,None
+        if cancel_check is not None:cancel_check()
+        current=cli_json(config,'user','show')
+        if cancel_check is not None:cancel_check()
+        identity=require_sdk_user(read_current_sdk_user(profile),expected,profile)
+        def checked(row):
+            row=validate_profile(row,profile,side,replace)
+            if (row.get('is_current',True) is not True or row.get('user_id',identity['user_id'])!=identity['user_id']
+                    or row.get('is_default',False) is not False):
+                raise ValueError('当前佩戴者身份不一致，请重新选择 / Current SDK wearer identity differs')
+            return row
+        current=checked(current)
+        if 'is_current' not in current:
+            # Older CLI responses need the full named lookup. Preserve the
+            # original SDK identity, even when the display name is reused.
+            checked(self.preflight_guided(profile,side,replace))
+            if cancel_check is not None:cancel_check()
+            current=checked(cli_json(config,'user','show'))
+        return current,identity
+
     def restore_backup(self,backup_id,expected_sha256,*,restore_copy=False):
         if not isinstance(expected_sha256,str) or not re.fullmatch('[0-9a-f]{64}',expected_sha256):
             raise ValueError('Invalid calibration backup digest')
@@ -360,8 +390,12 @@ class CalibrationCLI:
                 self.metadata_check()
                 if cancel_check is not None:cancel_check()
                 if interface=='guided':
-                    self.preflight_guided(profile,side,replace,create_profile=create_profile)
-                    current=None if create_profile else cli_json(config,'user','show')
+                    current=expected_user=None
+                    if not create_profile:
+                        current,expected_user=self._current_guided_profile(config,profile,side,replace,cancel_check)
+                    if current is None:
+                        self.preflight_guided(profile,side,replace,create_profile=create_profile)
+                        if not create_profile:current=cli_json(config,'user','show')
                     if cancel_check is not None:cancel_check()
                     if create_profile or current.get('name')!=profile:
                         self._invalidate_metadata()
@@ -380,6 +414,7 @@ class CalibrationCLI:
                 with self.lock:self.native=native
                 options=dict(cancel_check=cancel_check) if cancel_check is not None else {}
                 if interface=='terminal':return native.start_human(serial,expected_side=side,timeout=timeout_s,**options)
+                if expected_user is not None:options['expected_sdk_user']=expected_user
                 if isinstance(connected.get('calibration_route'),dict):
                     options['discovery']=connected['calibration_route']
                 # Current user read inside this exact gate, after any switch.

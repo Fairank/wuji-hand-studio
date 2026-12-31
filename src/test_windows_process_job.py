@@ -34,6 +34,109 @@ class FakeProcess:
         return self.returncode
 
 
+class ChildThreadTests(unittest.TestCase):
+    """Exercise the same PID, thread-count and cleanup rules without real device I/O."""
+
+    @contextmanager
+    def fixture(self, *rows):
+        import ctypes
+        from ctypes import wintypes
+        api = object.__new__(job._WindowsAPI)
+        api.ctypes, api.w = ctypes, wintypes
+        k = api.kernel = Mock()
+        process = FakeProcess([])
+        def capture(handle, flags, contexts, output):
+            self.assertEqual((handle, flags, contexts), (process._handle, 0x80, 0))
+            output._obj.value = 41
+            return 0
+        def create(allocator, output):
+            output._obj.value = 42
+            return 0
+        sequence = iter(rows)
+        def walk(snapshot, kind, marker, entry, size):
+            self.assertEqual((snapshot.value, kind, marker.value), (41, 3, 42))
+            row = next(sequence, 259)
+            if isinstance(row, int):
+                return row
+            entry._obj.ProcessId, entry._obj.ThreadId = row
+            return 0
+        k.PssCaptureSnapshot.side_effect = capture
+        k.PssWalkMarkerCreate.side_effect = create
+        k.PssWalkSnapshot.side_effect = walk
+        k.PssFreeSnapshot.return_value = k.PssWalkMarkerFree.return_value = 0
+        k.GetCurrentProcess.return_value = -1
+        k.OpenThread.return_value = 77
+        k.GetProcessIdOfThread.return_value = process.pid
+        k.ResumeThread.return_value = 1
+        with patch.object(ctypes, 'WinError', side_effect=lambda code: OSError(str(code)), create=True), \
+                patch.object(api, '_legacy_thread', return_value=678) as fallback:
+            yield api, k, process, fallback
+
+    def test_child_only_no_global_scan_closes_all_handles(self):
+        with self.fixture((1234, 12)) as (api, k, process, fallback):
+            api.resume_primary(process)
+            fallback.assert_not_called()
+            k.OpenThread.assert_called_once_with(0x802, False, 12)
+            k.GetProcessIdOfThread.assert_called_once_with(77)
+            k.ResumeThread.assert_called_once_with(77)
+            k.CloseHandle.assert_called_once_with(77)
+            self.assertEqual(k.PssWalkMarkerFree.call_args.args[0].value, 42)
+            self.assertEqual(k.PssFreeSnapshot.call_args.args[0], -1)
+            self.assertEqual(k.PssFreeSnapshot.call_args.args[1].value, 41)
+
+    def test_snapshot_unavailable_uses_original_scan_and_checks_owner(self):
+        with self.fixture() as (api, k, process, fallback):
+            k.PssCaptureSnapshot.side_effect = None
+            k.PssCaptureSnapshot.return_value = 50
+            api.resume_primary(process)
+            fallback.assert_called_once_with(process.pid)
+            k.PssFreeSnapshot.assert_not_called()
+            k.OpenThread.assert_called_once_with(0x802, False, 678)
+            k.GetProcessIdOfThread.assert_called_once_with(77)
+            k.ResumeThread.assert_called_once_with(77)
+
+    def test_incomplete_or_ambiguous_snapshot_never_retries_or_resumes(self):
+        for rows in [(), ((999, 11),), ((1234, 0),), ((1234, 11), (1234, 12)), ((1234, 11), 5)]:
+            with self.subTest(rows=rows), self.fixture(*rows) as (api, k, process, fallback):
+                with self.assertRaises(OSError):
+                    api.resume_primary(process)
+                fallback.assert_not_called()
+                k.OpenThread.assert_not_called()
+                k.ResumeThread.assert_not_called()
+                k.PssWalkMarkerFree.assert_called_once()
+                k.PssFreeSnapshot.assert_called_once()
+
+    def test_marker_failure_frees_snapshot_before_returning_error(self):
+        with self.fixture() as (api, k, process, fallback):
+            k.PssWalkMarkerCreate.side_effect = None
+            k.PssWalkMarkerCreate.return_value = 8
+            with self.assertRaises(OSError):
+                api.resume_primary(process)
+            fallback.assert_not_called()
+            k.PssWalkMarkerFree.assert_not_called()
+            k.PssFreeSnapshot.assert_called_once()
+            k.ResumeThread.assert_not_called()
+
+    def test_reused_tid_exited_child_or_cleanup_error_blocks_resume(self):
+        for failure in ('owner', 'exit', 'marker', 'snapshot'):
+            with self.subTest(failure=failure), self.fixture((1234, 12)) as (api, k, process, fallback):
+                if failure == 'owner':
+                    k.GetProcessIdOfThread.return_value = 888
+                elif failure == 'exit':
+                    process.returncode = 0
+                elif failure == 'marker':
+                    k.PssWalkMarkerFree.return_value = 6
+                else:
+                    k.PssFreeSnapshot.return_value = 6
+                with self.assertRaises(OSError):
+                    api.resume_primary(process)
+                fallback.assert_not_called()
+                k.PssFreeSnapshot.assert_called_once()
+                k.ResumeThread.assert_not_called()
+                if failure in ('owner', 'exit'):
+                    k.CloseHandle.assert_called_once_with(77)
+
+
 class UnitTests(unittest.TestCase):
     @contextmanager
     def fixture(self):
@@ -205,6 +308,17 @@ def read_line(process, timeout=10):
 
 @unittest.skipUnless(os.name == 'nt', 'Real Windows Job Object tests require Windows')
 class WindowsProcessTests(unittest.TestCase):
+    def test_modern_windows_starts_own_child_without_global_thread_enumeration(self):
+        if sys.getwindowsversion()[:2] < (6, 3):
+            self.skipTest('Process snapshots require Windows 8.1')
+        with patch.object(job._WindowsAPI, '_legacy_thread', side_effect=AssertionError('unexpected fallback')):
+            with job.OwnedProcess([sys.executable, '-I', '-B', '-c', 'print("ready")'],
+                                  stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE, text=True) as owned:
+                out, err = owned.process.communicate(timeout=10)
+                self.assertEqual(owned.process.returncode, 0, err)
+                self.assertEqual(out.strip(), 'ready')
+
     """Real OS tests use only sleeping Python children and a separate sentinel."""
     def root_code(self, exit_parent=False):
         child = 'import time; time.sleep(60)'

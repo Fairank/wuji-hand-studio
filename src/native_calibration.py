@@ -216,9 +216,10 @@ class NativeCalibration:
         """The original Human TTY owns user selection and overwrite prompts."""
         return self._start(serial,expected_side,timeout,cancel_check=cancel_check)
 
-    def start_guided(self,serial,side,user,replace=False,timeout=900,*,cancel_check=None,discovery=None,current_profile=None):
+    def start_guided(self,serial,side,user,replace=False,timeout=900,*,cancel_check=None,discovery=None,
+                     current_profile=None,expected_sdk_user=None):
         from calibration_guided import validate_profile
-        from calibration_identity import read_current_sdk_user
+        from calibration_identity import read_current_sdk_user,require_sdk_user
         from native_cli import json_command
         if cancel_check is not None:
             original_cancel_check=cancel_check
@@ -230,6 +231,7 @@ class NativeCalibration:
         if current_profile is None:current_profile=json_command('user','show')
         profile=validate_profile(current_profile,user,side,replace)
         sdk_user=read_current_sdk_user(user)
+        if expected_sdk_user is not None:sdk_user=require_sdk_user(sdk_user,expected_sdk_user,user)
         run_id=uuid.uuid4().hex;backup=None
         if replace and profile[side+'_hand']['calibrated'] is True:
             from calibration_backups import CalibrationBackups
