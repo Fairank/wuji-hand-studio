@@ -128,17 +128,20 @@ html body .app #page-glove .glove-main-actions button { overflow-wrap: anywhere;
     height: clamp(240px, calc(100dvh - 360px), 680px);
   }
 }
-/* Splitter is outside the preview's clipping box. Its width is the grid gap. */
+/* Center the wider pointer target over the narrow seam. Leave the preview's
+   top controls and bottom height grip unobstructed. */
 #glove-splitter, .vp-size-panel > .vp-width { display: none; }
 @media (min-width: 760px) {
-  html body .app #page-glove .glove-layout { position: relative; --glove-gap: 18px; }
+  html body .app #page-glove .glove-layout { position: relative; --glove-gap: 10px; }
   #glove-splitter {
     display: grid; place-items: center;
     position: absolute; grid-area: 1 / 1 / 3 / 2;
-    inset: 0 auto 0 100%; width: var(--glove-gap);
+    inset: 54px auto 54px calc(100% + var(--glove-gap) / 2 - 9px); width: 18px; z-index: 1;
     touch-action: none; cursor: col-resize;
     border-radius: 6px;
   }
+  /* Connection progress can move the horizontal grip alongside the separator. */
+  #page-glove .glove-display .vp-grip { width: calc(100% - 8px); margin-inline: auto; }
   #glove-splitter::before {
     content: ""; width: 4px; height: 44px; border-radius: 4px;
     background: color-mix(in srgb, var(--ui-ink) 25%, transparent);

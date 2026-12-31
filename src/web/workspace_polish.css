@@ -473,26 +473,26 @@ html[data-theme=dark] body #page-devices .hg-flow :is(.hg-opt,.hg-targets label)
   font-weight: 600;
 }
 @media (min-width: 1150px) {
-  html body #page-devices .wsx-grid > .wsx-group-card:has(> .wsx-views[hidden]) {
+  html body #page-devices .wsx-grid > .wsx-group-card:has(> .wsx-views:is([hidden],:empty)) {
     grid-template-columns: minmax(0,1fr);
     max-width: 900px;
   }
-  html body #page-devices .wsx-grid > .wsx-group-card:has(> .wsx-views[hidden]) .hg-flow .hg-config {
+  html body #page-devices .wsx-grid > .wsx-group-card:has(> .wsx-views:is([hidden],:empty)) .hg-flow .hg-config {
     grid-template-columns: minmax(220px,.9fr) minmax(280px,1.1fr);
     gap: 16px 24px;
   }
-  html body #page-devices .wsx-group-card:has(> .wsx-views[hidden]) .hg-flow .hg-step-playback > .hg-body {
+  html body #page-devices .wsx-group-card:has(> .wsx-views:is([hidden],:empty)) .hg-flow .hg-step-playback > .hg-body {
     grid-template-columns: 220px minmax(0,1fr) auto;
     gap: 10px 16px;
   }
-  html body #page-devices .wsx-group-card:has(> .wsx-views[hidden]) .hg-flow .hg-actions {
+  html body #page-devices .wsx-group-card:has(> .wsx-views:is([hidden],:empty)) .hg-flow .hg-actions {
     grid-column: 3;
     grid-row: 1;
     width: auto;
     min-width: 148px;
   }
-  html body #page-devices .wsx-group-card:has(> .wsx-views[hidden]) .hg-flow .hg-options { grid-column: 2; grid-row: 1; }
-  html body #page-devices .wsx-group-card:has(> .wsx-views[hidden]) .hg-flow .hg-clear { grid-column: 1/-1; grid-row: 2; }
+  html body #page-devices .wsx-group-card:has(> .wsx-views:is([hidden],:empty)) .hg-flow .hg-options { grid-column: 2; grid-row: 1; }
+  html body #page-devices .wsx-group-card:has(> .wsx-views:is([hidden],:empty)) .hg-flow .hg-clear { grid-column: 1/-1; grid-row: 2; }
 }
 html body .app #page-settings .settings-glass {
   display: grid;
@@ -609,4 +609,276 @@ html:root[data-reduce-transparency=true] body > .app > .page-area { background: 
     outline: 2px solid Highlight;
     outline-offset: -2px;
   }
+}
+
+/* Work areas: group related controls without moving the underlying sessions.
+   Keep the surrounding acrylic visible between the opaque editing surfaces. */
+html body .app :is(#page-home,#page-library,#page-devices,#page-records,#page-settings,
+    #page-parameters,#page-feedback,#page-doctor,#page-capture,#page-interaction) {
+  --section-gap: clamp(10px, 1vw, 14px);
+}
+html body .app #page-home #device-inventory .di-selected,
+html body .app #page-records :is(#motion-history-summary,#activity,#sessions),
+html body .app #page-settings #settings-appearance .settings-glass,
+html body .app #page-doctor #doctor-status {
+  padding: 12px 14px;
+  background: var(--ui-fill);
+  border: 0;
+  border-radius: 9px;
+}
+html body .app #page-home #device-inventory .di-selected {
+  margin-top: 10px;
+  background: color-mix(in srgb, var(--ui-fill) 68%, var(--wb-surface));
+}
+html body .app #page-records :is(#motion-history-summary,#activity,#sessions) {
+  margin: 10px 0 0; overflow-wrap: anywhere;
+}
+html body .app #page-records :is(#activity,#sessions) { line-height: 1.6; }
+html body .app #page-records #motion-history:empty { margin: 0; }
+@media (min-width: 901px) {
+  html body .app #page-home .page-heading { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 16px; }
+  html body .app #page-home .page-heading p { margin: 0; color: var(--ui-sub); }
+}
+html body:not(.presentation) .app #page-library .motion-controls,
+html body:not(.presentation) .app #page-library .viewer-dock:has(> #pose-console:not([data-floating=true])),
+html body .app #page-devices .wsx-grid > .wsx-group-card .hg-flow .hg-card,
+html body .app #page-parameters .parameter-main,
+html body .app #page-doctor .doctor-body,
+html body .app #page-capture .page-body > .panel,
+html body .app #page-interaction .page-body,
+html body:not(.presentation) .app #page-feedback .feedback-panel .metrics {
+  min-width: 0;
+  padding: var(--section-pad);
+  border: 1px solid var(--ui-line);
+  background: var(--wb-surface);
+  border-radius: 12px;
+  box-shadow: none;
+}
+
+/* One heading for the two demonstration modes. The selection and error
+   messages stay above the controls, including after a failed connection. */
+html body:not(.presentation) .app #page-library .motion-layout {
+  gap: var(--section-gap); align-items: start;
+}
+html body:not(.presentation) .app #page-library .viewer-dock {
+  margin: 0; gap: 8px;
+}
+html body:not(.presentation) .app #page-library .viewer-dock > #pose-console:not([data-floating=true]) {
+  padding: 0; margin: 0;
+}
+html body:not(.presentation) .app #page-library #pose-console:not([data-floating=true]) .pose-heading {
+  padding-inline-end: 0; align-items: flex-start; gap: 6px 8px; flex-wrap: wrap;
+}
+html body:not(.presentation) .app #page-library #pose-console:not([data-floating=true]) .pose-heading > div {
+  flex: 1 1 113px; min-width: 0; overflow-wrap: anywhere;
+}
+html body:not(.presentation) .app #page-library #pose-console:not([data-floating=true]) #viewer-enlarge {
+  position: static; flex: none;
+}
+html body .app #page-library .demonstration-sources { gap: 10px 14px; }
+html body .app #page-library .motion-controls .compact-picker { padding-bottom: 10px; }
+html body .app #page-library .compact-picker .symbol-shortcuts { margin: 0; }
+html body .app #page-library .motion-controls .motion-fields > .motion-field {
+  display: grid; grid-template-columns: minmax(0,1fr) minmax(96px, .85fr);
+  gap: 8px; align-items: center; margin-bottom: 10px;
+}
+html body .app #page-library .motion-controls .motion-field select { min-width: 0; width: 100%; }
+html body .app #page-library .motion-controls .wc-options { margin: 0; }
+html body .app #page-library .motion-controls .workspace-confirmation {
+  border-top: 1px solid var(--ui-line); padding: 8px 0; margin: 8px 0 0 !important;
+}
+html body .app #page-library #real-motion-panel .hardware-controls > .button-row {
+  display: flex; flex-wrap: wrap; margin: 4px 0 8px; padding: 0;
+}
+html body .app #page-library #real-motion-panel .button-row > button { flex: 1 1 auto; }
+@media (min-width: 901px) {
+  html body:not(.presentation) .app #page-library:not([hidden]):has(> #demonstration-navigation) {
+    display: grid; grid-template-columns: auto minmax(0,1fr) auto;
+    align-items: center; gap: 12px 16px;
+  }
+  html body:not(.presentation) .app #page-library:has(> #demonstration-navigation) > .page-heading { display: contents; }
+  html body .app #page-library > #demonstration-navigation {
+    grid-area: 1 / 2; justify-self: start; margin: 0; max-width: 100%;
+  }
+  html body .app #page-library :is(.demonstration-sources,.page-body) {
+    grid-column: 1 / -1; min-width: 0; margin-block: 0;
+  }
+  html body .app #page-library .demonstration-sources { padding-block: 11px; }
+  html body:not(.presentation) .app #page-library #pose-console:not([data-floating=true]) .pose-screen:not([data-vp-sized]) {
+    height: clamp(268px, 100dvh - 366px, 720px);
+  }
+  html body:not(.presentation) .app #page-library .motion-layout {
+    grid-template-columns: clamp(286px, 32vw, 385px) minmax(0,1fr);
+  }
+}
+@media (min-width: 901px) and (max-height: 740px) {
+  html body:not(.presentation) .app #page-library .motion-controls { padding: 12px; }
+  html body .app #page-library .motion-controls :is(#trial-speed,#studio-action) { min-height: 36px; height: 36px; }
+  html body .app #page-library .motion-controls .playback-modes { margin-bottom: 10px; }
+  html body .app #page-library .motion-controls .action-select-row { gap: 8px; }
+  html body .app #page-library .motion-controls #action-selection-note { margin-top: 6px; }
+}
+html body .app #page-devices .wsx-root { gap: 12px; }
+html body .app #page-devices .wsx-root > #demonstration-navigation { margin: 0; }
+html body .app #page-devices .wsx-grid > .wsx-group-card .hg-flow {
+  gap: var(--section-gap);
+}
+html body .app #page-devices .wsx-grid > .wsx-group-card .hg-flow .hg-status {
+  padding: 10px var(--section-pad) !important; margin: 0;
+}
+html body .app #page-devices .wsx-grid > .wsx-group-card .hg-flow .hg-config { gap: 14px; }
+html body .app #page-devices .wsx-grid > .wsx-group-card .hg-flow .hg-step-playback {
+  background: var(--ui-fill); border: 0; border-radius: 9px;
+  padding: 12px; margin: 0;
+}
+html body .app #page-devices .wsx-grid > .wsx-group-card .hg-flow .hg-source-note { padding-inline: 4px; }
+/* A workspace may still be loading. Only reserve the viewer column once it
+   contains views. The original renderer continues to own the hidden state. */
+html body .app #page-devices .wsx-grid > .wsx-group-card { gap: 12px; }
+html body .app #page-devices .wsx-group-card > .wsx-views:empty {
+  grid-area: 1 / 1; align-self: start;
+}
+html body .app #page-devices .hgv-grid { gap: 10px; }
+@media (min-width: 1150px) {
+  html body .app #page-devices .wsx-grid > .wsx-group-card:has(> .wsx-views:not([hidden]):not(:empty)) {
+    grid-template-columns: clamp(340px, 30vw, 390px) minmax(0,1fr);
+  }
+  html body .app #page-devices .wsx-views .hgv-card:only-child { grid-column: 1 / -1; }
+  html body .app #page-devices .wsx-views .hgv-grid:not(:has(> .hgv-card:nth-child(3))) .hgv-picture {
+    height: clamp(260px, 43dvh, 475px);
+  }
+}
+
+/* Preserve the aspect and canvas mapping of both views. */
+html body .app #page-glove #vision-panel { gap: 10px; }
+html body .app #vision-panel .vision-tuning {
+  margin: 10px 18px; padding: 10px 12px; gap: 10px 18px;
+  background: var(--ui-fill); border-radius: 9px;
+}
+@media (min-width: 701px) and (max-height: 840px) {
+  html body .app #vision-panel :is(.vision-toolbar,.vision-real) { padding-block: 10px; }
+  html body .app #vision-panel .vision-caption { padding-block: 8px; }
+  html body .app #vision-panel .vision-tuning { margin-block: 8px; padding-block: 7px; }
+  html body .app #vision-panel :is(.vision-video,.vision-models) {
+    height: clamp(182px, min(26vw, 100dvh - 461px), 360px);
+  }
+}
+@media (min-width: 701px) and (max-width: 900px) {
+  html body .app #vision-panel :is(.vision-video,.vision-models) {
+    height: clamp(160px, min(26vw, 100dvh - 648px), 260px);
+  }
+}
+@media (max-width: 700px) {
+  html body .app #vision-panel .vision-tuning { margin-inline: 12px; }
+}
+/* Preferences: pair related controls around the full-width glass setting. */
+@media (min-width: 760px) {
+  html body .app #page-settings:not([hidden]) {
+    display: grid; grid-template-columns: auto minmax(0,1fr);
+    align-items: center; gap: 14px 18px;
+  }
+  html body .app #page-settings > .page-heading { margin: 0; }
+  html body .app #page-settings > .page-body { display: contents; }
+  html body .app #page-settings .settings-tabs { margin: 0; justify-self: start; max-width: 100%; }
+  html body .app #page-settings .settings-section {
+    grid-column: 1 / -1; min-width: 0; max-width: 100%; margin-top: 0;
+  }
+  html body .app #page-settings #settings-appearance > .wb-card {
+    display: grid; grid-template-columns: repeat(2,minmax(0,1fr));
+    gap: 10px 24px; align-items: center;
+  }
+  html body .app #page-settings #settings-appearance > .wb-card > :is(h3,p,.settings-glass,.settings-footnote) {
+    grid-column: 1 / -1; margin: 0;
+  }
+  html body .app #page-settings #settings-appearance .settings-row:not(.settings-glass) {
+    min-width: 0; padding-block: 10px; border: 0; gap: 10px;
+  }
+  html body .app #page-settings #settings-appearance .settings-row select {
+    width: min(55%, 180px); min-width: 0;
+  }
+  html body .app #page-settings #settings-appearance .settings-glass {
+    padding: 14px 16px; gap: 8px 14px; border: 0;
+  }
+  html body .app #page-settings #settings-appearance .settings-footnote {
+    border-top: 1px solid var(--ui-line); padding-top: 14px;
+  }
+  html body .app #page-settings #settings-updates:not([hidden]) {
+    display: grid; grid-template-columns: repeat(2,minmax(0,1fr));
+    align-items: start; gap: var(--section-gap);
+  }
+  html body .app #page-settings #settings-updates > * { min-width: 0; margin: 0; }
+  html body .app #page-settings #settings-updates > :is(.update-checks,#workbench-update) {
+    grid-column: 1 / -1;
+  }
+  html body .app #page-settings #settings-updates :is(.update-heading,.update-actions,.update-versions) {
+    flex-wrap: wrap; overflow-wrap: anywhere;
+  }
+}
+html body .app #page-settings #settings-updates .update-checks {
+  background: transparent; border: 0; padding: 0; box-shadow: none;
+}
+html body .app #page-settings #settings-updates .update-versions {
+  padding: 10px 12px; border: 0; border-radius: 9px; background: var(--ui-fill);
+}
+
+/* Device tools: keep the status close to its inputs and the display separate. */
+html body .app #page-doctor .doctor-body { gap: 10px 16px; align-items: end; }
+html body .app #page-doctor .doctor-body > * { min-width: 0; margin-block: 0; }
+html body .app #page-doctor .doctor-body > input { width: 100%; max-width: none; }
+html body .app #page-doctor .doctor-body > details { border-radius: 9px; padding: 12px 14px; }
+html body .app #page-doctor .doctor-body > :is(#doctor-context,#doctor-rows,.doctor-exports):empty {
+  position: absolute; width: 0; height: 0; padding: 0;
+}
+@media (min-width: 760px) {
+  html body .app #page-doctor .doctor-body { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  html body .app #page-doctor .doctor-body > * { grid-column: 1 / -1; }
+  html body .app #page-doctor #doctor-serial-label { grid-area: 2 / 1; }
+  html body .app #page-doctor #doctor-serial { grid-area: 3 / 1; }
+  html body .app #page-doctor #doctor-address-label { grid-area: 2 / 2; }
+  html body .app #page-doctor #doctor-address { grid-area: 3 / 2; }
+}
+html body .app #page-parameters .parameter-states {
+  border-radius: 11px; background: var(--wb-surface); border: 1px solid var(--ui-line);
+}
+html body .app #page-parameters .parameter-layout { min-height: 0; }
+html body .app #page-parameters .parameter-main { padding: 12px; }
+html body .app #page-parameters .parameter-main .parameter-tabs { margin-block: 10px; }
+html body .app #page-parameters .parameter-tools { margin-top: 12px; padding-top: 10px; }
+html body .app #page-parameters .parameter-footer {
+  /* A sticky footer would cover the Kd input in shorter work areas. */
+  position: static; margin-top: 12px;
+}
+html body .app #page-parameters .parameter-main .gain-bar { margin-top: 0; }
+html body:not(.presentation) .app #page-feedback .feedback-heading > h2 { display: none; }
+html body:not(.presentation) .app #page-feedback .feedback-panel .feedback-heading {
+  justify-content: flex-start; margin-bottom: 0; font-size: 14px;
+}
+html body:not(.presentation) .app #page-feedback #visual-slot { margin-top: 0; }
+html body:not(.presentation) .app #page-feedback .feedback-panel .metrics { margin-block: 10px 12px; }
+html body:not(.presentation) .app #page-feedback #visual-slot > #pose-console:not([data-floating=true]) {
+  padding: 14px; background: var(--wb-surface); border: 1px solid var(--ui-line); border-radius: 12px;
+}
+html body:not(.presentation) .app #page-feedback #pose-console:not([data-floating=true]) .pose-screen { margin-top: 10px; }
+html body .app #page-capture .page-body { gap: var(--section-gap); }
+html body .app #page-capture .page-body > .panel > h2 { margin-bottom: 12px; font-size: 16px; }
+html body .app #page-interaction .page-body { gap: 14px; }
+html body .app #page-interaction #touch-grid { gap: 8px; }
+html body .app #page-interaction #touch-grid .touch-finger { background: var(--ui-fill); border-radius: 9px; }
+html body .app #page-interaction .button-row { align-items: center; margin-block: 12px; }
+@media (max-width: 700px) {
+  html body .app #page-parameters .parameter-main { padding-inline: 6px; }
+  html body .app #page-library .motion-controls .motion-fields > .motion-field { grid-template-columns: 1fr; }
+}
+
+/* Keep the outer task switcher distinct from embedded and floating views. */
+html:not([data-task-window=true]) body #task-workbench:not(.tw-offpage) { gap: 10px; }
+html:not([data-task-window=true]) body #task-workbench:not(.tw-offpage) .tw-tabbar {
+  padding: 8px; border-radius: 12px; border: 1px solid var(--ui-line); background: var(--wb-surface);
+}
+html body #task-workbench .tw-board { gap: 10px; }
+/* Don't reserve an entire empty frame when a read-only task has no view.
+   Let a mounted frame, floating pane or detached session use its original sizing. */
+html:not([data-task-window=true]) body #task-workbench:not(.tw-offpage) .tw-board
+    > .tw-pane:not([data-floating=true]):has(> .tw-pane-content:empty:not([hidden])):has(> .tw-pane-error:not([hidden])) {
+  align-self: start; max-height: 100%; overflow-y: auto;
 }
