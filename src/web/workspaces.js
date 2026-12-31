@@ -326,10 +326,28 @@
     renderPanel(w, byId);
     renderErr();
   }
+  // Never use side, display order or a serial suffix to open a task. Several
+  // independent right hands can be present and the main endpoint can change.
+  function handTask(member,state){
+    if(!state?.fresh||!member.connected||!member.serial||member.busy)return null;
+    const matches=state.tasks.filter(task=>task.kind==='hand'&&task.status==='connected'
+      &&task.endpoint_id===member.id&&task.devices?.hand===member.serial&&!task.paired_into
+      &&task.observed?.source==='sdk'&&task.observed?.stale===false&&task.observed?.hardware_active===false
+      &&task.intent?.profile_id===member.profile&&task.view?.page==='library');
+    return matches.length===1?matches[0]:null;
+  }
+  function openHand(member){
+    const tasks=window.TaskWorkspace;
+    const task=handTask(member,tasks?.snapshot());
+    if(!task||!tasks.select(task.task_id,{focus:true})){
+      sayError(new Error(lang()==='en'?'Hand task unavailable. Check the device and try again.':'未能核对这只手的任务，请检查设备后重试。'));
+    }
+  }
   function renderPanel(w, byId) {                                       // HandGroupPanel is provided separately; mount once, lazily
     const HGP = window.HandGroupPanel;
     if (panel === null && HGP && typeof HGP.mount === 'function') {
-      try { panel = HGP.mount($('.wsx-panel'), { onCommand }) || false; } catch (e) { panel = false; sayError(e); }
+      try { panel = HGP.mount($('.wsx-panel'), { onCommand, allowTasks: !taskGroup&&!embedded,
+        onParticipation: roles=>viewer?.setParticipation?.(roles) }) || false; } catch (e) { panel = false; sayError(e); }
     }
     $('.wsx-nopanel').hidden = !!panel;
     if (!panel || !w) return;
@@ -337,11 +355,11 @@
       const e = byId.get(id) || {};
       return { id, label: e.label || String(id), side: e.side, generation: e.generation,
         profile: e.profile || (e.generation && e.side ? e.generation + '_' + e.side : null),
-        serial: e.serial, connection: e.connection, connected: !!e.connected };
+        serial: e.serial, connection: e.connection, connected: !!e.connected, busy:e.busy===true };
     });
     const ps = { workspace: { id: w.id, label: w.label || String(w.id) }, members, actions: (snap && snap.actions) || [],
       run: w.run || {}, pending: starting.has(w.id), stale: !!pollErr||!!snap?.persistence_error };
-    if (!viewer && window.HandGroupView) viewer = window.HandGroupView.mount($('.wsx-views'), {onCamera: (member,camera) => act('workspace_camera',{workspace:cur().id,member,camera})});
+    if (!viewer && window.HandGroupView) viewer = window.HandGroupView.mount($('.wsx-views'), {onOpenHand:taskGroup||embedded?null:openHand,onCamera: (member,camera) => act('workspace_camera',{workspace:cur().id,member,camera})});
     if (viewer) viewer.render(ps,lang());
     const key = JSON.stringify(ps) + lang();
     if (key === panelKey) return;

@@ -6,7 +6,14 @@
   const host = document.createElement('section');
   host.id = 'pose-console';
   host.innerHTML = `<div class="pose-heading"><div><h2>MuJoCo · 姿态同步</h2><p id="pose-message">正在载入原生手部模型</p></div><span id="render-rate">画面刷新 —</span></div>
-    <div class="pose-screen" data-view-empty="true"><img id="pose-image" hidden alt="原生手部 MuJoCo 模型预览"><div id="pose-unavailable" role="status">正在载入原生手部模型</div><span id="pose-frame">正在准备画面</span></div>
+    <div class="pose-screen" data-view-empty="true"><img id="pose-image" hidden alt="原生手部 MuJoCo 模型预览"><div id="pose-unavailable" role="status">正在载入原生手部模型</div><span id="pose-frame">正在准备画面</span>
+      <div id="single-inspector" tabindex="0" role="region" hidden></div>
+    </div>
+    <div id="single-views" hidden>
+      <div id="single-tabs" role="group"><button type="button" id="single-effect"></button><button type="button" id="single-voltage"></button><button type="button" id="single-report"></button></div>
+      <label><span id="single-size-label"></span><input id="single-size" type="range" min="220" max="900" step="10" value="360"></label>
+      <button type="button" id="single-auto"></button>
+    </div>
     <div class="joint-legend"><strong>20个关节 · 点击定位</strong><span>灰：无反馈　橙：角度预览待核对　青：已核对同步</span></div>
     <div id="joint-grid"></div>
     <p id="pose-rate-note" class="rate-note"></p>
@@ -112,7 +119,10 @@
     if(ownerChanged||mappingChanged||next?.stale!==state?.stale)selectionRequest=null;
     if(ownerChanged)selectJoint(null);
     selectionOwner=identity;displayMapping=mapping;
-    state=next;serviceOffline=false;if(key===sourceScope&&!ownerChanged&&!mappingChanged)return;
+    state=next;serviceOffline=false;if(key===sourceScope&&!ownerChanged&&!mappingChanged){
+      if(singleTab!=='effect'&&viewStatus.kind==='ready'&&!payloadMatches(viewStatus.meta))paintSingle();
+      return;
+    }
     sourceScope=key;viewRevision++;viewRequest?.abort();if(decodedImage)decodedImage.src='';
     discardImage();clearJoints();viewStatus={kind:'loading',message:text('正在准备画面','Preparing view'),meta:null};renderStatus();
     // An in-flight read wakes its replacement in finally. An idle lane can start now.
@@ -158,6 +168,107 @@
     const result=await response.json();if(!response.ok||!result.ok)throw new Error(result.error||'操作未完成');
   }
   const fmt=(v,d=0)=>typeof v==='number'&&Number.isFinite(v)?v.toFixed(d):'—';
+  // Inspect only the image that passed identity, service and decoding checks.
+  // The native viewer, playback controls and hardware keepalives stay mounted.
+  function inspectSingle(tab,frame,now){
+    const {meta,started,expires}=frame;
+    const profile=demonstrationProfile(),elapsed=now-started;
+    if(!profile||frame.kind!=='ready'||!hasImage||serviceOffline||!state?.csrf||frame.service!==state.csrf||
+      !Number.isFinite(elapsed)||elapsed<0||!Number.isFinite(expires)||now>=expires||
+      meta?.ready!==true||lastImageScope!==imageScope(meta)||!payloadMatches(meta))return null;
+    const limit=Math.min(expires-now,(tab==='voltage'?2000:meta.mode==='demo'?750:400)-elapsed);
+    if(limit<=0)return null;
+    if(meta.mode==='demo'){
+      if(tab!=='report')return null;
+      const p=meta.playback,run=state.demonstration_playback?.[profile],info=window.WujiActionPicker?.previewInfo?.(p,text);
+      if(!info||!run||run.action!==p.action||run.hardware_motion!==false||run.cycles!==p.cycles||
+        run.duration_s!==p.duration_s||p.cycles&&p.elapsed_s>p.duration_s*p.cycles)return null;
+      return {ttl:limit,title:text('动作预览','Action preview'),rows:[
+        [text('动作','Action'),info.label||p.action],[text('状态','Status'),info.phase],
+        [text('本轮进度','Cycle progress'),info.percent+'%'],[text('动作时间','Motion time'),fmt(p.elapsed_s,1)+' s']
+      ]};
+    }
+    const serial=window.WujiDemonstration?.selectedHand?.();
+    if(meta.mode!=='live'||demonstrationMode()!=='feedback'||typeof serial!=='string'||!serial||
+      !Number.isSafeInteger(meta.source_seq)||meta.source_seq<0||meta.source_seq!==meta.feedback?.latest?.seq)return null;
+    if(tab==='voltage'){
+      const voltage=window.HandVoltage?.read?.(meta,{profile,connected:true,serial},elapsed);
+      if(!Number.isFinite(voltage?.ttl)||voltage.ttl<=0)return null;
+      const values=voltage.samples.map(j=>j.vbus_V);
+      return {ttl:Math.min(limit,voltage.ttl),
+        title:text('母线电压','Bus voltage')+' · '+fmt(Math.min(...values),2)+' – '+fmt(Math.max(...values),2)+' V',
+        rows:voltage.samples.map(j=>['NID '+j.nid,fmt(j.vbus_V,2)+' V'])};
+    }
+    const rows=[[text('灵巧手','Hand'),serial],[text('反馈帧','Feedback frame'),String(meta.source_seq)]];
+    if(Number.isInteger(meta.active_joints)&&meta.active_joints>=0&&meta.active_joints<=20)
+      rows.push([text('参与显示的关节','Displayed joints'),meta.active_joints+' / 20']);
+    return {ttl:limit,title:text('实机反馈','Hand feedback'),rows};
+  }
+  const singlePanel=byId('single-inspector'),singleBar=byId('single-views'),singleSize=byId('single-size');
+  const singleScreen=host.querySelector('.pose-screen');
+  let singleTab='effect',singleTimer=0,singleCustom=false,singleKey='';
+  let singleFields=[],singleTitle;
+  function paintSingle(){
+    clearTimeout(singleTimer);
+    if(singleTab==='effect')return;
+    const data=inspectSingle(singleTab,viewStatus,performance.now());
+    if(data)singleTimer=setTimeout(paintSingle,Math.ceil(data.ttl));
+    const empty=singleTab==='voltage'?(demonstrationMode()==='preview'
+      ?text('预览不含实测电压。切换到真实手并连接设备后查看。','Preview has no measured voltage. Switch to Real hand and connect a hand.')
+      :text('暂无实时电压','No fresh voltage readings'))
+      :text('暂无可核对的动作或反馈','No current playback or verified feedback');
+    const key=JSON.stringify(data?[data.title,data.rows]:empty);
+    if(key===singleKey)return;
+    singleKey=key;
+    if(!data){singleFields=[];singlePanel.textContent=empty;return;}
+    if(singleFields.length===data.rows.length){
+      if(singleTitle.textContent!==data.title)singleTitle.textContent=data.title;
+      data.rows.forEach(([label,value],i)=>{
+        const [term,detail]=singleFields[i];
+        if(term.textContent!==label)term.textContent=label;
+        if(detail.textContent!==value)detail.textContent=value;
+      });
+      return;
+    }
+    const title=document.createElement('h3'),list=document.createElement('dl');
+    singleFields=[];singleTitle=title;title.textContent=data.title;
+    for(const [name,value] of data.rows){
+      const row=document.createElement('div'),term=document.createElement('dt'),detail=document.createElement('dd');
+      term.textContent=name;detail.textContent=value;row.append(term,detail);list.append(row);
+      singleFields.push([term,detail]);
+    }
+    singlePanel.replaceChildren(title,list);
+  }
+  function selectSingle(tab){
+    singleTab=tab;
+    for(const id of ['effect','voltage','report'])byId('single-'+id).setAttribute('aria-pressed',String(id===tab));
+    singlePanel.dataset.tab=tab;singlePanel.hidden=tab==='effect';
+    singlePanel.setAttribute('aria-label',byId('single-'+tab).textContent);
+    singleKey='';singleFields=[];singlePanel.textContent='';singlePanel.scrollTop=0;
+    paintSingle();
+  }
+  for(const id of ['effect','voltage','report'])byId('single-'+id).addEventListener('click',()=>selectSingle(id));
+  for(const type of ['pointerdown','wheel','keydown'])singlePanel.addEventListener(type,e=>e.stopPropagation());
+  function singleMeasure(){
+    if(!singleCustom&&singleScreen.clientHeight&&!singleBar.hidden)singleSize.value=String(singleScreen.clientHeight);
+  }
+  singleSize.addEventListener('input',()=>{
+    singleCustom=true;
+    singleScreen.style.setProperty('--single-height',singleSize.valueAsNumber+'px');
+    singleScreen.dataset.singleSized='true';
+  });
+  byId('single-auto').addEventListener('click',()=>{
+    singleCustom=false;delete singleScreen.dataset.singleSized;
+    singleScreen.style.removeProperty('--single-height');singleMeasure();
+  });
+  new ResizeObserver(singleMeasure).observe(singleScreen);
+  function singleVisibility(show){
+    const enabled=show&&!!demonstrationProfile()&&host.dataset.floating!=='true';
+    if(singleBar.hidden===!enabled)return;
+    singleBar.hidden=!enabled;
+    if(!enabled)selectSingle('effect');
+    else singleMeasure();
+  }
   function messageText(message){
     const raw=String(message||''),value=window.WujiLocale?.notice?.(raw)??raw;if(!english())return value;
     const known={'正在载入原生手部模型':'Loading the native hand model','正在载入原生左手模型':'Loading the native left-hand model','正在载入原生右手模型':'Loading the native right-hand model',
@@ -177,7 +288,10 @@
     const meta=viewStatus.meta,image=byId('pose-image'),notice=byId('pose-unavailable'),screen=host.querySelector('.pose-screen');
     const ready=viewStatus.kind==='ready';image.hidden=!hasImage;image.classList.toggle('view-stale',hasImage&&!ready);
     screen.dataset.viewEmpty=String(!hasImage);screen.dataset.viewStatus=viewStatus.kind;
-    const message=messageText(ready?meta.message:viewStatus.message);
+    const preview=ready&&meta.mode==='demo'&&demonstrationProfile()&&demonstrationMode()==='preview'
+      ?window.WujiActionPicker?.previewInfo?.(meta.playback,text):null;
+    const message=preview?.label&&meta.message==='仿真动作预览 · '+meta.playback.label+' · '+(meta.playback.running?'播放中':'已暂停或完成')
+      ?preview.label+' · '+preview.phase:messageText(ready?meta.message:viewStatus.message);
     byId('pose-message').textContent=message;
     notice.hidden=ready;notice.textContent=message||(!ready?text('等待手部画面','Waiting for the hand view'):'');
     byId('render-rate').textContent=ready?(english()?`MuJoCo rendering ${fmt(meta.render_hz,1)} fps`:`MuJoCo 渲染 ${fmt(meta.render_hz,1)} 帧/秒`):text('画面刷新 —','Rendering —');
@@ -188,6 +302,7 @@
       meta.mode==='demo'?text('动作预览 · 非实测反馈','Action preview · Not measured feedback'):meta.source_seq==null?text('模型预览 · 未接收实机姿态','Model preview · No measured hand pose'):
       english()?`Hand feedback frame ${meta.source_seq} · Chart and pose use the same frame`:`实机反馈帧 ${meta.source_seq} · 图表与姿态使用同一帧`;
     if(virtualTeleoperation()&&state?.glove?.stream?.fresh!==true)byId('pose-frame').textContent=text('虚拟手 · 未收到手套数据','Virtual hand · No glove data received');
+    if(singleTab!=='effect')paintSingle();
   }
   function clearVisual(message,kind='error',meta=null) {
     // Stale frames belong to an exact source scope, never just a display mode.
@@ -314,7 +429,7 @@
     }
     if(performance.now()>=expires)throw frameExpired();
     if(!reuse)image.src=payload.image;
-    hasImage=true;lastImageMode=meta.mode;lastImageScope=scope;viewStatus={kind:'ready',meta};
+    hasImage=true;lastImageMode=meta.mode;lastImageScope=scope;viewStatus={kind:'ready',meta,started,expires,service};
     if(meta.mode==='demo')viewStatus.paintedAt=performance.now();
     renderStatus();
     // The dock hides both diagnostics. A floating panel still needs them.
@@ -404,6 +519,14 @@
   window.addEventListener('console-state',event=>{syncSource(event.detail);mappingForm(state);});
   window.addEventListener('console-offline',()=>{serviceOffline=true;mappingPending=false;byId('mapping-notice').textContent='';viewRevision++;viewRequest?.abort();if(decodedImage)decodedImage.src='';byId('save-mapping').disabled=true;clearVisual('本机服务连接中断');});
   function updateLabels(){
+    byId('single-tabs').setAttribute('aria-label',text('展示内容','Display'));
+    byId('single-effect').textContent=text('效果','View');
+    byId('single-voltage').textContent=text('电压','Voltage');
+    byId('single-report').textContent=text('报告','Report');
+    byId('single-size-label').textContent=text('高度','Height');
+    byId('single-auto').textContent=text('自动','Auto');
+    byId('single-auto').title=text('自动调整画面高度','Reset view height');
+    selectSingle(singleTab);
     byId('pose-rate-note').textContent=text('回报率按每个关节实际收到的数据统计。虚拟手套映射预览目标为每秒 25 帧，其他画面为每秒 20 帧。',
       'Joint rates reflect received data. Rendering targets 25 fps for virtual glove mapping and 20 fps for other views.');
     renderStatus();
@@ -416,7 +539,7 @@
   function visible(){return parentVisible&&!document.hidden&&host.getClientRects().length>0&&getComputedStyle(host).visibility!=='hidden';}
   function scheduleView(delay=0){clearTimeout(viewTimer);if(!viewPolling&&visible())viewTimer=setTimeout(pollView,delay);}
   function syncView(){
-    const next=visible();if(next===viewVisible)return;
+    const next=visible();singleVisibility(next);if(next===viewVisible)return;
     viewVisible=next;viewRevision++;clearTimeout(viewTimer);
     if(!next){viewRequest?.abort();if(decodedImage)decodedImage.src='';}
     else scheduleView();
@@ -435,6 +558,7 @@
     }
   }
   const updateVisibility=()=>queueMicrotask(()=>{if(!serviceOffline)syncSource(state);syncView();});
+  window.addEventListener('workbench-inspector',updateVisibility);
   window.addEventListener('workspace-page',updateVisibility);window.addEventListener('workbench-session-visibility',updateVisibility);
   for(const event of ['demonstration-profile','demonstration-target','demonstration-mode'])window.addEventListener(event,updateVisibility);
   window.addEventListener('hashchange',updateVisibility);window.addEventListener('resize',updateVisibility);document.addEventListener('visibilitychange',syncView);

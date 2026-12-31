@@ -25,7 +25,7 @@ from capture import require_left, serialize_frame, read_hand_mode, effort_unit, 
 from feedback_stream import drain_available
 from timing_stats import summarize_timing
 from joint_stats import JointRates
-from hardware_showcase import HardwareShowcase
+from hardware_showcase import HardwareShowcase, NIDS
 from mcap_record import NativeRecording
 
 LABELS = {'baseline', 'thumb', 'index', 'middle', 'ring', 'little', 'withdrawal'}
@@ -345,6 +345,44 @@ def display_feedback(row, confirmed, now):
     return result
 
 
+def _read_bus_voltage(joint):
+    # A missing optional display value must not block diagnostics or control.
+    try:
+        return joint.vbus_v_fb
+    except Exception:
+        return None
+
+
+def _bus_voltage_snapshot(diagnostic, now, device_id):
+    """Expose one complete diagnostic at display rate, never merge old readings.
+
+    Both timestamps refer to host receipt, not a new ADC conversion.
+    """
+    if not diagnostic or not isinstance(device_id, str) or not device_id.strip():
+        return None
+    try:
+        received = diagnostic['host_s']
+        joints = diagnostic['joints']
+        if type(received) not in (int, float) or len(joints) != len(NIDS):
+            return None
+        age_ms = (now - received) * 1000
+        if not 0 <= age_ms <= 2000:
+            return None
+        values = {}
+        for joint in joints:
+            nid, volts = joint['nid'], joint['vbus_V']
+            if (type(nid) is not int or type(volts) not in (int, float)
+                    or not math.isfinite(volts) or volts <= 0):
+                return None
+            values[nid] = volts
+        # Looking up every expected ID also rejects duplicates and unknown IDs.
+        samples = [dict(nid=nid, vbus_V=values[nid]) for nid in NIDS]
+        return dict(device_id=device_id, age_ms=age_ms,
+                    sampled_at_ms=int(time.time() * 1000 - age_ms), samples=samples)
+    except (KeyError, TypeError, ArithmeticError, ValueError, OSError):
+        return None
+
+
 def worker(address, requests, events, motion_factory=HardwareShowcase, prepared=None):
     from device_profiles import controller_profile
     if controller_profile()["generation"]=="hand1":
@@ -438,11 +476,17 @@ def worker(address, requests, events, motion_factory=HardwareShowcase, prepared=
         def emit_state(now):
             nonlocal last_emit
             if not motion.active:motion.check_probe_ready(recent[-1] if recent else None,diagnostic,now)
+            metrics = dict(host_hz=rate(recent, 'host_s'), device_hz=rate(recent, 'device_timestamp_us'),
+                           age_ms=(now-last)*1000 if recent else None)
+            if drained and recent and 0 <= metrics['age_ms'] <= 500:
+                voltage = _bus_voltage_snapshot(diagnostic, now, device_id)
+                if voltage is not None:
+                    metrics['bus_voltage'] = voltage
             events.put(dict(type='state', connection='connected' if recent else 'connecting',
                 message=('正在执行实机动作，画面跟随反馈' if motion.active else '已核对设备身份，正在接收反馈') if recent else '已连接，等待反馈',
                 latest=display_feedback(recent[-1] if recent else None,confirmed_effort,now),
                 device_id=device_id, device_version=device_version, joint_rates=joint_rates.snapshot(now),
-                metrics=dict(host_hz=rate(recent, 'host_s'), device_hz=rate(recent, 'device_timestamp_us'), age_ms=(now-last)*1000 if recent else None),
+                metrics=metrics,
                 recording=recorder.state(),hardware=dict(motion.status(),handled_lease=handled_lease)))
             last_emit = now
         def receive():
@@ -467,7 +511,7 @@ def worker(address, requests, events, motion_factory=HardwareShowcase, prepared=
                     error_description=error_info[j.error_code_current].get('desc'),
                     # Voltage and temperature are snapshots (1 Hz since FW 3.3),
                     # never used to decide freshness of a joint state or fault.
-                    current_A=j.current,vbus_V=j.vbus_v_fb,temperature_C=j.mcu_temp_c_fb,
+                    current_A=j.current,vbus_V=_read_bus_voltage(j),temperature_C=j.mcu_temp_c_fb,
                     response_pct=j.comm_response_rate_pct,bus_timeouts=j.comm_timeout_total,
                     position_limit_active=j.status_word.position_limit_active) for j in diag.joints],
                     comm={key:getattr(diag.comm,key,None) for key in ('age_ms','e2e_received','e2e_lost',
