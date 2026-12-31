@@ -103,6 +103,14 @@ def native_environment(events=(), code=0, clean=True):
 
 
 class ProfileContractTests(unittest.TestCase):
+    def test_empty_side_does_not_authorize_overwriting_a_late_model(self):
+        with native_environment() as env:
+            env.service.start_guided(SN,'left',USER,True,current_profile=profile())
+            env.query.assert_not_called()
+            marker=cli_coordination.reservation(env.folder)
+            self.assertIs(marker['replace'],False)
+            self.assertEqual(env.spawn.call_args.args[0][-1],'keep')
+
     def test_default_invalid_names_and_mismatched_identity_rejected(self):
         for value, name in [(profile('Default'),'Default'), (profile('default'),'default'),
                             ({**profile(),'is_default':True},USER), (profile('Other'),USER),
@@ -575,9 +583,30 @@ class NativeHostStartTests(unittest.TestCase):
     def test_guided_valid_user_starts_one_exact_session_after_repeat_preflight(self):
         with self.environment() as env:
             self.assertEqual(env.service.start('left',SN,profile=USER,connected=env.connected),dict(synthetic=True))
-            env.worker.start_guided.assert_called_once_with(SN,'left',USER,False,900)
+            env.worker.start_guided.assert_called_once_with(SN,'left',USER,False,900,current_profile=profile())
             env.worker.start_human.assert_not_called()
-            self.assertEqual(env.calls,[('user','list'),('user','show',USER),('user','show'),('user','show')])
+            self.assertEqual(env.calls,[('user','list'),('user','show',USER),('user','show')])
+
+    def test_private_viewer_route_reaches_only_the_calibration_worker(self):
+        with self.environment() as env:
+            route=dict(serial=SN,side='left',address='udp://192.168.21.10:50001')
+            result=env.service.start('left',SN,profile=USER,connected=dict(env.connected,calibration_route=route))
+            self.assertEqual(env.worker.start_guided.call_args.kwargs['discovery'],route)
+            self.assertNotIn('calibration_route',result)
+
+    def test_same_name_changed_model_still_requires_consent(self):
+        with self.environment() as env:
+            env.state['current']=profile(calibrated=True)
+            with self.assertRaisesRegex(ValueError,'Confirm replacement'):
+                env.service.start('left',SN,profile=USER,connected=env.connected)
+            env.spawn.assert_not_called()
+
+    def test_new_user_must_be_confirmed_after_the_switch(self):
+        with self.environment() as env:
+            env.state['current']=profile('Other')
+            env.service.start('left',SN,profile=USER,connected=env.connected)
+            self.assertEqual(env.calls[-2:],[('user','switch',USER),('user','show')])
+            self.assertEqual(env.worker.start_guided.call_args.kwargs['current_profile'],profile())
 
     def test_unknown_default_and_existing_unconfirmed_profile_do_not_spawn(self):
         for alteration in ['unknown','default','unknown_model','existing']:

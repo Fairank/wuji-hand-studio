@@ -216,7 +216,7 @@ class NativeCalibration:
         """The original Human TTY owns user selection and overwrite prompts."""
         return self._start(serial,expected_side,timeout,cancel_check=cancel_check)
 
-    def start_guided(self,serial,side,user,replace=False,timeout=900,*,cancel_check=None,discovery=None):
+    def start_guided(self,serial,side,user,replace=False,timeout=900,*,cancel_check=None,discovery=None,current_profile=None):
         from calibration_guided import validate_profile
         from calibration_identity import read_current_sdk_user
         from native_cli import json_command
@@ -227,7 +227,8 @@ class NativeCalibration:
                 except BaseException:
                     self.cancel_requested=True
                     raise
-        profile=validate_profile(json_command('user','show'),user,side,replace)
+        if current_profile is None:current_profile=json_command('user','show')
+        profile=validate_profile(current_profile,user,side,replace)
         sdk_user=read_current_sdk_user(user)
         run_id=uuid.uuid4().hex;backup=None
         if replace and profile[side+'_hand']['calibrated'] is True:
@@ -237,7 +238,9 @@ class NativeCalibration:
                 cli_version=prepare(strict=True)['version'],cancel_check=cancel_check)
         try:
             if cancel_check is not None:cancel_check()
-            return self._start(serial,side,timeout,user=user,replace=replace,sdk_user=sdk_user,cancel_check=cancel_check,
+            # Never let consent for an empty side authorize a model created
+            # after this read. The worker must see an empty side or a backup.
+            return self._start(serial,side,timeout,user=user,replace=replace and backup is not None,sdk_user=sdk_user,cancel_check=cancel_check,
                                run_id=run_id,backup=backup,discovery=discovery)
         except BaseException as error:
             if backup and self.owner.run.get('id')!=run_id:

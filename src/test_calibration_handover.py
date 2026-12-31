@@ -117,6 +117,27 @@ class HandoverTests(unittest.TestCase):
             self.assertTrue(e.viewer.snapshot()['active'])
             e.relay.close.assert_not_called()
 
+    def test_only_guided_receives_private_route_after_confirmed_viewer_release(self):
+        for mode in ('guided','terminal'):
+            with self.subTest(mode=mode),self.environment() as e:
+                route=dict(serial=SN,side='left',address='udp://192.168.21.10:50001')
+                def take(serial,side,token):
+                    self.assertEqual((serial,side,token),(SN,'left',TOKEN))
+                    self.assertFalse(coordination.reservation(e.folder))
+                    self.assertIsNone(e.viewer.native_job)
+                    return route
+                e.viewer.take_calibration_release=Mock(side_effect=take)
+                result=e.service.start(self.command(interface=mode))
+                connected=e.calibration.start.call_args.kwargs['connected']
+                if mode=='guided':
+                    e.viewer.take_calibration_release.assert_called_once()
+                    self.assertEqual(connected['calibration_route'],route)
+                else:
+                    e.viewer.take_calibration_release.assert_not_called()
+                    self.assertNotIn('calibration_route',connected)
+                self.assertNotIn('calibration_route',json.dumps(result))
+                self.assertNotIn(route['address'],json.dumps(e.service.snapshot()))
+
     def test_guided_handover_uses_exact_live_viewer_not_stale_advertisement(self):
         with self.environment() as e:
             result=e.service.start(self.command())

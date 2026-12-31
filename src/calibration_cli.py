@@ -361,7 +361,7 @@ class CalibrationCLI:
                 if cancel_check is not None:cancel_check()
                 if interface=='guided':
                     self.preflight_guided(profile,side,replace,create_profile=create_profile)
-                    current=cli_json(config,'user','show')
+                    current=None if create_profile else cli_json(config,'user','show')
                     if cancel_check is not None:cancel_check()
                     if create_profile or current.get('name')!=profile:
                         self._invalidate_metadata()
@@ -369,18 +369,22 @@ class CalibrationCLI:
                             if create_profile:cli_json(config,'user','create',profile,'--switch')
                             else:cli_json(config,'user','switch',profile)
                         finally:self._invalidate_metadata()
+                        if cancel_check is not None:cancel_check()
+                        current=cli_json(config,'user','show')
                     if cancel_check is not None:cancel_check()
                     from calibration_guided import validate_profile
-                    validate_profile(cli_json(config,'user','show'),profile,side,replace)
+                    current=validate_profile(current,profile,side,replace)
                 elif create_profile:raise ValueError('Original terminal manages its own user creation')
                 from native_calibration import NativeCalibration
                 native=NativeCalibration(self)
                 with self.lock:self.native=native
                 options=dict(cancel_check=cancel_check) if cancel_check is not None else {}
                 if interface=='terminal':return native.start_human(serial,expected_side=side,timeout=timeout_s,**options)
-                if connected.get('source')=='explicit_calibration' and isinstance(connected.get('calibration_route'),dict):
+                if isinstance(connected.get('calibration_route'),dict):
                     options['discovery']=connected['calibration_route']
-                return native.start_guided(serial,side,profile,replace,timeout_s,**options)
+                # Current user read inside this exact gate, after any switch.
+                # The independent worker still verifies user, side and consent.
+                return native.start_guided(serial,side,profile,replace,timeout_s,current_profile=current,**options)
         if side not in ('left', 'right') or not isinstance(serial, str) or not _SERIAL.fullmatch(serial):
             raise ValueError('Select a discovered glove and its hand side')
         if type(replace) is not bool or type(timeout_s) is not int or not 60 <= timeout_s <= 1800:

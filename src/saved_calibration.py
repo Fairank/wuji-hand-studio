@@ -77,7 +77,7 @@ def _revision(proof):
     return hashlib.sha256(json.dumps(_identity(proof),sort_keys=True,separators=(',',':')).encode()).hexdigest()
 
 
-def preflight_saved_profile(serial,side,profile=None,folder=None,*,json_command=None,registry=None,workspace='main',cancel_check=None):
+def preflight_saved_profile(serial,side,profile=None,folder=None,*,json_command=None,registry=None,workspace='main',cancel_check=None,wearer_verified=None):
     """Pin a real saved profile while the caller retains the original owner.
 
     The shared workflow/file gate is held by the caller. Returned paths and
@@ -92,6 +92,9 @@ def preflight_saved_profile(serial,side,profile=None,folder=None,*,json_command=
         from cli_coordination import root_folder
         folder=root_folder()/'saved-calibration'
     root=_private_directory(folder).absolute();target=root/(uuid.uuid4().hex+'.zip')
+    if wearer_verified is not None:
+        _check(cancel_check)
+        wearer_verified()
     _check(cancel_check);command('user','export',str(target));_check(cancel_check)
     archive=_archive(target,name,size)
     require_sdk_user(read_current_sdk_user(profile,registry=registry),identity,profile)

@@ -14,7 +14,7 @@ from test_viewer_entry_latency_0115 import SN,ROW,LOCAL,VERSION
 
 class DirectHandoffTests(unittest.TestCase):
     @contextmanager
-    def released(self,*,direct=True,late=False):
+    def released(self,*,direct=True,late=False,calibration=False):
         with patch.object(events,'SN',SN),patch.object(events.fixtures,'SERIAL',SN), \
                 events.ViewerTimeoutTests().session() as (v,job), \
                 patch.object(v,'_browser_url',side_effect=lambda url:url), \
@@ -44,7 +44,7 @@ class DirectHandoffTests(unittest.TestCase):
             v.thread.start()
             try:
                 self.assertTrue(running.wait(4))
-                v.stop_owned(SN,session,require_glove=False)
+                v.stop_owned(SN,session,require_glove=calibration)
                 self.assertEqual('graceful',v.state['native_release'])
                 yield v,dict(kind='glove',mode='official',serial=SN,session=session),cfg,sources
             finally:

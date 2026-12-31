@@ -116,6 +116,21 @@ class CalibrationHandover:
         return {**result,'connected':False,'device_owned':False,
                 'phase':'error' if result.get('error') else 'disconnected'}
 
+    def _idle_scope(self):
+        """A directory refresh may finish, but no owner or session may change."""
+        from connection_switch import owner
+        state=self.controller.snapshot()
+        switch=state.get('connection_switch') or {}
+        glove=state.get('glove') or {}
+        if (switch.get('busy') or switch.get('cleanup_error') or switch.get('owner_error')
+                or (state.get('calibration') or {}).get('running') or state.get('unconfirmed_devices')):
+            return None
+        try:
+            if owner(state) is not None:return None
+        except ValueError:return None
+        return (state.get('session_generation'),glove.get('session_id'),switch.get('attempt_id'),
+                (state.get('device_profile') or {}).get('id'))
+
     def begin(self,command):
         """One explicit Start works with or without this glove's live Viewer.
 
@@ -162,23 +177,44 @@ class CalibrationHandover:
             if token is not None:
                 return self.start({**command,'name':'calibration_handover','viewer_token':token,
                                    'interface':interface},_continuing=True)
+            switch=getattr(self.controller,'connection_switch',None)
+            take=getattr(viewer,'take_calibration_device',None)
+            scope=(self._idle_scope() if interface=='guided' and callable(take)
+                   and side in ('left','right') and serial.startswith('WG1') else None)
             # Pause only this Viewer object's finite read-only discovery. Wait
             # outside the CLI gate so its reader can release its own marker.
             priority=getattr(viewer,'discovery_priority',None)
             if priority is not None:pauses.enter_context(priority(timeout=20))
             self._not_cancelled()
-            switch=getattr(self.controller,'connection_switch',None)
-            if switch is not None:switch.release_for_calibration(command,cancel_check=self._not_cancelled)
+            if viewer is not self.controller.official_viz or switch is not getattr(self.controller,'connection_switch',None):
+                raise ValueError('设备任务已改变，请重新开始 / Calibration service changed')
+            released=switch.release_for_calibration(command,cancel_check=self._not_cancelled) if switch is not None else False
             self._not_cancelled()
             with gate(viewer.folder):
                 self.idle_check()
                 if reservation(viewer.folder):
                     raise ValueError('请先结束已有官方会话 / Finish the active official session first')
                 self._not_cancelled()
-                # A stale selection is refreshed only after the final explicit
-                # Start. Discovery never opens a streaming connection.
+                # Consume a verified recent observation once. A change of owner,
+                # release or missing proof always follows the fresh scan path.
+                recent=None
+                if scope is not None and released is False and self._idle_scope()==scope:
+                    candidate=take(serial,side)
+                    self._not_cancelled()
+                    if isinstance(candidate,dict) and self._idle_scope()==scope:
+                        route=candidate.get('calibration_route')
+                        if (candidate.get('source')=='official_cli' and candidate.get('kind')=='glove'
+                                and candidate.get('sn')==serial and candidate.get('side')==side
+                                and candidate.get('selectable') is True and not candidate.get('stale')
+                                and not candidate.get('address_conflicts') and isinstance(route,dict)
+                                and route.get('serial')==serial and route.get('side')==side
+                                and route.get('address') and route['address']==candidate.get('address')):
+                            recent=candidate
+                if viewer is not self.controller.official_viz or switch is not getattr(self.controller,'connection_switch',None):
+                    raise ValueError('设备任务已改变，请重新开始 / Calibration service changed')
+                self._not_cancelled()
                 scan_started=time.monotonic()
-                rows=self.controller.calibration_devices(fresh=True)
+                rows=[recent] if recent is not None else self.controller.calibration_devices(fresh=True)
                 from calibration_cli import is_glove_device
                 matches=[row for row in rows if isinstance(row,dict)
                          and (row.get('sn') or row.get('serial'))==serial and is_glove_device(row)]
@@ -196,7 +232,9 @@ class CalibrationHandover:
                 record=dict(source='explicit_calibration',serial=serial,side=side,
                             owner_pid=os.getpid(),owner_start=identity(os.getpid()),checked_at=time.time())
                 proof=getattr(viewer,'calibration_route',None)
-                if interface=='guided' and callable(proof) and matches[0].get('source')=='official_cli':
+                if recent is not None:
+                    record['calibration_route']=recent['calibration_route']
+                elif interface=='guided' and callable(proof) and matches[0].get('source')=='official_cli':
                     route=proof(serial,side,scan_started)
                     if isinstance(route,dict) and route.get('address')==matches[0].get('address'):
                         record['calibration_route']=route
@@ -276,6 +314,12 @@ class CalibrationHandover:
                 self._not_cancelled()
                 # Only a server-created exact record reaches start. The HTTP
                 # calibration_start route never accepts this from a browser.
+                take=getattr(viewer,'take_calibration_release',None)
+                if interface=='guided' and callable(take):
+                    route=take(serial,side,token)
+                    self._not_cancelled()
+                    if isinstance(route,dict) and route.get('serial')==serial and route.get('side')==side:
+                        record={**record,'calibration_route':route}
                 state=self.controller.calibration.start(side,serial,replace,
                     interface=interface,connected=record,profile=profile,create_profile=create_profile,
                     cancel_check=self._not_cancelled)

@@ -38,6 +38,42 @@ class BeginTests(unittest.TestCase):
             self.assertFalse(result['calibration_connection']['busy'])
             e.job.terminate_and_wait.assert_not_called();e.recover.assert_not_called()
 
+    def test_recent_exact_route_avoids_only_idle_guided_scan(self):
+        serial='WG1_SYNTHETIC'
+        address='udp://192.168.21.10:50001'
+        route=dict(serial=serial,side='left',address=address)
+        device=dict(sn=serial,serial=serial,source='official_cli',kind='glove',model='Wuji Glove 1',
+                    selectable=True,side='left',address=address,calibration_route=route)
+        for case in ('idle','expired','released','new_session','late','changed_side','wrong_sn','terminal','cancelled'):
+            with self.subTest(case=case),self.environment([dict(sn=serial,model='Wuji Glove 1',side='left')]) as e:
+                def release(*args,**kwargs):
+                    if case=='new_session':e.base['session_generation']=42
+                    return case=='released'
+                e.controller.connection_switch=Mock(release_for_calibration=Mock(side_effect=release))
+                def take(*args):
+                    if case=='cancelled':e.service._cancel=True
+                    if case=='late':e.base['glove']['session_id']=77
+                    if case=='expired':return None
+                    if case=='changed_side':return dict(device,calibration_route=dict(route,side='right'))
+                    if case=='wrong_sn':return dict(device,calibration_route=dict(route,serial='WG1_OTHER'))
+                    return device
+                e.viewer.take_calibration_device=Mock(side_effect=take)
+                cmd=dict(self.command(),serial=serial,interface='terminal' if case=='terminal' else 'guided')
+                if case=='cancelled':
+                    with self.assertRaisesRegex(ValueError,'cancelled'):e.service.begin(cmd)
+                    e.calibration.start.assert_not_called()
+                    continue
+                e.service.begin(cmd)
+                receipt=e.calibration.start.call_args.kwargs['connected']
+                if case=='idle':
+                    e.viewer.take_calibration_device.assert_called_once_with(serial,'left')
+                    e.controller.calibration_devices.assert_not_called()
+                    self.assertEqual(receipt['calibration_route'],route)
+                else:
+                    if case in ('released','new_session','terminal'):e.viewer.take_calibration_device.assert_not_called()
+                    e.controller.calibration_devices.assert_called_once_with(fresh=True)
+                    self.assertNotIn('calibration_route',receipt)
+
     def test_same_viewer_uses_original_exact_owned_release(self):
         with fixture.HandoverTests().environment() as e:
             result=e.service.begin(self.command())

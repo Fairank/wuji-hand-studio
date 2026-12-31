@@ -242,7 +242,7 @@ class GloveBridge:
             return self.action(dict(name='glove_disconnect'))
 
     def prefetch_release(self):
-        """Overlap the normal catalog read with native discovery, never start an SDK."""
+        """Overlap the normal catalog read with wearer export or discovery, never start an SDK."""
         from concurrent.futures import Future
         from sdk_release import resolve_release
         with self.lock:
@@ -466,6 +466,31 @@ class GloveBridge:
         """A private locator was delivered to this exact compatible worker."""
         with self.lock:
             return bool(session==self.session and self._selected_route_active and self._selected_route==route)
+
+    def viewer_endpoint(self,source):
+        """Read the exact live, preview-only UDP link before its normal shutdown."""
+        with self.lock:
+            if (self.session!=source['session'] or not self.busy or self.stopping or self.lease
+                    or self._unpair_pending or self._hand_prepare is not None
+                    or self._follow_unconfirmed or self._open_pending or self._cleanup_error):return None
+            s=self.snapshot()
+            if (s['connection']!='receiving' or s.get('glove_serial')!=source['serial']
+                    or s.get('profile')!=source['profile'] or (s.get('user') or {}).get('user_id')!=source['user_id']
+                    or not s['stream']['fresh'] or (s.get('hardware') or {}).get('active',False) is not False
+                    or s.get('hand_unpairing')
+                    or (s.get('feedback') or {}).get('device_id')):return None
+            route=(self._continuation or {}).get('glove_route')
+            if not route and self._selected_route_active:route=self._selected_route
+            link=getattr(self.client,'_glove_link',None)
+            if not route or not link or not link.setting:return None
+            from calibration_transport import validate_glove_route
+            try:
+                address=validate_glove_route(route,source['serial'])['address']
+                if not link.setting.startswith(source['serial']+'|'+address+'|'):return None
+                host,port=link._socket.getpeername()
+                if address!=f'{host}:{port}' or port!=50001:return None
+                return address,link._socket.getsockname()[0]
+            except (AttributeError,OSError,ValueError):return None
 
     def _send_open(self,command):
         # Bind an acquired-but-not-yet-published candidate to this exact command
@@ -729,11 +754,28 @@ class GloveBridge:
         with self.lock:
             continuation=copy.deepcopy(self._continuation);session=self.session
             selected_route=copy.deepcopy(self._selected_route)
+        def cancelled_before_dispatch():
+            # A lookup or managed controller check may outlive this exact
+            # intent. Its finally block must still close any owned transport.
+            with self.lock:
+                if session!=self.session:return True
+                if not self.stopping:return False
+                if self.state.get('connection')=='connecting':
+                    self.state.update(connection='disconnected',message='')
+                return True
         try:
             from sdk_release import MAX_AGE,resolve_release,requirement,select_wheel
             from sdk_runtime import verify_proof
+            from concurrent.futures import Future,wait
             resolve=self.release_resolver or resolve_release
+            # Leave the shared catalog reader alone when cancelling its waiter.
+            if isinstance(pending_release,Future):
+                while not pending_release.done():
+                    if cancelled_before_dispatch():return
+                    wait([pending_release],timeout=.08)
+            if cancelled_before_dispatch():return
             release=resolve() if pending_release is None else pending_release.result()
+            if cancelled_before_dispatch():return
             # A valid local entry can expire during device discovery. Only
             # refresh that case, not a rejected or failed directory read.
             stamp=release.get('checked_at') if isinstance(release,dict) else None
@@ -741,14 +783,16 @@ class GloveBridge:
                 release=resolve()
             expected=requirement(release)
             with self.lock:
-                if session!=self.session:raise ValueError('Teleoperation session changed')
+                if cancelled_before_dispatch():return
                 self._sdk_release=dict(expected,offline=release.get('offline') is True)
             client=self.factory()
+            if cancelled_before_dispatch():return
             route=continuation.get('glove_route') if continuation else selected_route
             if route is not None:
                 from managed_runtime import WslController
                 if isinstance(client,WslController):
                     client.prepare_glove_link(route)
+                    if cancelled_before_dispatch():return
             stdin,stdout,stderr=client.exec_command(client.agent_command,timeout=25)
             def drain():
                 try:

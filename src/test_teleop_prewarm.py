@@ -13,6 +13,103 @@ from glove_bridge import GloveBridge
 
 
 class SdkPrefetchTests(unittest.TestCase):
+    def test_after_wearer_check_catalog_overlaps_export_and_direct_start(self):
+        from test_saved_profile_controller_0264 import SavedControllerTests
+        from test_saved_calibration_0264 import SavedCalibrationTests
+        import saved_calibration
+        fixture=SavedControllerTests()
+        identity=saved_calibration.read_current_sdk_user
+        with fixture.environment() as env,SavedCalibrationTests().environment() as wearer:
+            for key,value in [('platform','win32'),('frozen',True)]:
+                self.enterContext(patch.object(runtime.sys,key,value,create=True))
+            self.enterContext(patch('bridge_config.load_config',return_value={'mode':'wsl'}))
+            self.enterContext(patch('official_device_discovery.use_native',return_value=True))
+            self.enterContext(patch('managed_runtime.warm_for_teleoperation'))
+            self.enterContext(patch('connection_switch.owner',return_value=None))
+            self.enterContext(patch('saved_calibration.read_current_sdk_user',
+                side_effect=lambda name,**kw:identity(name,registry=wearer.registry)))
+            self.enterContext(patch('saved_calibration._command',return_value=wearer.cli))
+            c=env.c
+            c.factory=vm_client;c.snapshot=Mock(return_value={})
+            c.official_viz=SimpleNamespace(folder=wearer.root/'cli',take_entry_device=Mock(return_value=dict(
+                sn=env.proof['serial'],device_type='wuji_glove',handedness='right',address='udp://192.0.2.44:50001')))
+            lookups=[]
+            pending=object()
+            env.bridge.prefetch_release=Mock(side_effect=lambda:lookups.append(len(wearer.calls)) or pending)
+            env.bridge.start_calibrated=Mock(return_value=11)
+            env.proof=c._saved_profile_preflight(env.proof['serial'],'right','Alice')
+            self.assertEqual(lookups,[1])
+            self.assertEqual(len(wearer.calls),3)
+            env.bridge.start_calibrated.assert_not_called()
+            fixture.start(env)
+            c.calibration_devices.assert_not_called()
+            self.assertIs(env.bridge.start_calibrated.call_args.kwargs['pending_release'],pending)
+            env.bridge.prefetch_release.assert_called_once()
+
+    def test_cancel_during_lookup_never_starts_controller_or_transport(self):
+        factory=Mock(side_effect=ValueError('unexpected controller'))
+        bridge=GloveBridge(factory)
+        def lookup():
+            bridge.stopping=True
+            return {'checked_at':1}
+        with patch('sdk_release.requirement',return_value={}),patch('sdk_release.resolve_release') as resolve:
+            bridge.run(SimpleNamespace(result=lookup))
+            resolve.assert_not_called()
+        factory.assert_not_called()
+
+    def test_cancel_during_controller_check_never_opens_transport(self):
+        client=Mock()
+        def factory():
+            bridge.stopping=True
+            return client
+        bridge=GloveBridge(factory,release_resolver=Mock(return_value={}))
+        with patch('sdk_release.requirement',return_value={}):bridge.run()
+        client.exec_command.assert_not_called()
+        client.close.assert_called_once()
+
+    def test_cancel_does_not_wait_for_unowned_catalog_reply(self):
+        from concurrent.futures import Future
+        reply=Future()
+        bridge=GloveBridge(Mock(side_effect=ValueError('controller should not start')))
+        bridge._begin_session(pending_release=reply)
+        try:
+            bridge.disconnect_session(bridge.session,pending_only=True)
+            bridge.thread.join(1)
+            self.assertFalse(bridge.thread.is_alive())
+            self.assertFalse(reply.done())
+            bridge._require_previous_cleanup()
+        finally:
+            reply.set_exception(ValueError('late network error'))
+            bridge.thread.join(2)
+        bridge.factory.assert_not_called()
+
+    def test_explicit_continuation_prefetches_before_scan_and_rechecks_cancellation(self):
+        from calibrated_teleoperation import CalibratedTeleoperation
+        self.enterContext(patch.object(runtime.sys,'platform','win32'))
+        self.enterContext(patch.object(runtime.sys,'frozen',True,create=True))
+        self.enterContext(patch('bridge_config.load_config',return_value={'mode':'wsl'}))
+        self.enterContext(patch('official_device_discovery.use_host_cli',return_value=True))
+        for cancel in (False,True):
+            events=[];pending=object()
+            continuation=CalibratedTeleoperation(Mock(),Mock(),Mock(),Mock(),Mock(),Mock())
+            continuation.state.update(run_id='a'*32,attempt_id='b'*32)
+            def discover(**kw):
+                events.append('discover')
+                if cancel:continuation.state.update(attempt_id='c'*32)
+                return []
+            c=SimpleNamespace(factory=vm_client,calibrated_teleoperation=continuation,calibration_devices=discover,
+                connection_switch=SimpleNamespace(_config=Mock(return_value='config')),
+                glove=SimpleNamespace(prefetch_release=Mock(side_effect=lambda:events.append('lookup') or pending),
+                    start_calibrated=Mock(return_value=12)),_continuation_profile='hand2_right',sdk_session_configs={})
+            bundle=dict(serial='WG1_SYNTHETIC',source_run_id='a'*32)
+            if cancel:
+                with self.assertRaises(ValueError):Controller._start_calibrated_session(c,bundle)
+                c.glove.start_calibrated.assert_not_called()
+            else:
+                self.assertEqual(Controller._start_calibrated_session(c,bundle),12)
+                self.assertIs(c.glove.start_calibrated.call_args.kwargs['pending_release'],pending)
+            self.assertEqual(events,['lookup','discover'])
+
     def test_saved_profile_passes_the_same_lookup_across_required_fresh_scan(self):
         from test_saved_profile_controller_0264 import SavedControllerTests
         fixture=SavedControllerTests()

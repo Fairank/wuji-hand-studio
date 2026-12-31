@@ -224,8 +224,13 @@ class Controller:
         # glove endpoint; the SDK still checks its serial/side before use.
         from bridge_config import load_config
         from official_device_discovery import use_host_cli
-        if use_host_cli(load_config()):
+        host_config=load_config()
+        startup={}
+        if use_host_cli(host_config):
             from calibration_transport import route_from_discovery
+            if (getattr(self,'factory',None) is vm_client and host_config.get('mode')=='wsl'
+                    and sys.platform=='win32' and getattr(sys,'frozen',False)):
+                startup['pending_release']=self.glove.prefetch_release()
             route=route_from_discovery(self.calibration_devices(fresh=True),bundle['serial'])
             if route is not None:bundle={**bundle,'glove_route':route}
         def ready(receipt):
@@ -234,8 +239,9 @@ class Controller:
             # and by the Bridge around its final open dispatch.
             with guard():pass
             return self._continuation_model_ready(receipt,_open_guard=guard)
+        with guard():pass
         Controller._retire_sdk_session_config(self)
-        session=self.glove.start_calibrated(bundle,ready,expected_profile=self._continuation_profile,open_guard=guard)
+        session=self.glove.start_calibrated(bundle,ready,expected_profile=self._continuation_profile,open_guard=guard,**startup)
         self.sdk_session_configs[session]=config
         return session
 
@@ -286,10 +292,23 @@ class Controller:
             if marker and not (source and source['mode']=='official' and marker.get('kind')=='viz' and marker.get('token')==source['session']):
                 raise ValueError('Another device task owns the official profile')
             self._warm_teleoperation_runtime(route)
+            # Read the SDK catalog while the exact wearer is being exported.
+            # No client, device or profile import starts on this thread.
+            pending=None
+            def lookup():
+                nonlocal pending
+                pending=self.glove.prefetch_release()
+            options={}
+            if (getattr(self,'factory',None) is vm_client and route.get('mode')=='wsl'
+                    and sys.platform=='win32' and getattr(sys,'frozen',False)):
+                options['wearer_verified']=lookup
             proof=preflight_saved_profile(serial,side,profile,folder=self.reports.parent/'saved_profile_transfer',
-                workspace=os.environ.get('WUJI_FLEET_ID') or 'main',cancel_check=check)
+                workspace=os.environ.get('WUJI_FLEET_ID') or 'main',cancel_check=check,**options)
             check()
             if owner(self.snapshot())!=source:raise ValueError('Device owner changed during saved-profile preflight')
+            if pending is not None:
+                with self.lock:
+                    self._saved_catalog=(attempt,config,proof['transfer_id'],pending)
             return proof
 
     def _prepare_saved_profile(self,proof,*,cancel_check=None):
@@ -324,6 +343,11 @@ class Controller:
         if use_native(controller_route):
             from calibration_transport import route_from_discovery
             check()
+            with self.lock:
+                lookup=getattr(self,'_saved_catalog',None)
+                if lookup and lookup[:3]==(attempt,config,proof['transfer_id']):
+                    self._saved_catalog=None
+                    startup['pending_release']=lookup[3]
             recent=getattr(getattr(self,'official_viz',None),'take_entry_device',None)
             row=(recent(proof['serial'],glove_side=proof['side'])
                  if scope.get('source') is None and callable(recent) else None)
@@ -337,9 +361,8 @@ class Controller:
                     released=handover(source,proof['serial'],proof['side'],controller_route)
                     if released is not None:route,guard_link=released
             if route is None:
-                # Only a committed handover needing a fresh scan has useful
-                # overlap. Keep this lookup local to this exact SDK start.
-                if (getattr(self,'factory',None) is vm_client and controller_route.get('mode')=='wsl'
+                # Retain scan overlap for callers without an earlier lookup.
+                if (not startup and getattr(self,'factory',None) is vm_client and controller_route.get('mode')=='wsl'
                         and sys.platform=='win32' and getattr(sys,'frozen',False)):
                     startup['pending_release']=self.glove.prefetch_release()
                 route=route_from_discovery(self.calibration_devices(fresh=True),proof['serial'])

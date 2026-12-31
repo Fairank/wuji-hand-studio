@@ -994,10 +994,19 @@ class ConnectionSwitch:
                 self._check_mapping(target)
                 if context_digest(self.controller.snapshot())!=command['expected_owner']:raise ValueError('Device owner changed during preflight')
                 self._check_cancel()
-            if (target['mode']=='teleoperation' and not attach and '_saved_profile' not in target
-                    and source and source['mode']=='official'):
+            # Only an explicit new SDK target may wake the managed runtime.
+            # This is a no-op in the guest, never a hardware/SDK connection.
+            if (target['mode'] in ('teleoperation','hand') and not attach
+                    and '_saved_profile' not in target and not retry):
                 wake=getattr(self.controller,'_warm_teleoperation_runtime',None)
                 if callable(wake):wake(load_config())
+            sdk_return=None
+            if (target['mode']=='official' and source and source['mode']=='teleoperation'
+                    and source['serial']==target['serial']
+                    and (state.get('glove') or {}).get('controller_config')==self._config()):
+                capture=getattr(self.controller.official_viz,'capture_sdk_return',None)
+                if callable(capture):sdk_return=capture(source,self.controller.glove)
+                self._check_cancel()
             if (source and source['mode']=='teleoperation'
                     and (state.get('glove') or {}).get('controller_config')==self._config()):
                 self.resume={k:source[k] for k in ('serial','profile','user_id')}
@@ -1036,7 +1045,10 @@ class ConnectionSwitch:
                     if self.deadline-self.clock()<20:raise ValueError('Switch cleanup used its time budget; find devices again before retrying')
                     viewer=self.controller.official_viz
                     recent=getattr(viewer,'take_entry_device',None)
-                    if source is not None or not callable(recent) or not isinstance(recent(target['serial']),dict):
+                    returning=False
+                    if sdk_return and stopped:
+                        returning=discovery_scope.enter_context(viewer.sdk_return(sdk_return,source))
+                    if not returning and (source is not None or not callable(recent) or not isinstance(recent(target['serial']),dict)):
                         viewer.discover_inline()
                     self._check_cancel()
                     self.controller.action(dict(name='official_viz_start',serial=target['serial'],theme=target.get('theme','light')))

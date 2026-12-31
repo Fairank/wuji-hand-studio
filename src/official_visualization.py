@@ -23,6 +23,16 @@ def _backend(config):
     return 'windows_native' if native_network(config) else 'linux_controller'
 
 
+def _one_endpoint(device):
+    """The Windows SDK omits the CLI udp:// prefix. Preserve the port."""
+    addresses=device['addresses']
+    if len(addresses)==1:return True
+    if not addresses or device['kind']!='glove':return False
+    from zenoh_route import strip_udp_prefix
+    endpoints={strip_udp_prefix(address) for address in addresses}
+    return len(endpoints)==1 and next(iter(endpoints)).endswith(':50001')
+
+
 def _unique_fields(pairs):
     fields={}
     for key,value in pairs:
@@ -129,6 +139,9 @@ class OfficialVisualization:
         self.observation_network=self.scan_network=None
         self._viewer_observation=None
         self._direct_session=self._released_glove=None
+        self._release_for_calibration=False
+        self._return_scope=threading.local()
+        self._return_route=None
         self.scan_pauses=0
         self.state=dict(supported=sys.platform=='win32' or sys.platform.startswith('linux'),busy=False,active=False,phase='idle',device=None,devices=[],scanning=False,scan_cleanup_required=False,scanned_at=None,scan_completed_at=None,network_revision=None,sdk_devices=[],sdk_scanned_at=None,sdk_error=None,viewer_url=None,cli_version=None,error=None,logs=[],started_at=None,stream_freshness='not_reported',zero_on_start=False)
         self.state['network_notice']=None
@@ -446,7 +459,7 @@ class OfficialVisualization:
                                     and not any(row.get('sdk_identity_conflict') for row in retained)):
                                 info=normalize_devices(devices+retained,source='official_cli',observed_at=native_seen)
                                 if (not info['conflicts'] and not info['rejected'] and len(info['devices'])==len(devices)
-                                        and all(not r.get('address_conflicts') and len(r['addresses'])==1 for r in info['devices'])):
+                                        and all(not r.get('address_conflicts') and _one_endpoint(r) for r in info['devices'])):
                                     yielded_entry=(native_seen,entry_observed,devices)
                     raise
                 except Exception as error:
@@ -535,8 +548,8 @@ class OfficialVisualization:
     def take_entry_device(self,serial,*,glove_side=None):
         """Consume one recent Windows inventory result for a new preview.
 
-        Never use this after releasing an owner, for calibration, or for a
-        firmware action. The Viewer and SDK still verify the connected serial.
+        Never use this after releasing an owner or for firmware. Calibration
+        additionally requires the direct route and the worker's identity reads.
         """
         from bridge_config import load_config
         from device_inventory import normalize_devices
@@ -565,14 +578,14 @@ class OfficialVisualization:
             if glove_side is not None and (device['kind']!='glove' or device['side']!=glove_side):return None
             return device
 
-    def _viewer_route(self,serial,version,config):
-        """Only a recent, unambiguous CLI observation may skip a second CLI scan."""
+    def _viewer_route(self,serial,version,config,*,live=None):
+        """Require fresh discovery or a current SDK stream on that exact socket."""
         stamp=self._viewer_observation
         s=self.state
         if (version!='2026.12.21' or not serial.startswith('WG1') or not stamp
                 or s.get('backend')!='windows_native' or s.get('scanned_at')!=stamp[0]
                 or s.get('error') or s.get('scanning') or s.get('scan_cleanup_required')
-                or not 0<=time.time()-stamp[0]<8 or not 0<=monotonic()-stamp[1]<8
+                or (live is None and (not 0<=time.time()-stamp[0]<8 or not 0<=monotonic()-stamp[1]<8))
                 or self.observation_config!=config or not self.observation_network
                 or self.observation_network!=self._network_revision(config,refresh=True)):
             return None
@@ -581,7 +594,8 @@ class OfficialVisualization:
         from glove_windows_link import _sources
         rows=s['devices']
         if len(rows)>512:return None
-        info=normalize_devices(rows,source='official_cli',observed_at=stamp[0],ttl=8)
+        info=normalize_devices(rows,source='official_cli',observed_at=stamp[0],
+                               now=stamp[0] if live is not None else None,ttl=8)
         if info['conflicts'] or info['rejected'] or len(rows)!=len(info['devices']):return None
         device=next((row for row in info['devices'] if row['sn']==serial),None)
         raw=next((row for row in rows if row.get('sn')==serial),None)
@@ -597,7 +611,71 @@ class OfficialVisualization:
             if port!='50001':return None
             local,=_sources(host)
         except (OSError,ValueError,AttributeError):return None
+        if live is not None and live!=(route['address'],local):return None
         return dict(serial=serial,side=device['side'],address=raw['address'],local=local,seen=stamp[0],tick=stamp[1])
+
+    def capture_sdk_return(self,source,bridge):
+        """Capture a private endpoint, never an SDK handle or a new scan timestamp."""
+        from bridge_config import load_config
+        config=load_config()
+        if not native_network(config) or not source['serial'].startswith('WG1'):return None
+        read=getattr(bridge,'viewer_endpoint',None)
+        if not callable(read):return None
+        wall,tick=time.time(),monotonic()
+        live=read(source)
+        if not live:return None
+        from native_cli import current_info
+        try:
+            if current_info().get('version')!='2026.12.21':return None
+        except (OSError,ValueError,RuntimeError):return None
+        with self.lock:
+            if self.state.get('sdk_error') or self.state.get('viewer_error'):return None
+            route=self._viewer_route(source['serial'],'2026.12.21',config,live=live)
+            if not route or source['profile'].rsplit('_',1)[-1]!=route['side']:return None
+            return dict(source=dict(source),config=config,network=self.observation_network,
+                        route=dict(route,directory_seen=route['seen'],seen=wall,tick=tick))
+
+    @contextmanager
+    def sdk_return(self,proof,source):
+        """Scope a verified SDK-to-Viewer handoff to one synchronous Start."""
+        from bridge_config import load_config
+        route=None
+        if proof and proof['source']==source and proof['config']==load_config():
+            with self.lock:
+                r=proof['route']
+                endpoint=(r['address'].removeprefix('udp://'),r['local'])
+                current=self._viewer_route(source['serial'],'2026.12.21',proof['config'],live=endpoint)
+                if (current and current['side']==r['side'] and current['seen']==r['directory_seen']
+                        and self.observation_network==proof['network'] and not self.token and not self.scan_token
+                        and self.state['phase']=='idle' and not self.state['busy'] and not self.state['active']
+                        and not self.state.get('sdk_error') and not self.state.get('viewer_error')
+                        and _viewer_selector(source['serial'],'2026.12.21',r)[0]=='--address'):
+                    route=r
+        self._return_scope.route=route
+        try:yield route is not None
+        finally:self._return_scope.route=None
+
+    def take_calibration_device(self,serial,side):
+        """A completed, single-use inventory read can replace the inline scan."""
+        from bridge_config import load_config
+        from device_inventory import normalize_devices
+        with self.lock:
+            if side not in ('left','right'):return None
+            device=self.take_entry_device(serial,glove_side=side)
+            if not device:return None
+            # Secondary sources must not disagree with the selected glove.
+            s=self.state
+            rows=s['devices']+s.get('sdk_devices',[])+s.get('host_devices',[])
+            if len(rows)>512 or any(not isinstance(r,dict) or r.get('sdk_identity_conflict') for r in rows):
+                return None
+            info=normalize_devices(rows,source='official_cli',observed_at=s['scanned_at'],ttl=8)
+            candidate=next((d for d in info['devices'] if d['sn']==serial),None)
+            if (info['conflicts'] or info['rejected'] or not candidate or not candidate['selectable']
+                    or candidate.get('address_conflicts') or not _one_endpoint(candidate)
+                    or candidate['side']!=side or candidate['kind']!='glove'):return None
+            route=self._viewer_route(serial,'2026.12.21',load_config())
+            if route and route['side']==side and route['address']==device['address']:
+                return {**device,'calibration_route':route}
 
     def calibration_route(self,serial,side,scan_started):
         """Only the inline scan committed by this explicit calibration request."""
@@ -611,16 +689,25 @@ class OfficialVisualization:
             route=self._viewer_route(serial,'2026.12.21',load_config())
             if route and route['side']==side and route['seen']==s.get('scanned_at'):return route
 
+    def take_calibration_release(self,serial,side,token):
+        from bridge_config import load_config
+        source=dict(mode='official',kind='glove',serial=serial,session=token)
+        return self._released_route(source,serial,side,load_config(),calibration=True)
+
     def take_released_glove(self,source,serial,side,config):
+        return self._released_route(source,serial,side,config,calibration=False)
+
+    def _released_route(self,source,serial,side,config,*,calibration):
         """Transfer a confirmed live Viewer endpoint once, never a directory guess.
 
-        Only used for the very same glove's read-only preview. The controller
-        still reads the serial and hand side again before accepting SDK data.
+        A preview and a calibration may never consume each other's receipt.
+        Both consumers still verify identity and side before accepting data.
         """
         with self.lock:
             proof,self._released_glove=self._released_glove,None
-            if not proof or not isinstance(source,dict):return None
+            if not proof or self._release_for_calibration!=calibration or not isinstance(source,dict):return None
             token,route,network,stopped=proof
+            directory_stamp=route.get('directory_seen',route['seen'])
             s=self.state
             age=time.time()-route['seen']
             elapsed=monotonic()-route['tick']
@@ -633,7 +720,7 @@ class OfficialVisualization:
                     or s.get('backend')!='windows_native' or s.get('cli_version')!='2026.12.21'
                     or any(s.get(k) for k in ('busy','active','scanning','error','sdk_error','viewer_error','scan_cleanup_required'))
                     or self.token or self.scan_token or self.process or self.native_job or self.transport
-                    or s.get('scanned_at')!=route['seen'] or not network or self.observation_network!=network
+                    or s.get('scanned_at')!=directory_stamp or not network or self.observation_network!=network
                     or self.observation_config!=config or not native_network(config)
                     or self._network_revision(config,refresh=True)!=network):return None
             reported=s.get('reported_device') or {}
@@ -653,7 +740,8 @@ class OfficialVisualization:
                             _sources(host)!={route['local']}):
                         raise ValueError('接入时网口已改变，请重新查找 / Glove link changed during handover')
             except (OSError,ValueError,AttributeError):return None
-            if max(age,elapsed)<30:return value,guard_link
+            if calibration and max(age,elapsed)<8:return dict(route)
+            if not calibration and max(age,elapsed)<30:return value,guard_link
             reported=copy.deepcopy(reported)
         # A long preview has outlived discovery. Use its just-released socket
         # endpoint only for a fresh read, under the switch's CLI gate and
@@ -668,10 +756,14 @@ class OfficialVisualization:
             if (not 0<=monotonic()-stopped<4 or self.token or self.scan_token or self.process
                     or self.native_job or self.transport or self._released_glove or self._direct_session
                     or self.state is not s or s.get('phase')!='idle' or s.get('native_release')!='graceful'
-                    or s.get('scanned_at')!=route['seen'] or self.observation_network!=network
+                    or s.get('scanned_at')!=directory_stamp or self.observation_network!=network
                     or self.observation_config!=config or s.get('reported_device')!=reported
                     or any(s.get(k) for k in ('busy','active','scanning','error','sdk_error','viewer_error','scan_cleanup_required'))):
                 return None
+        if calibration:
+            # Only this confirmed direct read gets a new clock. The public
+            # inventory retains its original age and is never republished.
+            return dict(route,seen=time.time(),tick=monotonic())
         return value,guard_link
 
     def discover_inline(self):
@@ -707,17 +799,24 @@ class OfficialVisualization:
                     if mac and self.observation_config!=config:
                         raise ValueError('Mac CLI configuration changed; find devices again')
                     scanned=self.state.get('scanned_at')
-                    if (type(scanned) not in (int,float) or not 0<=time.time()-scanned<=30 or self.state.get('error')):
+                    returning=getattr(self._return_scope,'route',None)
+                    self._return_scope.route=None
+                    if returning and (returning['directory_seen']!=scanned or self.observation_config!=config
+                            or _viewer_selector(serial,'2026.12.21',returning)[0]!='--address'):
+                        raise ValueError('接入时网口已改变，请重新查找 / Glove link changed during handover')
+                    if (type(scanned) not in (int,float) or not returning and not 0<=time.time()-scanned<=30 or self.state.get('error')):
                         raise ValueError('请重新查找设备后再打开画面 / Find devices again before starting the Viewer')
                     found=next((x for x in self.state['devices'] if (x.get('sn') or x.get('serial'))==serial),None)
                     if not found:raise ValueError('请先扫描并选择实际设备 / Scan and select a discovered device first')
                     from device_inventory import normalize_devices
-                    normalized=normalize_devices(self.state['devices'],source='official_cli',observed_at=scanned)
+                    normalized=normalize_devices(self.state['devices'],source='official_cli',observed_at=scanned,
+                                                 now=scanned if returning else None)
                     selected=next((row for row in normalized['devices'] if row['sn']==serial and row['selectable']),None)
                     if selected is None:raise ValueError('设备类型未知或身份冲突，请重新发现 / Device type is unknown or conflicting; rescan')
                     kind=' '.join(str(found.get(k,'')) for k in ('model','type','device_type','device_name')).lower()
                     if serial.startswith('WH1') or ('hand' in kind and '2' not in kind and not serial.startswith('WH2')):raise ValueError('官方 viz 当前支持 Hand 2 和 Glove / Official viz supports Hand 2 and Glove')
                     self.token=token;self.config=config
+                    self._return_route=(token,returning) if returning else None
                     self._entry_observation=None
                     self._direct_session=self._released_glove=None
                     self.native_stop.clear()
@@ -833,6 +932,12 @@ class OfficialVisualization:
                         or not marker.get('start') or marker['start']!=identity(os.getpid())):
                     raise ValueError('Mac Viewer ownership changed')
                 route=None if mac else self._viewer_route(serial,component['version'],self.config)
+                prior,self._return_route=self._return_route,None
+                if prior and prior[0]==token:
+                    if (self.observation_network!=self._network_revision(self.config,refresh=True)
+                            or _viewer_selector(serial,component['version'],prior[1])[0]!='--address'):
+                        raise ValueError('手套连接已变化，请重新查找 / Glove route changed')
+                    route=prior[1]
                 marker.pop('viewer_route',None)
                 if route:marker['viewer_route']=route
                 marker['cli_version']=component['version'];atomic(self.folder/'session.json',marker)
@@ -1083,8 +1188,9 @@ class OfficialVisualization:
                 raise ValueError('画面会话释放尚未确认，未开始标定 / Viewer release is unconfirmed; calibration has not started')
             proof,self._direct_session=self._direct_session,None
             self._released_glove=None
-            if (not require_glove and proof and proof[0]==session_id and proof[1]['serial']==serial
+            if (proof and proof[0]==session_id and proof[1]['serial']==serial
                     and self.state.get('native_release')=='graceful' and self.native_cancel_sent):
+                self._release_for_calibration=require_glove
                 self._released_glove=(*proof,monotonic())
         return result
 

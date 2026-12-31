@@ -2,7 +2,7 @@
 
 [English](#english) · [Mac 构建与安装](docs/MACOS.md) · [Linux 安装 / Installation](docs/LINUX.md) · [Ubuntu CLI 操作指南](docs/UBUNTU_CLI_QUICKSTART_ZH.md) · [更新记录 / Changelog](docs/CHANGELOG.md)
 
-**源码版 0.2.115** · 在设备页选中手套，点“接入遥操作”打开预览。切页保留同一只手套的连接，实机跟随需单独启动。控制端可通过 Windows 原生网口接收已核验手套的数据。[使用方法和适用网络](docs/PROJECT_STATUS.md)
+**源码版 0.2.116** · 在设备页选中手套，点“接入遥操作”打开预览。切页保留同一只手套的连接。Windows 上的标定和官方画面可复用刚核对的有线地址，接入前仍会核对设备。实机跟随需单独启动。[使用方法和适用网络](docs/PROJECT_STATUS.md)
 
 0.2.114 支持按本次发现的手套和灵巧手地址核对扩展坞上的有线网口，在确认唯一应答后保留所需的临时地址或设备路由。支持新版官方固件检查结果。刷写仍需在官方窗口确认。
 
@@ -538,7 +538,7 @@ Ubuntu 已有历史 0.1.3 包。macOS 的原生构建在 GitHub Mac runner 上�
 
 ## English
 
-**Source version 0.2.115** keeps the same glove session across page changes. The managed WSL controller can use a native Windows socket for a verified glove on a local Ethernet subnet. See [network setup and limits](docs/PROJECT_STATUS.md). Firmware writes still require operator confirmation.
+**Source version 0.2.116** keeps the same glove session across page changes. Guided calibration and the official Viewer can reuse a verified Windows Ethernet endpoint for the same glove. Device verification still runs before capture or display. See [network setup and limits](docs/PROJECT_STATUS.md). Firmware writes still require operator confirmation.
 
 The Windows camera preview supports a selectable tracking area, low-light enhancement, motion checks and adaptive smoothing. Move each selected hand sideways, check the preview and verify the connected Hand 2 before explicitly starting follow. Glove input remains available. MediaPipe runs locally and the integrated controller uses WUJI SDK retargeting. Physical performance still needs on-site validation. The older public installer does not include these changes. See [component build instructions](THIRD_PARTY_NOTICES.md).
 
