@@ -266,20 +266,84 @@ html body .app #page-connection #hub-calibration > .hub-calibration {
   border: 0;
   box-shadow: none;
 }
-@media (min-width: 1101px) {
-  html body .app #page-connection .ov-root[data-task=calibration]:not([data-focus=true]) {
+@media (min-width: 720px) {
+  html body:not([data-official-viz-focus=true]) .app #page-connection:not([hidden]) {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: center;
+    gap: 15px 18px;
+  }
+  html body .app #page-connection > .page-heading { margin: 0; }
+  html body:not([data-official-viz-focus=true]) .app #page-connection > .page-body { display: contents; }
+  html body .app #page-connection > .page-body > .hub-tabs[role=tablist] { margin: 0; }
+  html body .app #page-connection > .page-body > :not(.hub-tabs) { grid-column: 1 / -1; min-width: 0; }
+  html body .app #page-connection .device-use-context {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 5px 14px; margin-bottom: 12px; padding: 10px 14px;
+  }
+  html body .app #page-connection .device-use-context > span { flex: 1 1 180px; }
+  html body .app #page-connection .device-use-context > button { margin-left: auto; }
+  html body .app #page-connection .ov-root[data-task]:not([data-focus=true]) {
     display: grid;
     grid-template-columns: max-content minmax(0,1fr);
-    column-gap: 16px;
+    column-gap: 12px;
+    align-items: center;
   }
-  html body .app #page-connection .ov-root[data-task=calibration]:not([data-focus=true]) > * { grid-column: 1/-1; }
-  html body .app #page-connection .ov-root[data-task=calibration]:not([data-focus=true]) > .ov-toolbar {
-    grid-area: 1/1;
-    margin: 0 0 12px;
+  html body .app #page-connection .ov-root[data-task]:not([data-focus=true]) > * { grid-column: 1 / -1; }
+  html body .app #page-connection .ov-root[data-task]:not([data-focus=true]) > .ov-toolbar {
+    grid-area: 1 / 1; margin: 0 0 12px; padding: 0; min-height: 0;
   }
-  html body .app #page-connection .ov-root[data-task=calibration]:not([data-focus=true]) > .ov-display-actions {
-    grid-area: 1/2;
-    margin: 0 0 12px;
+  html body .app #page-connection .ov-root[data-task]:not([data-focus=true]) > .ov-display-actions {
+    grid-area: 1 / 2; margin: 0 0 12px;
+  }
+  html body .app #page-connection .ov-root[data-task=view]:not([data-focus=true]) {
+    grid-template-columns: max-content auto minmax(0,1fr);
+  }
+  html body .app #page-connection .ov-root[data-task=view]:not([data-focus=true]) > .ov-source-actions {
+    grid-area: 1 / 2; align-self: center; margin: 0 0 12px;
+  }
+  html body .app #page-connection .ov-root[data-task=view]:not([data-focus=true]) > .ov-display-actions {
+    grid-area: 1 / 3;
+  }
+  html body .app #page-connection .ov-root:not([data-focus=true]) #ov-shared-stage[data-task=view]:not([data-vp-sized]) {
+    height: clamp(250px, calc(100dvh - 325px), 820px); min-height: 0;
+  }
+  html body .app #page-connection .vp-resize .vp-settings { margin: 0; padding: 0; }
+  html body .app #page-connection .vp-resize .vp-settings > summary { min-height: 26px; padding-block: 2px; }
+  /* A task switch can precede the next calibration status event. */
+  html body .app #page-connection .ov-root[data-task=view] :is(#hub-calib-refresh,#hub-calib-doc) { display: none; }
+  html body .app #page-connection .ov-root:not([data-focus=true]) .ov-display-actions .ov-session { flex-basis: 165px; gap: 2px 8px; }
+  html body .app #page-connection .ov-root:not([data-focus=true]) .ov-display-actions { gap:6px; }
+  html body .app #page-connection .ov-root:not([data-focus=true]) .ov-display-actions :is(button,a) { padding-inline: 8px; }
+  html body .app #page-connection .device-use-context > button[data-choose-only=true]:enabled {
+    color:white; background:var(--solid-primary); border-color:transparent;
+  }
+  html body .app #page-connection .ov-root:not([data-focus=true]) #ov-shared-stage[data-task=view]:not([data-vp-sized]):has(#ov-empty:not([hidden])) {
+    height:clamp(200px, calc(100dvh - 375px), 410px);
+  }
+}
+/* Focus mode has a flexible stage. Pin the viewer to its actual content box
+   so the iframe cannot fall back to its 150px intrinsic height. */
+html body .app #page-connection .ov-root[data-focus=true] #ov-shared-stage[data-task=view] > #ov-view-stage {
+  position: absolute;
+  inset: 0;
+  height: auto;
+}
+@media (min-width: 720px) {
+  html body .app #page-connection .ov-root[data-task=view][data-focus=true] {
+    display: grid;
+    grid-template-columns: max-content minmax(0,1fr);
+    align-items: center;
+    column-gap: 12px;
+    min-height: 0;
+  }
+  html body .app #page-connection .ov-root[data-task=view][data-focus=true] > * { grid-column: 1 / -1; }
+  html body .app #page-connection .ov-root[data-task=view][data-focus=true] > .ov-toolbar { grid-area: 1 / 1; margin: 0 0 10px; }
+  html body .app #page-connection .ov-root[data-task=view][data-focus=true] > .ov-display-actions { grid-area: 1 / 2; margin: 0 0 10px; }
+  html body .app #page-connection .ov-root[data-focus=true] #ov-shared-stage[data-task=view]:not([data-vp-sized]) {
+    height: max(260px, calc(100dvh - 260px));
+  }
+  html body .app #page-connection .ov-root[data-focus=true][data-view-mode=offline] > .ov-source-info {
+    padding: 0; border: none; background: transparent;
   }
 }
 html body .app #page-glove .glove-details {
@@ -301,12 +365,6 @@ html body .app #page-glove .glove-layout:not([data-action-first=true]) > .glove-
   border: 1px solid var(--ui-line);
   border-radius: 0 0 11px 11px;
   padding: 12px var(--section-pad);
-}
-html body .app #page-glove[data-teleop-mode=real] .glove-layout:has(> .glove-actionbar[data-tone=info]) > .glove-display {
-  margin-top: var(--section-gap);
-}
-@media (max-width: 979px) {
-  html body .app #page-glove[data-teleop-mode=virtual] .glove-display { margin-bottom: var(--section-gap); }
 }
 html body:not(.presentation) .app #page-library .playback-modes { margin-bottom: 14px; }
 html body:not(.presentation) .app #page-feedback :is(.feedback-panel,#visual-slot > #pose-console:not([data-floating=true])) {

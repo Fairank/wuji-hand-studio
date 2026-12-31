@@ -136,7 +136,7 @@
   return {root,mode,name,status,cells,detail};
  }
  const panels=[panel(document.getElementById('device-inventory')),
-  panel(document.querySelector('#page-glove .glove-controls'),'teleoperation'),
+  panel(document.querySelector('#page-glove .glove-display'),'teleoperation'),
   panel(document.querySelector('.feedback-panel'),'hand')].filter(Boolean);
  function write(el,text){if(el.textContent!==text)el.textContent=text;}
  function pending(){
