@@ -639,3 +639,184 @@ test('missing identity can be filled, but a change to known generation or confir
     assert.equal(f.find('di-selected').hidden,true);assert.equal(f.writes.length,0);
   }
 });
+
+const testGlove='WG1_SYNTHETIC',testSession='a'.repeat(32);
+const runForGlove=(change={})=>({serial:testGlove,id:testSession,side:'right',source:'official_jsonl_native',interface:'guided',running:true,status:'collecting',...change});
+function scene(f,data={}){
+  f.listeners['console-state']({detail:{connection:'disconnected',csrf:'A',official_viz:{network_revision:1},...data}});
+}
+function checkReadOnly(f,match,sn=testGlove){
+  const list=f.find('di-devices');
+  assert.equal(list.children.length,1);
+  const card=list.children[0];
+  assert.equal(card.children[0].value,sn);
+  assert.equal(card.children[0].disabled,true);
+  assert.match(card.children[3].textContent,match);
+  assert.equal(f.api.selection(),null);
+  assert.equal(f.api.select(sn),false);
+  assert.equal(f.api.canLocate(sn),false);
+  assert.equal(f.find('di-empty').hidden,true);
+  assert.equal(f.writes.length,0);
+}
+test('116 a long calibration returns immediately as a read-only glove until discovery actually finishes',async()=>{
+  for(const finish of ['same','empty','other','error']){
+    const f=fixture(),page=detail=>f.listeners['workspace-page']({detail});
+    const advert={...hand(testGlove),kind:'glove',generation:'glove1',side:'right',source:'controller_discovery'};
+    const old=Date.now()/1000-180;
+    await f.feed([advert],{scan_completed_at:old});
+    assert.equal(f.api.select(testGlove),true);
+    page('connection');scene(f,{calibration:runForGlove()});
+    await f.feed([{...advert,in_use:true,stale:true,selectable:false,last_seen:old}],{scan_completed_at:old,scan_allowed:false});
+    checkReadOnly(f,/标定中/);
+    f.document.hidden=true;
+    scene(f,{calibration:runForGlove({running:false,status:'completed',cleanup_confirmed:true})});
+    f.document.hidden=false;page('home');page('home');
+    checkReadOnly(f,/待复查|复查中/);
+    f.reads.at(-1)({devices:[{...advert,stale:true,last_seen:old}],scan_completed_at:old,scan_allowed:true});await tick();
+    checkReadOnly(f,/待复查|复查中/);
+    await f.feed([],{scan_completed_at:old,scanning:true,scan_allowed:false,discovery_interruptible:true});
+    checkReadOnly(f,/复查中/);
+    await f.feed(finish==='same'?[advert]:finish==='other'?[{...advert,sn:'WG_OTHER'}]:[],
+      {scanning:false,scan_completed_at:Date.now()/1000,error:finish==='error'?'No response':null});
+    assert.equal(f.find('di-devices').children.length,Number(['same','other'].includes(finish)));
+    assert.equal(f.api.selection()?.sn||null,finish==='same'?testGlove:null);
+    assert.equal(f.writes.length,0);
+  }
+});
+test('116 losing a directory response does not lose an authenticated active glove task or unlock actions',async()=>{
+  for(const mode of ['calibration','teleoperation','official']){
+    const f=fixture();
+    const owner={serial:testGlove,kind:'glove',mode,session:mode==='official'?testSession:7,user_id:'one',profile:'hand2_right'};
+    f.window.WujiDeviceUse={current:()=>owner};
+    const data=mode==='calibration'?{calibration:runForGlove()}:
+      {connection_switch:{current_owner:owner},device_profile:{id:owner.profile},...(mode==='official'?
+        {official_viz:{session_id:testSession,active:true,phase:'running',reported_device:{sn:testGlove,device_type:'wuji_glove'}}}:
+        {glove:{busy:true,connection:'receiving',session_id:7,glove_serial:testGlove,user:{user_id:'one'},profile:owner.profile}})};
+    scene(f,data);
+    await f.feed([]);
+    const read=f.api.refresh();f.reads.at(-1)({});await read;
+    checkReadOnly(f,/标定中|遥操作|官方画面/);
+    f.listeners['console-offline']({});
+    assert.equal(f.find('di-devices').children.length,0);
+    scene(f,{csrf:'B'});await f.feed([]);
+    assert.equal(f.find('di-devices').children.length,0);
+  }
+});
+test('116 switching, active sibling task and handover are never new connection authority',async()=>{
+  const f=fixture();
+  await f.feed([],{scan_allowed:false});
+  scene(f,{connection_switch:{busy:true,phase:'connecting',attempt_id:testSession,request_id:'b'.repeat(32),target:{mode:'teleoperation',serial:testGlove}}});
+  checkReadOnly(f,/接入中/);
+  scene(f,{calibration_connection:{busy:true,phase:'validating',request_id:testSession,serial:testGlove,interface:'guided'}});
+  checkReadOnly(f,/标定准备中/);
+  scene(f,{official_viz:{active:true,phase:'starting',session_id:testSession,device:{sn:testGlove,device_type:'wuji_glove'}}});
+  checkReadOnly(f,/接入中/);
+  scene(f);
+  const shared={sn:testGlove,kind:'glove',in_use:true,stale:true,last_seen:null,workspace_owners:[{id:'other',label:'task'}]};
+  await f.feed([shared]);checkReadOnly(f,/其他.*占用/);
+  await f.feed([shared],{workspace_errors:['other']});
+  assert.equal(f.find('di-devices').children.length,0);
+});
+test('116 pending glove review is bounded and never follows a replacement service, adapter, session or restore',async()=>{
+  for(const reason of ['service','link','timeout','restore','different','conflict']){
+    let now=Date.now();const f=fixture({clock:class extends Date{static now(){return now;}}});
+    await f.feed([],{scan_allowed:false,scan_completed_at:now/1000-60});
+    scene(f,{calibration:runForGlove()});
+    scene(f,{calibration:runForGlove({running:false,status:'completed',cleanup_confirmed:true})});
+    checkReadOnly(f,/待复查/);
+    if(reason==='service')scene(f,{csrf:'B'});
+    if(reason==='link')scene(f,{official_viz:{network_revision:2}});
+    if(reason==='timeout'){now+=30000;scene(f);}
+    if(reason==='restore')scene(f,{calibration:runForGlove({source:'official_user_import_native',interface:'restore'})});
+    if(reason==='different')scene(f,{calibration:runForGlove({serial:'WG_REPLACEMENT',id:'c'.repeat(32)})});
+    if(reason==='conflict')await f.feed([],{conflicts:[{serial:testGlove}]});
+    const list=f.find('di-devices');
+    assert.equal(list.children.length,Number(reason==='different'),reason);
+    assert.equal(f.api.select(testGlove),false);
+    if(reason==='different')checkReadOnly(f,/标定中/,'WG_REPLACEMENT');
+    assert.equal(f.writes.length,0);
+  }
+});
+
+test('116 completed calibration to teleoperation stays visible only for matching run and SDK session',async()=>{
+  for(const reason of ['valid','exporting','attempt','serial','run','session','cancel','error']){
+    const f=fixture();
+    await f.feed([],{scan_allowed:false});
+    const running={busy:true,phase:'connecting',run_id:testSession,attempt_id:'b'.repeat(32),sdk_session:8,serial:testGlove};
+    if(reason==='exporting')Object.assign(running,{phase:'exporting',sdk_session:null});
+    if(reason==='attempt')running.attempt_id=null;
+    if(reason==='serial')running.serial='WRONG';
+    if(reason==='run')running.run_id='d'.repeat(32);
+    if(reason==='session')running.sdk_session=9;
+    if(reason==='cancel')running.cancel_requested=true;
+    if(reason==='error')running.cleanup_error='not confirmed';
+    scene(f,{calibration:runForGlove({running:false,status:'completed',cleanup_confirmed:true}),
+      calibrated_teleoperation:running,glove:{busy:true,connection:'connecting',session_id:8},
+      connection_switch:{busy:false,current_owner:null,owner_error:'in progress'}});
+    if(['valid','exporting'].includes(reason))checkReadOnly(f,/接入中/);
+    else assert.equal(f.find('di-devices').children.length,0,reason);
+  }
+});
+test('116 another workspace never lends connection permission through a fresh advertisement',async()=>{
+  const f=fixture();
+  const shared={...hand(testGlove),kind:'glove',in_use:true,official_available:true,workspace_owners:[{id:'other'}]};
+  await f.feed([shared]);
+  checkReadOnly(f,/其他.*占用/);
+  await f.feed([{...shared,in_use:false,workspace_owners:[]}]);
+  assert.equal(f.api.select(testGlove),true);
+});
+test('116 on reopening with a completed run only the last matching scan can bridge an expired directory',async()=>{
+  for(const reason of ['match','other','older','network','empty','restore']){
+    const f=fixture(),completed=Date.now()/1000-100;
+    const state={calibration:runForGlove({running:false,status:'completed',cleanup_confirmed:true})};
+    if(reason==='restore')state.calibration.interface='restore';
+    scene(f,state);
+    if(reason==='network')scene(f,{...state,official_viz:{network_revision:2}});
+    const old={sn:reason==='other'?'WG_OTHER':testGlove,kind:'glove',in_use:false,stale:true,last_seen:completed-(reason==='older'?25:.1),source:'controller_discovery'};
+    await f.feed(reason==='empty'?[]:[old],{scan_completed_at:completed});
+    if(reason==='match')checkReadOnly(f,/待复查/);
+    else assert.equal(f.find('di-devices').children.length,0,reason);
+    await f.feed([],{scan_completed_at:Date.now()/1000});
+    assert.equal(f.find('di-devices').children.length,0);
+  }
+});
+
+test('116 a quick exit before TTL, then a long absence, still bridges exactly one scan on return',async()=>{
+  let now=Date.now();const f=fixture({clock:class extends Date{static now(){return now;}}});
+  const page=detail=>f.listeners['workspace-page']({detail});
+  const row={...hand(testGlove),kind:'glove',source:'official_cli',in_use:false,last_seen:now/1000};
+  await f.feed([row],{scan_completed_at:now/1000});
+  const finished=runForGlove({running:false,status:'completed',cleanup_confirmed:true});
+  f.document.hidden=true;page('connection');
+  scene(f,{calibration:runForGlove()});
+  scene(f,{calibration:finished});
+  now+=60000;f.document.hidden=false;page('home');
+  checkReadOnly(f,/待复查/);
+  f.reads.at(-1)({devices:[],scan_completed_at:now/1000,scan_allowed:true});await tick();
+  assert.equal(f.find('di-devices').children.length,0);
+});
+test('116 the first status can arrive after the first directory without restoring a connection',async()=>{
+  const f=fixture({startCsrf:null}),completed=Date.now()/1000-180;
+  await f.feed([{sn:testGlove,kind:'glove',in_use:false,stale:true,last_seen:completed-.2,source:'controller_discovery'}],
+     {scan_completed_at:completed});
+  assert.equal(f.find('di-devices').children.length,0);
+  scene(f,{calibration:runForGlove({running:false,status:'completed',cleanup_confirmed:true})});
+  checkReadOnly(f,/待复查/);
+});
+
+test('116 an in-progress calibration handoff masks even a fresh advertisement without discarding selection',async()=>{
+  const f=fixture();
+  const advertisement={...hand(testGlove),kind:'glove',source:'official_cli',official_available:true};
+  await f.feed([advertisement]);
+  f.api.select(testGlove);
+  const busy={calibration:runForGlove({running:false,status:'completed',cleanup_confirmed:true}),
+    calibrated_teleoperation:{phase:'connecting',busy:true,serial:testGlove,run_id:testSession,attempt_id:'c'.repeat(32),sdk_session:7},
+    glove:{busy:true,connection:'connecting',session_id:7},connection_switch:{busy:false,owner_error:'in progress'}};
+  scene(f,busy);
+  checkReadOnly(f,/接入中/);
+  assert.equal(f.elements.find(e=>e.dataset.use==='preview').disabled,true);
+  assert.equal(f.elements.find(e=>e.dataset.use==='calibration').disabled,true);
+  scene(f);
+  assert.equal(f.api.selection().sn,testGlove);
+  assert.equal(f.find('di-devices').children.length,1);
+});

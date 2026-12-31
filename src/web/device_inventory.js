@@ -33,16 +33,17 @@
  const selectedByKind=new Map(),cards=new Map(),discoveryHolds=new Set();
  const getTime=value=>{if(typeof value==='number'&&Number.isFinite(value))return value<1e12?value*1000:value;if(typeof value==='string'){const parsed=Date.parse(value);return Number.isFinite(parsed)?parsed:0;}return 0;};
  const completedAt=()=>getTime(Object.hasOwn(inventory||{},'scan_completed_at')?inventory.scan_completed_at:inventory?.scanned_at);
- const sessionOwner=()=>{
-  const owner=window.WujiDeviceUse?.current(),state=consoleState||{},g=state.glove||{},v=state.official_viz||{};if(!online||!owner)return null;
+ const sessionOwner=(state=consoleState||{},ready=online,owner=window.WujiDeviceUse?.current())=>{
+  const g=state.glove||{},v=state.official_viz||{};if(!ready||!owner)return null;
   if(owner.kind!=='glove')return owner;
   if(owner.mode==='teleoperation')return g.busy===true&&g.connection==='receiving'&&g.glove_serial===owner.serial&&Number.isSafeInteger(g.session_id)&&g.session_id>0&&g.session_id===owner.session&&typeof g.user?.user_id==='string'&&g.user.user_id===owner.user_id&&g.profile===owner.profile&&g.profile===state.device_profile?.id&&/^hand[12]_(left|right)$/.test(g.profile||'')?owner:null;
   const reported=v.reported_device||v.device;return owner.mode==='official'&&v.active===true&&v.phase==='running'&&/^[a-f0-9]{32}$/.test(owner.session||'')&&v.session_id===owner.session&&(reported?.sn||reported?.serial)===owner.serial?owner:null;
  };
  const isOwned=row=>{const owner=sessionOwner();return !!owner&&owner.serial===(row?.sn||row?.serial)&&owner.kind===row?.kind;};
- function calibrationOwner(){
-  const calibration=consoleState?.calibration||{},run=calibration.run||calibration;
-  return online&&typeof run.id==='string'&&/^[a-f0-9]{32}$/.test(run.id)&&typeof run.serial==='string'&&!!run.serial&&(run.running===true||run.cleanup_required===true||calibration.cleanup_required===true)?run:null;
+ function calibrationOwner(state=consoleState,ready=online){
+  const calibration=state?.calibration||{},run=calibration.run||calibration;
+  if(run.interface==='restore'||String(run.source||'').startsWith('official_user_import'))return null;
+  return ready&&typeof run.id==='string'&&/^[a-f0-9]{32}$/.test(run.id)&&typeof run.serial==='string'&&!!run.serial&&(run.running===true||run.cleanup_required===true||calibration.cleanup_required===true)?run:null;
  }
  const rows=()=>{
   const current=Array.isArray(inventory?.devices)?inventory.devices.filter(d=>d&&typeof(d.sn||d.serial)==='string'):[],owner=sessionOwner(),calibration=calibrationOwner(),retained=retainedHand();
@@ -74,7 +75,29 @@
  const fresh=row=>{const seen=getTime(row?.last_seen),ttl=Number(inventory?.ttl_s),age=Date.now()-seen;return online&&row?.stale!==true&&seen>0&&age>=0&&age<((Number.isFinite(ttl)&&ttl>0?ttl:30)*1000);};
  function recentDiscovery(row,ttl=inventory?.ttl_s){const seen=getTime(row?.last_seen),age=Date.now()-seen,limit=Math.min(Number.isFinite(Number(ttl))&&Number(ttl)>0?Number(ttl):30,Number.isFinite(row?.review_ttl_s)&&row.review_ttl_s>0?row.review_ttl_s:30,30)*1000;return row?.in_use!==true&&row?.stale!==true&&seen>0&&age>=0&&age<limit;}
  function rememberDiscovery(value){const found=Array.isArray(value.devices)?value.devices:[];if(value.error||!found.length&&value.scanning!==true){previousDisplayRows=[];return;}previousDisplayRows=(found.length?found:previousDisplayRows).filter(row=>row&&typeof(row.sn||row.serial)==='string'&&recentDiscovery(row,value.ttl_s)).map(row=>found.length?{...row,review_ttl_s:Math.min(Number.isFinite(Number(value.ttl_s))&&Number(value.ttl_s)>0?Number(value.ttl_s):30,30)}:row);}
- const usable=row=>(!scanning&&inventory?.scanning!==true||inventory?.discovery_interruptible===true)&&!!row&&row.pending_review!==true&&['hand','glove'].includes(row.kind)&&(row.conflict!==true&&row.selectable===true&&fresh(row)||row.view_only===true&&isOwned(row)||row.cleanup_only===true&&retainedHand()?.serial===(row.sn||row.serial));
+ const validId=value=>typeof value==='string'&&/^[a-f0-9]{32}$/.test(value);
+ const validSerial=value=>typeof value==='string'&&/^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$/.test(value);
+ // A fresh advertisement cannot authorize a second open during a handover.
+ function openingGlove(state){
+  if(!state?.csrf)return null;
+  const sw=state.connection_switch||{},v=state.official_viz||{},prep=state.calibration_connection;
+  const follow=state.calibrated_teleoperation,cal=state.calibration?.run||state.calibration;
+  if(follow?.busy===true&&['exporting','connecting'].includes(follow.phase)&&!follow.error&&!follow.cleanup_error&&!follow.cancel_requested&&
+     cal?.status==='completed'&&cal.running===false&&cal.cleanup_confirmed===true&&cal.interface!=='restore'&&
+     validId(follow.run_id)&&follow.run_id===cal.id&&validId(follow.attempt_id)&&validSerial(follow.serial)&&follow.serial===cal.serial&&
+     (follow.sdk_session==null||Number.isSafeInteger(follow.sdk_session)&&follow.sdk_session>0&&follow.sdk_session===state.glove?.session_id))
+   return {serial:follow.serial,preparing:false};
+  if(prep?.busy===true&&!prep.cancel_requested&&['validating','stopping','starting'].includes(prep.phase)&&prep.interface!=='restore'&&validId(prep.request_id)&&validSerial(prep.serial))
+   return {serial:prep.serial,preparing:true};
+  const target=sw.target;
+  if(sw.busy===true&&!sw.cancel_requested&&validId(sw.request_id)&&validId(sw.attempt_id)&&
+     ['connecting','stopping'].includes(sw.phase)&&['teleoperation','calibration'].includes(target?.mode)&&validSerial(target.serial))
+   return {serial:target.serial,preparing:false};
+  if(v.phase==='starting'&&validId(v.session_id)&&v.device?.device_type==='wuji_glove'&&validSerial(sn(v.device)))
+   return {serial:sn(v.device),preparing:false};
+  return null;
+ }
+ const usable=row=>(!scanning&&inventory?.scanning!==true||inventory?.discovery_interruptible===true)&&!!row&&!row.workspace_owners?.length&&!(row.kind==='glove'&&openingGlove(consoleState)?.serial===sn(row))&&row.pending_review!==true&&['hand','glove'].includes(row.kind)&&(row.conflict!==true&&row.selectable===true&&fresh(row)||row.view_only===true&&isOwned(row)||row.cleanup_only===true&&retainedHand()?.serial===(row.sn||row.serial));
  const visible=()=>!document.hidden&&!root.closest('[hidden]')&&root.getClientRects().length>0&&getComputedStyle(root).visibility!=='hidden';
  function identity(row){
   return {serial:sn(row),kind:row.kind,generation:row.generation||null,
@@ -244,13 +267,95 @@
    default:return t('接通设备电源，检查网线或 USB 数据线。列表会自动刷新。','Power on the device and check Ethernet or USB. The list refreshes automatically.');
   }
  }
+ // Task status belongs to the current service, independent of a directory
+ // read. These hints are for rendering only. Never expose them via rows(),
+ // selection(), the firmware queue, connection requests or discovery leases.
+ function gloveTask(state){
+  if(!state?.csrf)return null;
+  const sw=state.connection_switch||{},v=state.official_viz||{};
+  const run=calibrationOwner(state,true);
+  if(run&&validSerial(run.serial))return {serial:run.serial,session:run.id,
+   label:run.running?t('标定中','Calibrating'):t('待结束确认','Awaiting session end')};
+  const owner=sessionOwner(state,true,sw.current_owner||null);
+  if(!sw.owner_error&&owner?.kind==='glove'&&validSerial(owner.serial)){
+   if(owner.mode==='teleoperation')return {serial:owner.serial,session:owner.session,label:t('遥操作','Teleoperation')};
+   if(owner.mode==='official'&&sn(v.reported_device)===owner.serial)
+    return {serial:owner.serial,session:owner.session,label:t('官方画面','Official view')};
+  }
+  const pending=openingGlove(state);
+  if(pending)return {serial:pending.serial,label:pending.preparing?t('标定准备中','Preparing calibration'):t('接入中','Connecting')};
+  return null;
+ }
+ // Allow at most one short rediscovery window on the Devices page. Do
+ // not carry a hidden task across a long absence, even on the same adapter.
+ const reviewWindow=15000,maxAbsence=30*60*1000;
+ let review=null;
+ function startReview(serial,baseline){
+  const now=Date.now();
+  review={serial,baseline,expires:now+maxAbsence,until:visible()?now+reviewWindow:0};
+ }
+ function trackGlove(previous,next){
+  const before=gloveTask(previous),after=gloveTask(next),cal=next.calibration?.run||next.calibration;
+  if(after||!next.csrf||next.connection_switch?.owner_error||cal?.interface==='restore'||next.connection_switch?.current_owner){
+   review=null;return;
+  }
+  // Retain only a serial observed on this transition. No user, side, address
+  // or claimed session is carried over. The next completed scan is final.
+  if(!before?.session||!online||inventory?.error)return;
+  const baseline=Math.max(completedAt(),getTime(next.official_viz?.scan_completed_at));
+  startReview(before.serial,baseline);
+  reviewDirectory(inventory);
+ }
+ function reviewDirectory(value,initial=false){
+  // A UI reload can miss the end event. Only bridge the exact glove still
+  // present in the last physical scan, never a historical calibration alone.
+  if(initial&&!review&&!networkReadRevision&&!serviceRevision&&consoleState?.csrf&&!gloveTask(consoleState)){
+   const run=consoleState.calibration?.run||consoleState.calibration;
+   if(run?.status==='completed'&&run.running===false&&run.cleanup_confirmed===true&&run.interface==='guided'&&
+      validId(run.id)&&validSerial(run.serial)&&!consoleState.connection_switch?.current_owner){
+    const row=value.devices.find(item=>sn(item)===run.serial),baseline=completedAt(),seen=getTime(row?.last_seen);
+    if(row?.kind==='glove'&&row.stale===true&&row.in_use===false&&['official_cli','controller_discovery'].includes(row.source)&&
+       seen>0&&seen<=baseline&&baseline-seen<10000&&Date.now()-baseline<maxAbsence&&Date.now()>=baseline)
+     startReview(run.serial,baseline);
+   }
+  }
+  if(review&&(value.error||value.workspace_errors?.length||value.conflicts?.some(item=>item.serial===review.serial)||
+     completedAt()>review.baseline||value.devices.some(item=>sn(item)===review.serial&&
+       (item.kind!=='glove'||item.conflict||addressConflict(item)))))review=null;
+ }
+ function displayRows(current){
+  const all=current.slice(),listed=new Set(current.map(sn));
+  const add=(serial,label)=>{
+   if(!validSerial(serial)||listed.has(serial))return;
+   listed.add(serial);
+   all.push({sn:serial,kind:'glove',stale:true,selectable:false,displayLabel:label});
+  };
+  const task=gloveTask(consoleState);
+  if(task){
+   const index=all.findIndex(row=>sn(row)===task.serial&&row.kind==='glove');
+   if(index<0)add(task.serial,task.label);
+   else if(!task.session&&!all[index].conflict&&!addressConflict(all[index]))all[index]={...all[index],displayLabel:task.label};
+  }
+  if(online&&!inventory?.workspace_errors?.length&&!inventory?.error){
+   for(const row of inventory?.devices||[]){
+    if(row?.kind==='glove'&&row.in_use===true&&row.workspace_owners?.some(item=>validSerial(item?.id)))
+     add(sn(row),t('其他工作区占用','In another workspace'));
+   }
+  }
+  if(review&&!task&&online){
+   if(!review.until&&visible())review.until=Date.now()+reviewWindow;
+   if((review.until&&Date.now()>=review.until)||Date.now()>=review.expires)review=null;
+   else add(review.serial,scanning||inventory?.scanning?t('复查中','Checking again'):t('待复查','Awaiting rediscovery'));
+  }
+  return all;
+ }
  function render(){
   syncDiscoveryIntent();
-  const all=rows().slice().sort((a,b)=>(a.kind||'').localeCompare(b.kind||'')||(a.side||'').localeCompare(b.side||'')||sn(a).localeCompare(sn(b)));
+  const currentRows=rows(),all=displayRows(currentRows).sort((a,b)=>(a.kind||'').localeCompare(b.kind||'')||(a.side||'').localeCompare(b.side||'')||sn(a).localeCompare(sn(b)));
   // Fill missing details on a later report, but never rebind to a different
   // kind, generation or confirmed side just because a serial happens to match.
   for(const [kind,choice] of selectedByKind){
-   const row=all.find(item=>sn(item)===choice.serial);
+   const row=currentRows.find(item=>sn(item)===choice.serial);
    if(!row)continue;
    if(compatible(row,choice)){
     const id=identity(row);
@@ -298,13 +403,13 @@
   setText(networkCheck,t('检查连接','Check connection'));networkCheck.hidden=!online||!window.WujiNetwork?.available();networkCheck.disabled=busy;networkCheck.setAttribute('aria-disabled',String(busy));
   const shown=all.filter(d=>filter==='all'||d.kind===filter);list.setAttribute('aria-label',t('已发现设备，按编号选择','Discovered devices; select by serial number'));
   const existing=new Set();for(let index=0;index<shown.length;index++){
-   const item=shown[index],serial=sn(item);existing.add(serial);const itemCard=cards.get(serial)||createCard(serial),{card,radio,icon,name,meta,identity,status,calibrationLink}=itemCard;
-   radio.disabled=using||globalBusy||!usable(item);radio.checked=activeSerial===serial;card.dataset.selected=String(radio.checked);card.dataset.available=String(usable(item));card.dataset.kind=item.kind||'unknown';
+   const item=shown[index],serial=sn(item),hint=item.workspace_owners?.length?t('其他工作区占用','In another workspace'):item.displayLabel;existing.add(serial);const itemCard=cards.get(serial)||createCard(serial),{card,radio,icon,name,meta,identity,status,calibrationLink}=itemCard;
+   const enabled=!hint&&usable(item);radio.disabled=using||globalBusy||!enabled;radio.checked=!hint&&activeSerial===serial;card.dataset.selected=String(radio.checked);card.dataset.available=String(enabled);card.dataset.kind=item.kind||'unknown';
    icon.hidden=true;icon.replaceChildren();icon.dataset.kind=item.kind||'unknown';
    const owner=ownerLabel(item),ipConflict=fresh(item)&&addressConflict(item)?t('IP 地址冲突','IP address conflict'):'';
-   setText(name,deviceName(item));setText(meta,sideLabel(item)+(item.side_source==='serial_hint'?t(' · 待核对',' · Unverified'):'')+(owner&&ipConflict?' · '+ipConflict:'')+(owner&&!fresh(item)?t(' · 发现记录已过期',' · Discovery record expired'):''));setText(identity,serial);
+   setText(name,deviceName(item));setText(meta,hint?'':sideLabel(item)+(item.side_source==='serial_hint'?t(' · 待核对',' · Unverified'):'')+(owner&&ipConflict?' · '+ipConflict:'')+(owner&&!fresh(item)?t(' · 发现记录已过期',' · Discovery record expired'):''));setText(identity,serial);
    const unavailable=item.selectable!==true||item.conflict===true;
-   setText(status,owner||ipConflict||(item.pending_review===true?t('待复查','Awaiting rediscovery'):!fresh(item)?t('已过期','Stale'):item.kind==='unknown'?t('待识别','Unidentified'):unavailable?t('暂不可用','Unavailable'):t('已发现','Discovered')));status.dataset.state=owner?'busy':ipConflict||unavailable||item.pending_review===true||!fresh(item)||item.kind==='unknown'?'muted':'ready';
+   setText(status,hint||owner||ipConflict||(item.pending_review===true?t('待复查','Awaiting rediscovery'):!fresh(item)?t('已过期','Stale'):item.kind==='unknown'?t('待识别','Unidentified'):unavailable?t('暂不可用','Unavailable'):t('已发现','Discovered')));status.dataset.state=owner?'busy':ipConflict||unavailable||item.pending_review===true||!fresh(item)||item.kind==='unknown'?'muted':'ready';
    const calibration=calibrationOwner();calibrationLink.hidden=calibration?.serial!==serial;setText(calibrationLink,t('查看标定','View calibration'));
    if(list.children[index]!==card)list.insertBefore(card,list.children[index]||null);
   }
@@ -369,11 +474,11 @@
   const own=serviceRevision,network=networkReadRevision;
   const current=()=>!destroyed&&own===serviceRevision&&network===networkReadRevision;
   const request=(async()=>{
-   try{const response=await fetch('/api/device-inventory',{cache:'no-store',signal:AbortSignal.timeout(6000)});if(!response.ok)throw Error(t('无法读取设备列表','Device list unavailable'));const value=await response.json();if(!current())return;if(!value||!Array.isArray(value.devices)||typeof value.scan_allowed!=='boolean')throw Error(t('设备列表不完整','Incomplete device list'));rememberDiscovery(value);inventory=value;online=true;localError='';lastRead=Date.now();
+   try{const response=await fetch('/api/device-inventory',{cache:'no-store',signal:AbortSignal.timeout(6000)});if(!response.ok)throw Error(t('无法读取设备列表','Device list unavailable'));const value=await response.json();if(!current())return;if(!value||!Array.isArray(value.devices)||typeof value.scan_allowed!=='boolean')throw Error(t('设备列表不完整','Incomplete device list'));const initial=inventory===null;rememberDiscovery(value);inventory=value;online=true;reviewDirectory(value,initial);localError='';lastRead=Date.now();
     if(value.scanning!==true)lastScanError=value.error||'';
     const errorKey=JSON.stringify([value.error,value.scanned_at]);if(value.error&&errorKey!==lastErrorKey){backoffUntil=Date.now()+5000;lastErrorKey=errorKey;}
     window.dispatchEvent(new CustomEvent('device-inventory-update',{detail:JSON.parse(JSON.stringify(value))}));
-   }catch(error){if(current()){online=false;previousDisplayRows=[];localError=error.message;backoffUntil=Math.max(backoffUntil,Date.now()+5000);lastRead=Date.now();}}
+   }catch(error){if(current()){online=false;review=null;previousDisplayRows=[];localError=error.message;backoffUntil=Math.max(backoffUntil,Date.now()+5000);lastRead=Date.now();}}
    finally{
     if(own===serviceRevision)loading=null;render();
     if(!destroyed&&visible()){
@@ -466,7 +571,7 @@
   });
  }
  function retireInventory(){
-  serviceRevision++;previousDisplayRows=[];inventory=null;online=false;lastScanError='';
+  serviceRevision++;review=null;previousDisplayRows=[];inventory=null;online=false;lastScanError='';
   loading=ending=null;using=scanning=manualScan=false;backoffUntil=lastRead=0;
   pendingMode=scanFocus=lastErrorKey=localError=consumerError='';
   discoveryWanted=true;pausedForSession=false;sessionBaseline.clear();
@@ -484,17 +589,21 @@
   else if(previous?.csrf&&previous.csrf===next?.csrf){
    const before=previous.official_viz?.network_revision,after=next.official_viz?.network_revision;
    if(Number.isInteger(before)&&Number.isInteger(after)&&before!==after){
-    networkReadRevision++;previousDisplayRows=[];lastScanError='';lastRead=backoffUntil=0;
+    networkReadRevision++;review=null;previousDisplayRows=[];lastScanError='';lastRead=backoffUntil=0;
     // Retain verified session ownership, but never offer an old port's advertisement.
     if(inventory)inventory={...inventory,devices:inventory.devices.map(row=>({...row,stale:true,selectable:false})),network_notice:null};
     schedule(0);
-   }else if(next.connection==='disconnected'&&sessionBusy(previous)&&!sessionBusy(next)&&!destroyed&&visible()){
-    recheckDirectory();
-   }else if(!destroyed&&online&&inventory?.scanning===true&&visible()){
-    wakeOnDiscoveryProgress(previous,next);
+   }else{
+    trackGlove(previous,next);
+    if(next.connection==='disconnected'&&sessionBusy(previous)&&!sessionBusy(next)&&!destroyed&&visible()){
+     recheckDirectory();
+    }else if(!destroyed&&online&&inventory?.scanning===true&&visible()){
+     wakeOnDiscoveryProgress(previous,next);
+    }
    }
   }
   consoleState=next;
+  if(!previous?.csrf&&next?.csrf&&online&&inventory)reviewDirectory(inventory,true);
   const current=mainHand();if(ending&&(!current||current.token!==ending.token||current.serial!==ending.serial||current.session!==ending.session||current.expected_owner!==ending.expected_owner)){ending=null;using=false;pendingMode='';}
   render();
  });window.addEventListener('device-use-update',render);

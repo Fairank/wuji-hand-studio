@@ -13,6 +13,10 @@ html:root {
   --window-light: #ededed;
   --window-warmth: #fff;
   --wb-workspace: #f7f7f8;
+  --wb-chrome-opacity: 74%;
+  --wb-glint: #ffffff70;
+  --wb-shade: #0000000f;
+  --wb-haze: #5d77991c;
   --dg-canvas: #fff;
   --selection-fill: #e2efff;
   --selection-ink: #0054ae;
@@ -43,6 +47,10 @@ html:root[data-theme=dark] {
   --window-light: #303030;
   --window-warmth: #1c1c1c;
   --wb-workspace: #1c1c1e;
+  --wb-chrome-opacity: 80%;
+  --wb-glint: #ffffff12;
+  --wb-shade: #00000024;
+  --wb-haze: #7890b219;
   --dg-canvas: #202023;
   --selection-fill: #203f61;
   --selection-ink: #c2e1ff;
@@ -116,12 +124,6 @@ html body .app > .directory .experience-switch-label { color: var(--ui-sub); fon
 @media (min-width: 901px) {
   html:not([data-embedded=true]) body > .app { --bar-size: 52px; }
   html:not([data-embedded=true]) body > .app > .directory { padding: 16px 10px; gap: 3px; }
-  html:not([data-embedded=true]):not([data-external-backdrop=true]) body > .app > .directory {
-    background: var(--wb-rail);
-  }
-  html[data-external-backdrop=true]:not([data-embedded=true]) body > .app > .directory {
-    background: color-mix(in srgb, var(--wb-rail) 82%, transparent);
-  }
   html:not([data-embedded=true]) body > .app > .directory :is(a[data-page], .nav-advanced > summary) {
     min-height: 36px;
     padding-block: 7px;
@@ -359,7 +361,8 @@ html[data-theme=dark] body #page-devices .hg-flow :is(.hg-opt,.hg-targets label)
   html body #page-devices .wsx-group-card:has(> .wsx-views[hidden]) .hg-flow .hg-options { grid-column: 2; grid-row: 1; }
   html body #page-devices .wsx-group-card:has(> .wsx-views[hidden]) .hg-flow .hg-clear { grid-column: 1/-1; grid-row: 2; }
 }
-/* Keep the native material behind chrome. Measurements stay on an opaque plane. */
+/* Start solid. Only the shared frame and the space between opaque task surfaces
+   expose the compositor. The edge light remains when Windows deactivates acrylic. */
 html:root:not([data-embedded=true]) body > .app > .page-area { background: var(--wb-workspace); }
 /* The legacy glass fallback hard-codes a light background, even in dark mode. */
 html:root[data-reduce-transparency=true] body :is(.app > .top,.app > .directory,.connection-popover,#desktop-menu) {
@@ -372,11 +375,23 @@ html:root[data-reduce-transparency=true] body > .app > .page-area { background: 
 }
 @media not (forced-colors: active) {
   @media not (prefers-reduced-transparency: reduce) {
-    html:root:not([data-reduce-transparency=true]):not([data-embedded=true]) body > .app > :is(.top,.directory) {
-      background: color-mix(in srgb, var(--wb-rail) 74%, transparent);
+    html:root:not([data-reduce-transparency=true]):not([data-embedded=true]) body > .app > .directory {
+      background: linear-gradient(155deg, var(--wb-glint), transparent 48%, var(--wb-shade)),
+                  color-mix(in srgb, var(--wb-rail) var(--wb-chrome-opacity), transparent);
+      box-shadow: inset -1px 0 var(--wb-glint);
     }
     html:root:not([data-reduce-transparency=true]):not([data-embedded=true]) body > .app > .top {
-      background: color-mix(in srgb, var(--dg-canvas) 76%, transparent);
+      background: linear-gradient(105deg, var(--wb-glint), transparent 46%, var(--wb-shade)),
+                  color-mix(in srgb, var(--dg-canvas) var(--wb-chrome-opacity), transparent);
+      box-shadow: inset 0 1px var(--wb-glint);
+    }
+    html:root:not([data-reduce-transparency=true]):not([data-embedded=true]) body > .app > .page-area {
+      background: linear-gradient(145deg, var(--wb-glint), transparent 38%, var(--wb-haze)),
+                  color-mix(in srgb, var(--wb-workspace) 82%, transparent);
+      box-shadow: inset 1px 1px var(--wb-glint);
+    }
+    html:not([data-reduce-transparency=true]):not([data-embedded=true]) body > .app :is(.directory,.top,.page-heading) {
+      --ui-sub: color-mix(in srgb, var(--ui-ink) 88%, var(--wb-rail));
     }
     html:not([data-reduce-transparency=true]) body #wb-jump {
       background: color-mix(in srgb, var(--ui-card) 90%, transparent);
@@ -386,9 +401,6 @@ html:root[data-reduce-transparency=true] body > .app > .page-area { background: 
     html:not([data-reduce-transparency=true]):not([data-external-backdrop=true]) body > .app > :is(.top,.directory) {
       backdrop-filter: blur(26px) grayscale(1);
       -webkit-backdrop-filter: blur(26px) grayscale(1);
-    }
-    html[data-external-backdrop=true]:not([data-reduce-transparency=true]):not([data-embedded=true]) body > .app > .directory {
-      background: var(--wb-rail);
     }
   }
 }

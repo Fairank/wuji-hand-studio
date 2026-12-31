@@ -94,7 +94,12 @@ function networkEvents(extra={}){
   serviceRevision:0,networkReadRevision:0,ending:null,loading:null,destroyed:false,discoveryWanted:false,sessionBaseline:new Set(),select(){},
   mainHand:()=>null,render(){},visible:()=>true,schedule:delay=>scheduled.push(delay),...extra};
  const begin=source.indexOf(" window.addEventListener('console-state',"),end=source.indexOf("window.addEventListener('device-use-update',",begin);
- vm.runInNewContext(fn('refresh')+'\n'+fn('retireInventory')+'\n'+source.slice(begin,end)+'\nthis.refresh=refresh;',c);
+ const helpers=source.slice(source.indexOf(' const getTime='),source.indexOf(' const rows=()=>'))+
+   source.slice(source.indexOf(' const sn=row=>'),source.indexOf(' function recentDiscovery'))+
+   source.slice(source.indexOf(' const addressConflict='),source.indexOf(' const sideLabel='))+
+   source.slice(source.indexOf(' const validId='),source.indexOf(' const usable=row=>'))+
+   source.slice(source.indexOf(' function gloveTask('),source.indexOf(' function displayRows('));
+ vm.runInNewContext(helpers+'\n'+fn('refresh')+'\n'+fn('retireInventory')+'\n'+source.slice(begin,end)+'\nthis.refresh=refresh;',c);
  return {c,scheduled,events,state,update:detail=>listeners['console-state']({detail})};
 }
 
