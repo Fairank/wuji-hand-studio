@@ -2129,7 +2129,16 @@ class Handler(BaseHTTPRequestHandler):
                 if set(query)!={'run','after'} or any(len(v)!=1 for v in query.values()):raise ValueError('Invalid firmware terminal query')
                 return self.reply(200,self.server.firmware_transport.terminal_read(query['run'][0],int(query['after'][0])))
             except (ValueError,TypeError) as error:return self.reply(400,dict(error=str(error)))
-        if url.path=='/api/official-viz':return self.reply(200,self.server.controller.visualization_status(parse_qs(url.query).get('theme',[None])[0]))
+        if url.path=='/api/official-viz':
+            controller=self.server.controller
+            value=controller.visualization_status(parse_qs(url.query).get('theme',[None])[0])
+            if value.get('phase')=='starting' and value.get('backend')=='windows_native':
+                from official_viewer import prepare_url
+                try:prepare=prepare_url(controller.official_viz,value,self.server.server_address[1],
+                                        parse_qs(url.query).get('theme',[None])[0])
+                except (OSError,ValueError,TypeError,RuntimeError):prepare=None
+                if prepare:value['renderer_prepare_url']=prepare
+            return self.reply(200,value)
         if url.path=='/api/device-inventory':return self.reply(200,self.server.controller.device_inventory())
         if url.path=='/api/calibration-connection':return self.reply(200,self.server.controller.calibration_handover.snapshot())
         if url.path=='/api/calibration-guide':

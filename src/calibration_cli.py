@@ -297,22 +297,33 @@ class CalibrationCLI:
     def _invalidate_metadata(self):
         with self.lock:self.metadata_epoch+=1;self.cache=None
 
-    def preflight_guided(self, profile, side, replace=False, *, create_profile=False):
-        """Read-only preflight may run while this workspace owns the Viewer."""
-        from calibration_guided import validate_profile
+    def preflight_guided(self, profile, side, replace=False, *, create_profile=False, named_only=False):
+        """Check before releasing a Viewer/preview, without switching the wearer."""
+        from official_device_discovery import use_native
         if (not isinstance(profile,str) or not _NAME.fullmatch(profile) or profile.lower()=='default'
                 or type(create_profile) is not bool or type(replace) is not bool):
             raise ValueError('请选择或填写命名佩戴者 / Select or create a named SDK user')
         if side not in ('left','right'):raise ValueError('请先确认手套左右手 / Verify the selected glove side')
-        self.profile_read_check()
         config=load_config()
+        if not create_profile and not named_only and use_native(config):
+            # Both release paths discard this observation. Start must read the
+            # wearer again after the previous owner has fully closed.
+            current,_=self._current_guided_profile(config,profile,side,replace,None)
+            if current is not None:return current
+        else:self.profile_read_check()
+        return self._named_guided_profile(config,profile,side,replace,create_profile)
+
+    @staticmethod
+    def _named_guided_profile(config,profile,side,replace,create_profile):
+        from calibration_guided import validate_profile
         users=cli_json(config,'user','list').get('users')
         if not isinstance(users,list):raise ValueError('Invalid SDK user list')
-        exists=any(isinstance(u,dict) and u.get('name')==profile for u in users)
+        matches=sum(1 for u in users if isinstance(u,dict) and u.get('name')==profile)
+        if matches>1:raise ValueError('佩戴者名称重复，请核对档案 / Ambiguous SDK user name')
         if create_profile:
-            if exists:raise ValueError('佩戴者名称已存在 / SDK user already exists')
+            if matches:raise ValueError('佩戴者名称已存在 / SDK user already exists')
             return dict(name=profile,left_hand=dict(calibrated=False),right_hand=dict(calibrated=False))
-        if not exists:raise ValueError('未找到佩戴者 / Unknown SDK user')
+        if not matches:raise ValueError('未找到佩戴者 / Unknown SDK user')
         return validate_profile(cli_json(config,'user','show',profile),profile,side,replace)
 
     def _current_guided_profile(self,config,profile,side,replace,cancel_check):
@@ -340,9 +351,11 @@ class CalibrationCLI:
         if 'is_current' not in current:
             # Older CLI responses need the full named lookup. Preserve the
             # original SDK identity, even when the display name is reused.
-            checked(self.preflight_guided(profile,side,replace))
+            self.profile_read_check()
+            checked(self._named_guided_profile(config,profile,side,replace,False))
             if cancel_check is not None:cancel_check()
             current=checked(cli_json(config,'user','show'))
+            require_sdk_user(read_current_sdk_user(profile),identity,profile)
         return current,identity
 
     def restore_backup(self,backup_id,expected_sha256,*,restore_copy=False):
@@ -394,7 +407,7 @@ class CalibrationCLI:
                     if not create_profile:
                         current,expected_user=self._current_guided_profile(config,profile,side,replace,cancel_check)
                     if current is None:
-                        self.preflight_guided(profile,side,replace,create_profile=create_profile)
+                        self.preflight_guided(profile,side,replace,create_profile=create_profile,named_only=True)
                         if not create_profile:current=cli_json(config,'user','show')
                     if cancel_check is not None:cancel_check()
                     if create_profile or current.get('name')!=profile:

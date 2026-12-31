@@ -32,6 +32,7 @@
  consoleState=window.WujiConnection?.state?.()||null;
  const selectedByKind=new Map(),cards=new Map(),discoveryHolds=new Set();
  const getTime=value=>{if(typeof value==='number'&&Number.isFinite(value))return value<1e12?value*1000:value;if(typeof value==='string'){const parsed=Date.parse(value);return Number.isFinite(parsed)?parsed:0;}return 0;};
+ const completedAt=()=>getTime(Object.hasOwn(inventory||{},'scan_completed_at')?inventory.scan_completed_at:inventory?.scanned_at);
  const sessionOwner=()=>{
   const owner=window.WujiDeviceUse?.current(),state=consoleState||{},g=state.glove||{},v=state.official_viz||{};if(!online||!owner)return null;
   if(owner.kind!=='glove')return owner;
@@ -281,7 +282,7 @@
   scanButton.setAttribute('aria-label',retryRead?t('重新读取设备列表','Reload device list'):!discoveryWanted?t('添加设备，恢复自动查找','Add device and resume automatic discovery'):t('重新查找设备','Find devices again'));
   scanButton.disabled=using||discoveryHolds.size>0||(!retryRead&&(!online||busy||discoveryWanted&&waiting));
   scanButton.title=retryRead?scanText.textContent:!online?t('正在读取设备状态','Reading device status'):!discoveryWanted?t('恢复自动查找','Resume automatic discovery'):waiting?(noticeText(inventory?.blocked_reason)||t('当前会话暂不允许查找','Discovery is unavailable during this session')):'';
-  const completed=getTime(Object.hasOwn(inventory||{},'scan_completed_at')?inventory.scan_completed_at:inventory?.scanned_at);
+  const completed=completedAt();
   discoveryState.title=completed?t('上次查找结束于 ','Last checked at ')+new Date(completed).toLocaleTimeString(window.WujiLocale?.lang==='en'?'en-US':'zh-CN'):'';
   for(const entry of statRows){setText(entry.value,String(all.filter(d=>d.kind===entry.kind&&d.side===entry.side).length));setText(entry.label,t((entry.side==='left'?'左':'右')+(entry.kind==='hand'?'灵巧手':'手套'),(entry.side==='left'?'Left ':'Right ')+(entry.kind==='hand'?'hand':'glove')));}
   filters.setAttribute('aria-label',t('筛选设备','Filter devices'));for(const button of filterButtons){setText(button,button.dataset.filter==='all'?t('全部','All'):button.dataset.filter==='hand'?t('灵巧手','Hands'):t('手套','Gloves'));button.setAttribute('aria-pressed',String(button.dataset.filter===filter));}
@@ -354,7 +355,15 @@
   }
  }
  function activeScan(){return inventory?.scanning===true&&online&&discoveryWanted&&!discoveryHolds.size&&visible();}
- function schedule(delay=activeScan()?300:1000){clearTimeout(timer);if(!destroyed)timer=setTimeout(tick,delay);}
+ function schedule(delay=activeScan()?300:1000){
+  clearTimeout(timer);if(destroyed)return;
+  // Preserve five seconds of idle time, without rounding up to the next poll.
+  if(delay&&online&&discoveryWanted&&!discoveryHolds.size&&inventory?.scan_allowed===true&&!inventory.scanning&&visible()){
+   const remaining=completedAt()+5000-Date.now();
+   if(remaining>0)delay=Math.min(delay,Math.ceil(remaining));
+  }
+  timer=setTimeout(tick,delay);
+ }
  async function refresh(){
   if(destroyed||loading)return loading;
   const own=serviceRevision,network=networkReadRevision;
@@ -381,7 +390,8 @@
    await loading;if(!visible()||!current())return false;
   }
   if(destroyed||discoveryHolds.size||using||!online)return false;
-  if(!manual&&(consoleState?.connection_switch?.busy===true||window.WujiConnectionSwitch?.busy()===true))return false;
+  if(!manual&&(!discoveryWanted||!visible()||consoleState?.connection_switch?.busy===true||window.WujiConnectionSwitch?.busy()===true||
+      [...connectionSnapshot().owners].some(owner=>!sessionBaseline.has(owner))))return false;
   if(scanning||inventory?.scanning===true){
    if(manual&&!manualScan){manualScan=true;render();}
    return false;
@@ -391,41 +401,48 @@
   scanning=true;manualScan=manual;render();
   try{const response=await fetch('/api/action',{method:'POST',headers:{'Content-Type':'application/json','X-Console-Token':token},body:JSON.stringify({name:'device_inventory_scan',...manual?{retry_network:true}:{}}),signal:AbortSignal.timeout(15000)}),value=await response.json();if(!current())return false;if(!response.ok||value.ok===false)throw Error(value.error||t('设备查找未完成','Discovery did not complete'));backoffUntil=0;await refresh();return true;}
   catch(error){if(current()){localError=error.message;backoffUntil=Date.now()+5000;}return false;}
-  finally{if(own===serviceRevision&&!destroyed){if(!current())manualScan=false;scanning=false;render();schedule();}}
+  finally{if(own===serviceRevision&&!destroyed){if(!current())manualScan=false;scanning=false;render();schedule(current()?undefined:0);}}
  }
  async function tick(){
   if(destroyed)return;
+  const own=serviceRevision,network=networkReadRevision;
   if(visible()){
    // Poll the in-progress directory read more often, without starting more
    // device searches. Background and paused pages keep their original cadence.
    const watching=activeScan();
    if(!inventory||Date.now()-lastRead>=(watching?300:inventory.scanning?1000:5000))await refresh();
+   // Returning to Devices or changing docks can start a second, authoritative
+   // read behind the old one. Don't wait another poll or act on the old list.
+   if(own===serviceRevision&&network===networkReadRevision&&loading)await loading;
+   if(own!==serviceRevision||network!==networkReadRevision)return;
    if(destroyed||!visible()){schedule();return;}
-   const completed=getTime(Object.hasOwn(inventory||{},'scan_completed_at')?inventory.scan_completed_at:inventory?.scanned_at),elapsed=Date.now()-completed;
-   if(!watching&&discoveryWanted&&online&&(!completed||elapsed<0||elapsed>=5000))await scan(false);
+   const completed=completedAt(),elapsed=Date.now()-completed;
+   if(!activeScan()&&discoveryWanted&&online&&(!completed||elapsed<0||elapsed>=5000))await scan(false);
    render();
   }
-  schedule();
+  if(own===serviceRevision&&network===networkReadRevision)schedule();
  }
  scanButton.onclick=()=>scanButton.disabled?false:!online?refresh():discoveryWanted?scan(true):findMore();
  function visibilityChanged(){if(visible()){schedule(0);window.WujiNetwork?.observe(inventory).catch(()=>{});}}
  const observer=new MutationObserver(visibilityChanged);for(let element=host;element;element=element.parentElement)observer.observe(element,{attributes:true,attributeFilter:['hidden','class','style','data-page','data-hub-tab']});
  let page=document.body?.dataset?.page;
+ function recheckDirectory(homeOnly=false){
+  // A GET already under way can still describe the previous scene.
+  const own=serviceRevision,network=networkReadRevision;
+  const read=()=>{
+   if(destroyed||loading||own!==serviceRevision||network!==networkReadRevision||homeOnly&&page!=='home')return;
+   lastRead=0;
+   if(visible()){void refresh();schedule(0);}
+  };
+  if(loading)loading.then(read);else read();
+ }
  function pageChanged(event){
   const returning=event.detail==='home'&&page&&page!=='home';
   page=event.detail;
   if(returning&&!destroyed){
    // A filter from the last visit may hide the only remaining session.
    filter='all';render();
-   // Read the passive directory on return even if the last poll was recent.
-   // A GET already under way can still describe the previous scene.
-   const own=serviceRevision,network=networkReadRevision;
-   const read=()=>{
-    if(destroyed||loading||own!==serviceRevision||network!==networkReadRevision||page!=='home')return;
-    lastRead=0;
-    if(visible())void refresh();
-   };
-   if(loading)loading.then(read);else read();
+   recheckDirectory(true);
   }
   visibilityChanged();
  }
@@ -455,11 +472,14 @@
   discoveryWanted=true;pausedForSession=false;sessionBaseline.clear();
   select('');
  }
+ const sessionBusy=s=>s.connection_switch?.busy===true||s.glove?.busy===true||s.official_viz?.active===true||
+  s.calibration?.run?.running===true||s.calibration?.running===true||!!s.connection&&s.connection!=='disconnected';
  window.addEventListener('console-state',event=>{
   const previous=consoleState,next=event.detail;
   if(!previous?.csrf&&next?.csrf&&!destroyed&&visible())schedule(0);
   if(previous?.csrf&&next?.csrf&&previous.csrf!==next.csrf){
    retireInventory();
+   if(!destroyed&&visible())schedule(0);
   }
   else if(previous?.csrf&&previous.csrf===next?.csrf){
    const before=previous.official_viz?.network_revision,after=next.official_viz?.network_revision;
@@ -468,6 +488,8 @@
     // Retain verified session ownership, but never offer an old port's advertisement.
     if(inventory)inventory={...inventory,devices:inventory.devices.map(row=>({...row,stale:true,selectable:false})),network_notice:null};
     schedule(0);
+   }else if(next.connection==='disconnected'&&sessionBusy(previous)&&!sessionBusy(next)&&!destroyed&&visible()){
+    recheckDirectory();
    }else if(!destroyed&&online&&inventory?.scanning===true&&visible()){
     wakeOnDiscoveryProgress(previous,next);
    }

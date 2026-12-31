@@ -1,4 +1,4 @@
-"""Optional pinned Windows advertisement reader. Never load vendor code into the server."""
+"""Isolated Windows SDK readers. Never load vendor code into the server."""
 import hashlib
 import importlib.util
 import json
@@ -69,6 +69,81 @@ def _read(sdk,check_only):
     return dict(version=VERSION,devices=rows,observed_at=time.time())
 
 
+def _glove_identity(sdk,address,serial,side,guard):
+    """One exclusive, read-only handle. Never substitute cached serial metadata."""
+    options=sdk.ConnectOptions(enable_bridge=False,auto_time_sync_interval_ms=None)
+    manager=sdk.SdkManager.instance()
+    guard()
+    device=manager.connect(address=address,device_name='workbench_calibration_identity',options=options)
+    try:
+        if not isinstance(device,sdk.WujiGlove) or device.serial_number!=serial:
+            raise ValueError('Unexpected glove identity')
+        guard()
+        if device.sn().get()!=serial:raise ValueError('Unexpected glove serial')
+        guard()
+        if device.handedness().get()!=side:raise ValueError('Unexpected glove side')
+        guard()
+        if device.sn().get()!=serial:raise ValueError('Glove changed during verification')
+        guard()
+    finally:
+        if device.disconnect() is False:
+            raise ValueError('Glove disconnect was not confirmed')
+
+
+def glove_check_main(token,scratch):
+    """Called only by the guided worker, in the same private Windows job."""
+    from cli_coordination import reservation,identity,root_folder
+    from windows_process_job import current_in_named_job
+    from native_calibration import _attach_pipes
+    from official_visualization import _viewer_selector
+    from windows_ethernet import TOPOLOGY
+    _attach_pipes(output_only=True)
+    folder=root_folder()
+    if not re.fullmatch('[0-9a-f]{32}',token):return 1
+    name='Local\\HandWorkbench-OfficialCalibration-'+token
+    if not current_in_named_job(name):return 1
+    marker=reservation(folder)
+    serial=marker.get('serial')
+    side=marker.get('side')
+    route=marker.get('calibration_route')
+    if (marker.get('kind')!='calibration' or marker.get('interface')!='guided'
+            or marker.get('backend')!='windows_native' or marker.get('job_name')!=name
+            or marker.get('cli_version')!=VERSION or marker.get('token')!=token
+            or not marker.get('start') or not isinstance(serial,str) or not serial.startswith('WG1')
+            or not isinstance(route,dict) or side not in ('left','right') or route.get('side')!=side):
+        return 1
+    selector=_viewer_selector(serial,VERSION,route)
+    if selector[0]!='--address':return 1
+    revision=TOPOLOGY.read(refresh=True)
+    links=TOPOLOGY.links()
+    def guard():
+        if (not links or reservation(folder)!=marker or identity(marker['pid'])!=marker['start']
+                or TOPOLOGY.read(refresh=True)!=revision or TOPOLOGY.links()!=links
+                or _viewer_selector(serial,VERSION,route)!=selector):
+            raise ValueError('Glove verification owner or Ethernet link changed')
+    guard()
+    root=_root()
+    _isolate(scratch)
+    # Only a failure *before* touching the device permits the CLI fallback.
+    try:
+        with os.add_dll_directory(str((root/UNWIND).parent)):sdk=_load(root)
+    except (OSError,ImportError,WindowsSDKUnavailable):
+        print(json.dumps(dict(unavailable=token)),flush=True)
+        return 0
+    guard()
+    _glove_identity(sdk,selector[1],serial,side,guard)
+    print(json.dumps(dict(token=token,serial=serial,side=side,address=selector[1])),flush=True)
+    return 0
+
+
+def _isolate(scratch):
+    for key in ('HOME','APPDATA','USERPROFILE','LOCALAPPDATA','WUJI_STUDIO_DATA','WUJI_OFFICIAL_CLI_DATA'):
+        os.environ[key]=scratch
+    for key in ('WUJI_MANAGED_RUNTIME','WSL_DISTRO_NAME'):
+        os.environ.pop(key,None)
+    os.environ.update(WUJI_TELEMETRY_DISABLE='1',WUJI_NO_UPDATE_CHECK='1')
+
+
 def _owns(folder,token):
     from cli_coordination import reservation,identity
     if not re.fullmatch('[0-9a-f]{32}',token):return False
@@ -88,11 +163,7 @@ def worker_main(token=None,scratch=None):
     root=_root()
     # The parent owns scan scratch so killing a cancelled worker cannot leak it.
     with (nullcontext(scratch) if token else tempfile.TemporaryDirectory(prefix='wb-sdk-')) as scratch:
-        for key in ('HOME','APPDATA','USERPROFILE','LOCALAPPDATA','WUJI_STUDIO_DATA','WUJI_OFFICIAL_CLI_DATA'):
-            os.environ[key]=scratch
-        for key in ('WUJI_MANAGED_RUNTIME','WSL_DISTRO_NAME'):
-            os.environ.pop(key,None)
-        os.environ.update(WUJI_TELEMETRY_DISABLE='1',WUJI_NO_UPDATE_CHECK='1')
+        _isolate(scratch)
         with os.add_dll_directory(str((root/UNWIND).parent)):
             sdk=_load(root)
             if token is not None and not _owns(folder,token):return 2

@@ -55,9 +55,70 @@
    return !!warmSerial&&home()&&warmSerial===serialOf(consoleState?.official_viz?.reported_device)&&
     !!verifiedSession(consoleState)&&viewMode==='device'&&task==='view'&&!calibrationRunning&&!calibrationBusy;
   }
+  // Preparation only compiles the local renderer. A starting session has no
+  // authority to open a stream. Promotion below still requires both live reads.
+  let preparing=null,opening=null,attempted='';
+  function prepareContext(sn){
+   return !destroyed&&!offlineService&&window.parent===window&&!document.hidden&&
+    viewMode==='device'&&task==='view'&&!calibrationRunning&&!calibrationBusy&&pending!=='official_viz_stop'&&
+    (home()?warmSerial===sn:document.body.dataset.page==='connection'&&visible()&&(!wantedSerial||wantedSerial===sn));
+  }
+  function starting(v){
+   const sn=v?.device?.sn;
+   return v?.backend==='windows_native'&&v.supported===true&&v.active===false&&v.phase==='starting'&&v.busy===true&&
+    !v.error&&!v.reported_device&&v.device?.device_type==='wuji_glove'&&['left','right'].includes(v.device.handedness)&&
+    typeof sn==='string'&&/^WG1[A-Za-z0-9_-]{1,77}$/.test(sn)&&
+    typeof v.session_id==='string'&&/^[a-f0-9]{32}$/.test(v.session_id)?v.backend+'|'+v.session_id+'|'+sn:'';
+  }
+  function prepareIntent(){
+   const v=consoleState?.official_viz,key=starting(v);
+   return key&&typeof consoleState.csrf==='string'&&consoleState.csrf&&prepareContext(v.device.sn)?key:'';
+  }
+  function matchingGlove(p){
+   const current=consoleState?.official_viz,transition=consoleState?.connection_switch;
+   if(!fresh||p.service!==consoleState?.csrf||p.request!==transition?.request_id||p.attempt!==transition?.attempt_id||
+      !prepareContext(p.sn)||current?.active&&transition?.current_owner?.kind!=='glove'||
+      p.key!==(starting(current)||verifiedSession(consoleState))||p.key!==(starting(state)||viewerSession(state)))return false;
+   for(const row of [current.device,current.reported_device,state.device,state.reported_device]){
+    if(!row)continue;
+    if(row.sn!==p.sn||row.device_type&&row.device_type!=='wuji_glove'||row.kind&&row.kind!=='glove'||row.side_conflict)return false;
+    for(const value of [row.handedness,row.side]){
+     if(!value)continue;
+     const side=text(value).toLowerCase().replace(/^handedness\./,'');
+     if(!['left','right'].includes(side)||p.side&&side!==p.side)return false;
+     p.side=side;
+    }
+   }
+   return true;
+  }
+  function discardPreparation(){
+   if(!preparing)return;
+   clearTimeout(preparing.timer);preparing.node.remove();preparing=null;
+  }
+  function failPreparation(p){
+   if(preparing===p)discardPreparation();
+   else if(opening===p){detach();syncFrame();}
+  }
+  function prepareRenderer(){
+   const key=prepareIntent(),address=state?.renderer_prepare_url;
+   if(preparing&&(!matchingGlove(preparing)||starting(state)&&address!==preparing.address))discardPreparation();
+   if(!key||key!==starting(state)||!fresh||frame||preparing||attempted===key||
+      typeof address!=='string'||!/^http:\/\/127\.0\.0\.1:[1-9]\d{3,4}\/prepare\/[a-f0-9]{32}$/.test(address))return;
+   let source;try{source=new URL(address);}catch{return;}
+   if(source.href!==address||Number(source.port)<1024||source.port===new URL(location.origin).port)return;
+   const p={key,sn:state.device.sn,service:consoleState.csrf,origin:source.origin,address,ready:false,
+    request:consoleState.connection_switch?.request_id,attempt:consoleState.connection_switch?.attempt_id};
+   if(!matchingGlove(p))return;
+   const node=document.createElement('iframe');p.node=node;preparing=p;attempted=key;
+   node.hidden=true;node.referrerPolicy='no-referrer';node.allow='fullscreen';
+   node.setAttribute('sandbox','allow-scripts allow-same-origin');
+   node.addEventListener('error',()=>failPreparation(p));
+   p.timer=setTimeout(()=>{if(preparing===p)discardPreparation();},10000);
+   node.src=address;viewStage.append(node);
+  }
   function setText(id,value){if($(id).textContent!==value)$(id).textContent=value;}
   function setFocus(value){const next=!!value,changed=next!==focus,area=host.closest('.page-area');if(changed&&next)savedScroll=area?.scrollTop||0;focus=next;document.body.dataset.officialVizFocus=String(focus);root.dataset.focus=String(focus);if(changed&&area)area.scrollTop=focus?0:savedScroll;$('ov-focus').setAttribute('aria-pressed',String(focus));setText('ov-focus',focus?t('恢复布局','Restore layout'):t('专注查看','Focus view'));}
-  function detach(){if(frame){frame.removeAttribute('src');frame.remove();frame=null;}frameSession=frameUrl='';frameLoaded=false;frameReady=false;root.dataset.rendererReady='false';}
+  function detach(){if(opening){clearTimeout(opening.timer);opening=null;}if(frame){frame.removeAttribute('src');frame.remove();frame=null;}frameSession=frameUrl='';frameLoaded=false;frameReady=false;root.dataset.rendererReady='false';}
   function checkedUrl(value){
    if(typeof value!=='string'||!value.trim())return '';
    const u=new URL(value,location.origin),loopback=['127.0.0.1','localhost','[::1]'].includes(u.hostname);
@@ -68,14 +129,26 @@
    if(destroyed)return;
    const blank=viewMode==='offline',shown=visible(),session=viewerSession(state),verified=verifiedSession(consoleState);
    if(!home()||blank||task!=='view'||calibrationRunning||calibrationBusy||pending==='official_viz_stop')clearWarm();
+   prepareRenderer();
    const live=!offlineService&&fresh&&state?.active===true&&state.phase==='running'&&pending!=='official_viz_stop'&&
     (!native(state)&&!native(consoleState?.official_viz)||!!session&&session===verified);
    const show=task==='view'&&!calibrationRunning&&!calibrationBusy&&
     (blank?shown&&offline?.available===true:live&&(shown||canWarm()&&session===verified));let url='';
    if(show)try{url=checkedUrl(blank?offline.url+'?hide_welcome_screen&persist=0&notebook=0&theme='+theme():state.viewer_url);}catch(error){viewerError=error.message;}
-   if(!show||!url){detach();$('ov-empty').hidden=false;$('ov-frame-status').hidden=true;return;}
+   if(opening&&!matchingGlove(opening))detach();
+   if(!show||!url){if(show)discardPreparation();detach();$('ov-empty').hidden=false;$('ov-frame-status').hidden=true;return;}
    if(frame&&frameUrl===url&&frameSession===(blank?'':session))return;
-   detach();viewerError='';frameUrl=url;frameSession=blank?'':session;frame=document.createElement('iframe');frame.id='ov-frame';frame.title=t('Wuji CLI 原版可视化','Original Wuji CLI visualization');frame.referrerPolicy='no-referrer';frame.allow='fullscreen';
+   const p=!blank&&preparing?.ready&&preparing.key===session&&session===verified?preparing:null;
+   if(p){clearTimeout(p.timer);preparing=null;}else discardPreparation();
+   detach();viewerError='';frameUrl=url;frameSession=blank?'':session;frame=p?p.node:document.createElement('iframe');frame.id='ov-frame';frame.title=t('Wuji CLI 原版可视化','Original Wuji CLI visualization');frame.referrerPolicy='no-referrer';frame.allow='fullscreen';
+   if(p){
+    // Moving or re-appending an iframe destroys its compiled module.
+    opening=p;frame.hidden=false;$('ov-empty').hidden=true;renderFrameStatus();
+    p.timer=setTimeout(()=>failPreparation(p),2800);
+    try{frame.contentWindow.postMessage({type:'OPEN',theme:theme(),session:state.session_id},p.origin);}
+    catch{failPreparation(p);}
+    return;
+   }
    const current=frame;frame.addEventListener('load',()=>{if(frame!==current)return;frameLoaded=true;renderFrameStatus();});
    frame.addEventListener('error',()=>{if(frame!==current)return;viewerError=t('画面载入失败，可重新载入；CLI 会话仍需单独停止。','Viewer loading failed. Reload the view; stop the CLI session separately.');render();});
    frame.src=url;viewStage.append(frame);$('ov-empty').hidden=true;renderFrameStatus();
@@ -155,7 +228,7 @@
    if(destroyed||loading)return loading;
    const epoch=readEpoch;loading=(async()=>{try{const r=await fetch('/api/official-viz?theme='+theme(),{cache:'no-store',signal:AbortSignal.timeout(6000)});if(!r.ok)throw Error(t('无法读取可视化状态，请重试。','Visualization status is unavailable. Retry.'));const next=await r.json();if(!next||typeof next.active!=='boolean'||typeof next.supported!=='boolean'||typeof next.phase!=='string')throw Error(t('可视化状态不完整。','Incomplete visualization state.'));if(epoch!==readEpoch)return;state=next;fresh=true;transportError='';}
     catch(error){if(epoch===readEpoch){fresh=false;transportError=error.message;}}
-    finally{loading=null;if(!destroyed){render();window.dispatchEvent(new CustomEvent('official-viz-update',{detail:{state,fresh}}));if(epoch!==readEpoch&&!offlineService&&(visible()||state?.active||canWarm()))queueMicrotask(refresh);}}})();return loading;
+    finally{loading=null;if(!destroyed){render();window.dispatchEvent(new CustomEvent('official-viz-update',{detail:{state,fresh}}));if(epoch!==readEpoch&&!offlineService&&(visible()||state?.active||canWarm()||prepareIntent()))queueMicrotask(refresh);}}})();return loading;
   }
   async function loadOffline(){
    if(offlineLoading)return offlineLoading;
@@ -214,22 +287,32 @@
   $('ov-mode-offline').onclick=()=>selectMode(viewMode==='offline'?'device':'offline');$('ov-mode-device').onclick=()=>selectMode('device');
   $('ov-focus').onclick=()=>setFocus(!focus);$('ov-reload').onclick=()=>{detach();viewerError='';if(viewMode==='offline'&&!offline)loadOffline();else syncFrame();render();};logs.addEventListener('toggle',renderLogs);
   const onEscape=e=>{if(e.key==='Escape'&&focus){setFocus(false);$('ov-focus').focus();}},onLanguage=()=>render(),onTheme=()=>{render();if(visible()||state?.active)refresh();};
-  const onReady=event=>{if(frame&&frameUrl&&event.source===frame.contentWindow&&event.origin===new URL(frameUrl).origin&&event.data==='READY'){frameReady=true;renderFrameStatus();}};
+  const onReady=event=>{
+   const p=preparing||opening;
+   if(p&&event.source&&event.source===p.node.contentWindow&&event.origin===p.origin){
+    if(event.data==='WASM_FAILED'||!matchingGlove(p)){failPreparation(p);return;}
+    if(p===preparing&&event.data==='WASM_READY')p.ready=true;
+    if(p===opening&&event.data==='READY'){clearTimeout(p.timer);opening=null;frameLoaded=frameReady=true;renderFrameStatus();}
+    return;
+   }
+   if(!opening&&frame&&frameUrl&&event.source===frame.contentWindow&&event.origin===new URL(frameUrl).origin&&event.data==='READY'){frameReady=true;renderFrameStatus();}
+  };
   window.addEventListener('message',onReady);
   function invalidateViewer(){
-   readEpoch++;clearWarm();state=null;fresh=false;
+   readEpoch++;clearWarm();discardPreparation();state=null;fresh=false;
    if(viewMode==='device')detach();
   }
   function onOffline(){offlineService=true;consoleState=null;invalidateViewer();render();}
   function onConsole(event){
-   const before=verifiedSession(consoleState),next=event.detail,after=verifiedSession(next);
+   const before=verifiedSession(consoleState),priorIntent=prepareIntent(),next=event.detail,after=verifiedSession(next);
    const changed=offlineService||consoleState?.csrf&&consoleState.csrf!==next?.csrf;
    if(changed||before&&before!==after)invalidateViewer();
    consoleState=next;offlineService=false;
    if(previewErrorOwner&&!samePreviewIntent(previewErrorOwner,consoleState,true)){actionError='';previewErrorOwner=null;}
    // A state transition wakes the authoritative, themed Viewer read. Never
    // mount a URL from the notification or let a previous GET replace it.
-   if((after!==before||changed)&&(visible()||canWarm())){
+   const intent=prepareIntent();
+   if(((after!==before||changed)&&(visible()||canWarm()))||(intent&&intent!==priorIntent)){
     if(loading)readEpoch++;
     void refresh();
    }
@@ -239,6 +322,8 @@
    const {mode,device}=event.detail||{};
    if(mode==='official'&&device?.kind==='glove'&&home()&&(!verifiedSession(consoleState)||frameSession))warm(serialOf(device));
    else clearWarm();
+   if(mode!=='official'||serialOf(device)!==preparing?.sn)discardPreparation();
+   if(prepareIntent())void refresh();
    syncFrame();
   }
   window.addEventListener('console-state',onConsole);window.addEventListener('console-offline',onOffline);
@@ -253,7 +338,7 @@
   function setCalibrationState(value){const running=value?.running===true,busy=value?.busy===true,verified=value?.verified===true,meta={ready:value?.ready===true,human:value?.human===true,reason:text(value?.reason),runtime:text(value?.runtime,200),status:text(value?.status,100),terminal:value?.terminal===true,actionLabel:text(value?.actionLabel,80),guided:value?.guided===true};if(running===calibrationRunning&&busy===calibrationBusy&&verified===calibrationVerified&&JSON.stringify(meta)===JSON.stringify(calibrationMeta))return;if(running!==calibrationRunning||busy!==calibrationBusy)readEpoch++;calibrationRunning=running;calibrationBusy=busy;calibrationVerified=verified;calibrationMeta=meta;render();}
   const onSelection=event=>{const serial=serialOf(event.detail?.device);if(serial!==warmSerial)clearWarm();selectDevice(serial);};
   window.addEventListener('device-inventory-selection',onSelection);
-  const api={refresh,syncVisibility,showDeviceMode,selectDevice,selection,setFocus,setTask,attachCalibration(node){calibrationLayer=node;stage.append(node);render();},setCalibrationState,snapshot:()=>({state,fresh,pending,task}),destroy(){destroyed=true;clearWarm();window.removeEventListener('console-offline',onOffline);window.removeEventListener('device-inventory-use',onUse);clearInterval(timer);observer.disconnect();themeObserver.disconnect();sizeObserver.disconnect();document.removeEventListener('keydown',onEscape);document.removeEventListener('visibilitychange',syncVisibility);window.removeEventListener('workspace-page',syncVisibility);window.removeEventListener('hashchange',syncVisibility);window.removeEventListener('wuji-language',onLanguage);window.removeEventListener('message',onReady);window.removeEventListener('console-state',onConsole);window.removeEventListener('device-inventory-selection',onSelection);window.removeEventListener('connection-switch-update',render);setFocus(false);detach();root.remove();mounted=null;}};
+  const api={refresh,syncVisibility,showDeviceMode,selectDevice,selection,setFocus,setTask,attachCalibration(node){calibrationLayer=node;stage.append(node);render();},setCalibrationState,snapshot:()=>({state,fresh,pending,task}),destroy(){destroyed=true;clearWarm();discardPreparation();window.removeEventListener('console-offline',onOffline);window.removeEventListener('device-inventory-use',onUse);clearInterval(timer);observer.disconnect();themeObserver.disconnect();sizeObserver.disconnect();document.removeEventListener('keydown',onEscape);document.removeEventListener('visibilitychange',syncVisibility);window.removeEventListener('workspace-page',syncVisibility);window.removeEventListener('hashchange',syncVisibility);window.removeEventListener('wuji-language',onLanguage);window.removeEventListener('message',onReady);window.removeEventListener('console-state',onConsole);window.removeEventListener('device-inventory-selection',onSelection);window.removeEventListener('connection-switch-update',render);setFocus(false);detach();root.remove();mounted=null;}};
   mounted={host,api};render();syncVisibility();return api;
  }
  window.WujiOfficialViz={mount,showDeviceMode(){mounted?.api.showDeviceMode();},async selectDevice(serial){await mounted?.api.refresh();mounted?.api.selectDevice(serial);}};

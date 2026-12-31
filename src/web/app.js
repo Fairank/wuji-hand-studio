@@ -236,11 +236,21 @@
   window.addEventListener('wuji-language',()=>{controls();if(service&&state){renderCapture(state.recording);renderSessions(state.sessions);}else el('record-progress').textContent=t('采集状态未知，请恢复连接后核对','Recording state is unknown. Reconnect to verify it.');});
   document.querySelectorAll('input[name=task]').forEach(input=>input.addEventListener('change',()=>{const sampling=input.value==='sampling';el('annotation-note').textContent=sampling?'标签由你手动选择，不是模型的识别结果。每次触碰采集前先选择对应手指。':'先检查无触碰时的反馈。采集标签来自你的选择。';if(!sampling&&!state?.recording.active)el('annotation').value='baseline';}));
   el('presentation').addEventListener('click',()=>{const active=document.body.classList.toggle('presentation');el('presentation').textContent=active?'返回操作':'展示模式';el('presentation').setAttribute('aria-pressed',String(active));});
+  function pollDelay(){
+    if(waiter)return 0;
+    if(!service||document.hidden)return 500;
+    const v=state?.official_viz,run=state?.calibration?.run;
+    const starting=v?.backend==='windows_native'&&v.phase==='starting'&&v.device?.device_type==='wuji_glove'
+      ?v.started_at:run?.source==='official_jsonl_native'&&run.status==='starting'?run.started:null;
+    const age=Date.now()-1000*starting;
+    // Use the existing single read lane only during initial entry.
+    return starting&&age>=0&&age<5000?90:500;
+  }
   async function poll(){
     if(inFlight)return;inFlight=true;clearTimeout(pollTimer);const id=++pollId;
     try{const r=await fetch('/api/state',{cache:'no-store',signal:AbortSignal.timeout(3000)});if(!r.ok)throw Error();render(normalize(await r.json()));}
     catch{offline();}
-    finally{inFlight=false;if(waiter&&id>waiter.after){const w=waiter;waiter=null;for(const resolve of w.resolves)resolve();}pollTimer=setTimeout(poll,waiter?0:500);}
+    finally{inFlight=false;if(waiter&&id>waiter.after){const w=waiter;waiter=null;for(const resolve of w.resolves)resolve();}pollTimer=setTimeout(poll,pollDelay());}
   }
   poll();
 })();

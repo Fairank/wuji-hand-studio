@@ -34,7 +34,7 @@ class StreamRelay:
     Closing a relay never closes, stops, or sends an administrative command to
     the upstream server. All socket handles are explicitly non-inheritable.
     """
-    def __init__(self, upstream_port):
+    def __init__(self, upstream_port, *, reserved=None):
         if type(upstream_port) is not int or not 1 <= upstream_port <= 65535:
             raise ValueError('Expected an upstream TCP port from 1 to 65535')
         self._upstream = ('127.0.0.1', upstream_port)
@@ -45,10 +45,13 @@ class StreamRelay:
         self._workers = set()
         self._listener = None
         self._acceptor = None
-        listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM) if reserved is None else reserved
         try:
             listener.set_inheritable(False)
-            listener.bind(('127.0.0.1', 0))
+            if reserved is None:
+                listener.bind(('127.0.0.1', 0))
+            elif listener.family!=socket.AF_INET or listener.getsockname()[0]!='127.0.0.1' or not listener.getsockname()[1]:
+                raise ValueError('Expected a bound IPv4 loopback socket')
             listener.listen(CONNECTION_LIMIT)
             listener.settimeout(SELECT_TIMEOUT)
             self._port = listener.getsockname()[1]

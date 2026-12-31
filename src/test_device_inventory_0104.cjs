@@ -467,6 +467,85 @@ test('first service state wakes a waiting device page and sends discovery only o
   assert.equal(f.writes.length,1);
   assert.equal(f.timer().delay,300);
 });
+test('visible idle discovery wakes on its five-second deadline without rounding up to the next poll',async()=>{
+  let now=Date.now();
+  const f=fixture({clock:class extends Date{static now(){return now;}}});
+  await f.feed([],{scan_completed_at:(now-4670)/1000,scanning:false});
+  await f.timer().fn();assert.equal(f.timer().delay,330);assert.equal(f.writes.length,0);
+  now+=329;await f.timer().fn();assert.equal(f.timer().delay,1);assert.equal(f.writes.length,0);
+  now++;
+  const due=f.timer().fn();
+  assert.deepEqual(f.writes.map(w=>w.body),[{name:'device_inventory_scan'}]);
+  f.writes[0].finish({ok:true});await tick();
+  f.reads.at(-1)({devices:[],scan_allowed:false,scanning:true});await due;
+  assert.equal(f.timer().delay,300);
+});
+test('network changes while an old GET is outstanding start one automatic scan after the authoritative read',async()=>{
+  const f=fixture();
+  await f.feed([hand('OLD')],{scan_allowed:false,scanning:true,scan_completed_at:Date.now()/1000});
+  const old=f.api.refresh();
+  signal(f,{}, {},2);signal(f,{}, {},2);
+  const wake=f.timer().fn();
+  f.reads[1]({devices:[hand('OLD')],scan_allowed:true,scanning:false});await old;
+  assert.equal(f.reads.length,3);assert.equal(f.writes.length,0);assert.equal(f.api.select('OLD'),false);
+  f.reads[2]({devices:[],scanning:false,scan_allowed:true,scan_completed_at:null});await tick();
+  assert.deepEqual(f.writes.map(w=>w.body),[{name:'device_inventory_scan'}]);
+  f.writes[0].finish({ok:true});await tick();
+  f.reads.at(-1)({devices:[],scan_allowed:false,scanning:true});await wake;
+  assert.equal(f.writes.length,1);
+});
+test('return to Devices waits for the current page read and reacts when the last scan was cancelled',async()=>{
+  const f=fixture(),page=detail=>f.listeners['workspace-page']({detail});
+  await f.feed([], {scanning:true,scan_allowed:false});
+  page('glove');page('home');
+  const wake=f.timer().fn();assert.equal(f.reads.length,2);
+  f.reads[1]({devices:[],scan_allowed:true,scanning:false,scan_completed_at:null});await tick();
+  assert.equal(f.writes.length,1);
+  f.writes[0].finish({ok:true});await tick();
+  f.reads.at(-1)({devices:[],scan_allowed:false,scanning:true});await wake;
+  assert.equal(f.writes.length,1);
+});
+test('an old empty directory cannot trigger a scan while a new owner is connecting or discovery is paused',async()=>{
+  for(const stop of ['switch','owner','hidden','hold','hardware']){
+    const f=fixture();await f.feed([],{scanning:false,scan_completed_at:null});
+    if(stop==='owner')signal(f,{}, {busy:true,connection:'connecting'});
+    if(stop==='hardware')f.listeners['console-state']({detail:{csrf:'A',connection:'connecting'}});
+    if(stop==='hold')f.api.pauseDiscovery('firmware');
+    if(stop==='hidden')f.document.hidden=true;
+    if(stop==='switch')f.window.WujiConnectionSwitch={busy:()=>true};
+    const operation=f.timer().fn();await tick();
+    assert.equal(f.writes.length,0,stop);
+    await operation;
+  }
+});
+test('leaving a device session rechecks availability immediately, with no scan if another owner took over',async()=>{
+  for(const available of [true,false]){
+    const f=fixture();
+    signal(f,{}, {connection:'receiving',busy:true,glove_serial:'WG_TEST',stream:{fresh:true}});
+    await f.feed([{...hand('WG_TEST'),kind:'glove',in_use:true}],{scan_allowed:false,scan_completed_at:null});
+    await f.timer().fn();assert.equal(f.timer().delay,1000);
+    signal(f,{});signal(f,{});
+    assert.equal(f.timer().delay,0);
+    const idle=f.timer().fn();
+    assert.equal(f.reads.length,2);assert.equal(f.writes.length,0);
+    f.reads[1]({devices:[],scan_allowed:available,scanning:false,scan_completed_at:null});await tick();
+    assert.equal(f.writes.length,Number(available));
+    if(available){
+      f.writes[0].finish({ok:true});await tick();
+      f.reads.at(-1)({devices:[],scan_allowed:false,scanning:true});
+    }
+    await idle;
+  }
+});
+test('a replaced service cannot schedule discovery or postpone the new service wake',async()=>{
+  const f=fixture(),first=f.timer().fn();
+  f.publish('B',2);
+  f.reads[0]({devices:[hand('OUTDATED')],scan_allowed:true});await first;
+  assert.equal(f.timer().delay,0);assert.equal(f.writes.length,0);
+  const next=f.timer().fn();assert.equal(f.reads.length,2);
+  f.reads[1]({devices:[],scan_allowed:false});await next;
+  assert.equal(f.writes.length,0);assert.equal(f.api.select('OUTDATED'),false);
+});
 test('only active visible discovery polls early and it never triggers another scan',async()=>{
   let now=Date.now();const f=fixture({clock:class extends Date{static now(){return now;}}});
   await f.feed([],{scanning:true,scan_allowed:false});

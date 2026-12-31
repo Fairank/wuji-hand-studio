@@ -103,6 +103,51 @@ def _verified_target(serial,address,local,revision,links,query):
     return ['--address',address],verify
 
 
+def _sdk_target(marker):
+    """Use a fresh verified route only. Wait for the SDK reader to exit before capture."""
+    from windows_sdk_discovery import VERSION,available
+    route=marker.get('calibration_route')
+    serial=marker['serial']
+    side=marker.get('side')
+    if (marker.get('cli_version')!=VERSION or not isinstance(route,dict)
+            or side not in ('left','right') or route.get('side')!=side or not available()):
+        return None
+    import tempfile
+    from windows_ethernet import TOPOLOGY
+    from windows_process_job import OwnedProcess
+    from official_visualization import _viewer_selector,_unique_fields
+    revision=TOPOLOGY.read(refresh=True)
+    links=TOPOLOGY.links()
+    selector=_viewer_selector(serial,VERSION,route)
+    if not revision or not links or selector[0]!='--address':return None
+    token=marker['token']
+    remaining=min(route['seen']+8-time.time(),route['tick']+8-time.monotonic())
+    if remaining<3:return None
+    def guard():
+        if (reservation()!=marker or identity(marker['pid'])!=marker['start']
+                or TOPOLOGY.read(refresh=True)!=revision or TOPOLOGY.links()!=links
+                or _viewer_selector(serial,VERSION,route)!=selector):
+            raise ValueError('手套连接已变化，请重新查找 / Glove link changed during verification')
+    command=[sys.executable]
+    if not getattr(sys,'frozen',False):command.append(str(Path(__file__).with_name('desktop.py')))
+    with tempfile.TemporaryDirectory(prefix='wb-identity-',ignore_cleanup_errors=True) as scratch:
+        with OwnedProcess([*command,'--windows-sdk-glove-check',token,scratch],
+                stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.PIPE,
+                env=official_cli_environment()) as owned:
+            try:out,_=owned.process.communicate(timeout=min(5,remaining))
+            except subprocess.TimeoutExpired:
+                raise ValueError('手套身份核对超时，请重新查找 / Glove identity check timed out') from None
+            code=owned.process.returncode
+    guard()
+    if code or len(out)>2048:
+        raise ValueError('手套身份核对失败，请重新查找 / Glove identity check failed')
+    reply=json.loads(out,object_pairs_hook=_unique_fields)
+    if reply==dict(unavailable=token):return None
+    if reply!=dict(token=token,serial=serial,side=side,address=selector[1]):
+        raise ValueError('手套身份不符，请重新查找 / Glove identity receipt differs')
+    return selector,guard
+
+
 def worker_main(arguments):
     """Internal entry; no device command before job, user and side validation."""
     _attach_pipes()
@@ -149,11 +194,13 @@ def worker_main(arguments):
             elif marker.get('interface') in ('guided','restore'):raise ValueError('Owned worker mode cannot become an unrelated interactive terminal')
             # The official skill specifies the exact top-level typed value.
             # Missing, numeric or unknown values do not establish handedness.
-            selector,verify=(['--sn',serial],None)
-            if guided:selector,verify=_guided_target(serial,expected_side,marker.get('cli_version'),json_command,
-                                                    marker.get('calibration_route'))
-            hand={} if restoring else json_command('get','hand_side',*selector)
-            side=expected_side if restoring else hand.get('value') if isinstance(hand,dict) else None
+            fast=_sdk_target(marker) if guided else None
+            selector,verify=(fast[0] if fast else ['--sn',serial],None)
+            if guided and not fast:
+                selector,verify=_guided_target(serial,expected_side,marker.get('cli_version'),json_command,
+                                               marker.get('calibration_route'))
+            hand={} if restoring or fast else json_command('get','hand_side',*selector)
+            side=expected_side if restoring or fast else hand.get('value') if isinstance(hand,dict) else None
             if (side not in ('left','right') or expected_side!='auto' and side!=expected_side
                     or verify and hand!={'path':'hand_side','value':expected_side}):
                 raise ValueError('Selected glove hand side could not be verified / 手套左右手核对失败')
@@ -161,11 +208,14 @@ def worker_main(arguments):
             if device is not None and not isinstance(device,dict):raise ValueError('Invalid official device identity')
             for returned in (hand.get('sn'),hand.get('serial'),(device or {}).get('sn'),(device or {}).get('serial')):
                 if returned is not None and returned!=serial:raise ValueError('Official CLI returned a different device identity')
-            if verify:
-                verify()
+            if verify:verify()
+            if verify or fast:
                 require_sdk_user(read_current_sdk_user(user),marker.get('sdk_user'),user)
             component=prepare(strict=True)
             if component['version']!=marker.get('cli_version'):raise ValueError('Official CLI changed before capture')
+            if fast:
+                fast[1]()
+                require_sdk_user(read_current_sdk_user(user),marker.get('sdk_user'),user)
             if restoring:
                 from calibration_backups import supports_copy_restore
                 if supports_copy_restore(component['version']) != bool(restore_profile):

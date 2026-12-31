@@ -131,6 +131,8 @@ class OfficialVisualization:
         self.lock=threading.RLock();self.process=None;self.thread=None;self.token=None;self.config=None
         self.native_job=None;self.native_stop=threading.Event();self.native_cancel_sent=False
         self.transport=None
+        self._renderer_slot=None
+        self._renderer_closing=False
         self.scan_cancel=threading.Event();self.scan_done=threading.Event();self.scan_done.set()
         self.scan_finished=threading.Event();self.scan_finished.set()
         self.scan_token=None;self.scan_job=None;self.scan_needs_close=False
@@ -209,8 +211,54 @@ class OfficialVisualization:
             self.state['loopback_forwarding']=self.transport.forwarded
             return self.transport.url
 
+    def reserve_renderer(self,session,serial):
+        """Pin one non-listening loopback port for the renderer's restrictive CSP."""
+        from viewer_transport import BLOCKED
+        with self.lock:
+            if (self._renderer_closing or self.token!=session or self.state.get('phase')!='starting' or self.native_stop.is_set()
+                    or self.state.get('backend')!='windows_native'
+                    or (self.state.get('device') or {}).get('sn')!=serial):
+                raise ValueError('Viewer no longer starting')
+            if self._renderer_slot is None:
+                slot=socket.socket(socket.AF_INET,socket.SOCK_STREAM)
+                try:
+                    slot.set_inheritable(False)
+                    if hasattr(socket,'SO_EXCLUSIVEADDRUSE'):
+                        slot.setsockopt(socket.SOL_SOCKET,socket.SO_EXCLUSIVEADDRUSE,1)
+                    slot.bind(('127.0.0.1',0))
+                    if slot.getsockname()[1] in BLOCKED:raise ValueError('Unsupported browser port')
+                    self._renderer_slot=slot
+                except BaseException:
+                    slot.close()
+                    raise
+            return self._renderer_slot.getsockname()[1]
+
+    def activate_renderer(self,session,serial,side):
+        """Only a verified running glove can supply the opaque local data stream."""
+        from loopback_stream_relay import StreamRelay
+        with self.lock:
+            record=self.connection_record(serial,session)
+            if (self._renderer_closing or record['cli_version']!='2026.12.21' or record['side']!=side
+                    or self.native_stop.is_set() or self.state.get('backend')!='windows_native'
+                    or self.state.get('error') or self._renderer_slot is None
+                    or self.transport is None or self.transport.url!=self.state.get('viewer_url')):
+                raise ValueError('Viewer identity changed')
+            url=viewer_url(self.transport.url)
+            stream=urlsplit(dict(parse_qsl(urlsplit(url).query))['url'])
+            if not 1024<=stream.port<=65535:raise ValueError('Unexpected Viewer port')
+            slot,self._renderer_slot=self._renderer_slot,None
+            relay=StreamRelay(stream.port,reserved=slot)
+            self.transport.relays.append(relay)
+            self.state['loopback_forwarding']=True
+            return relay.port
+
     def _close_transport(self):
         with self.lock:
+            self._renderer_closing=True
+            if self._renderer_slot is not None:
+                try:self._renderer_slot.close()
+                except OSError:return False
+                self._renderer_slot=None
             if self.transport is None:return True
             try:closed=self.transport.close()
             except Exception as error:
@@ -815,6 +863,8 @@ class OfficialVisualization:
                     if selected is None:raise ValueError('设备类型未知或身份冲突，请重新发现 / Device type is unknown or conflicting; rescan')
                     kind=' '.join(str(found.get(k,'')) for k in ('model','type','device_type','device_name')).lower()
                     if serial.startswith('WH1') or ('hand' in kind and '2' not in kind and not serial.startswith('WH2')):raise ValueError('官方 viz 当前支持 Hand 2 和 Glove / Official viz supports Hand 2 and Glove')
+                    if self._renderer_slot is not None:raise ValueError('Previous Viewer socket cleanup unconfirmed')
+                    self._renderer_closing=False
                     self.token=token;self.config=config
                     self._return_route=(token,returning) if returning else None
                     self._entry_observation=None
@@ -836,6 +886,7 @@ class OfficialVisualization:
             except Exception as error:
                 if self.token==token:
                     self._set(busy=False,active=False,phase='error',viewer_url=None,error=str(error)[:700])
+                    self._close_transport()
                     self.token=None;self.thread=None;self.config=None
                 release(token,self.folder);raise
         return self.snapshot(theme)
@@ -1110,7 +1161,7 @@ class OfficialVisualization:
         else:
             confirmed=(self.state['phase']=='starting' and not self.native_stop.is_set() and not self.native_cancel_sent)
         confirmed=(confirmed and not reader.is_alive() and self.process is None
-                   and self.native_job is None and self.transport is None)
+                   and self.native_job is None and self.transport is None and self._renderer_slot is None)
         self.state.update(phase='error',busy=False,active=False,viewer_url=None,
             native_release='unconfirmed',error='原生 CLI 退出未确认，请重试停止 / Native CLI cleanup unconfirmed; retry Stop')
         if (reservation(self.folder)!=marker or marker.get('kind')!='viz'

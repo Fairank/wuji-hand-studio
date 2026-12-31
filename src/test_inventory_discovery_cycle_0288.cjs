@@ -14,6 +14,7 @@ function projection(){let now=1000000;class Clock extends Date{static now(){retu
 const advertisement=()=>({sn:SN,kind:'glove',last_seen:990,stale:false,in_use:false,selectable:true,official_available:true});
 function cadence(inventory){let now=1021000;class Clock extends Date{static now(){return now;}}const calls=[];
  const c={inventory:clone(inventory),destroyed:false,online:true,discoveryWanted:true,discoveryHolds:new Set(),lastRead:now,Date:Clock,
+  serviceRevision:0,networkReadRevision:0,loading:null,
   visible:()=>true,refresh:async()=>calls.push('refresh'),scan:async manual=>calls.push(['scan',manual]),render(){},schedule(){}};
  const a=source.indexOf(' const getTime='),b=source.indexOf(' const sessionOwner=',a);
  vm.runInNewContext(source.slice(a,b)+'\n'+fn('activeScan')+'\n'+fn('tick')+'\nthis.tick=tick;',c);
@@ -102,7 +103,8 @@ test('a network revision clears aged card history and schedules only a device-li
  update(state('same',4));assert.deepEqual(scheduled,[]);assert.equal(c.previousDisplayRows.length,1);
  update(state('same',5));assert.deepEqual(scheduled,[0]);assert.equal(c.previousDisplayRows.length,0);assert.equal(c.lastRead,0);
  assert.equal(c.discoveryWanted,false);assert.equal(c.serviceRevision,0);assert.equal(c.inventory.devices.length,1);
- update(state('same',5));update(state('new',1));assert.deepEqual(scheduled,[0]);assert.equal(c.serviceRevision,1);
+ update(state('same',5));assert.deepEqual(scheduled,[0]);
+ update(state('new',1));assert.deepEqual(scheduled,[0,0]);assert.equal(c.serviceRevision,1);
 });
 
 test('a network switch discards an in-flight old list and immediately reads once more',async()=>{

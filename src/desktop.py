@@ -117,6 +117,11 @@ def official_session_active():
 
 
 def main():
+    if sys.argv[1:2]==['--windows-sdk-glove-check']:
+        from windows_sdk_discovery import glove_check_main
+        try:code=glove_check_main(*sys.argv[2:])
+        except Exception:code=1
+        os._exit(code)
     if sys.argv[1:2]==['--windows-sdk-scan'] or sys.argv[1:]==['--windows-sdk-check']:
         from windows_sdk_discovery import worker_main
         if sys.argv[1]=='--windows-sdk-scan' and (len(sys.argv)!=4 or official_session_active()):

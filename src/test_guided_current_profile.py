@@ -63,6 +63,62 @@ class CurrentWearerTests(unittest.TestCase):
             self.assertEqual(e.run.call_args.kwargs['sdk_user'],IDENTITY)
             e.backup.assert_not_called()
 
+    def test_before_release_current_wearer_uses_one_read_then_start_rechecks(self):
+        with self.environment() as e:
+            self.assertEqual(e.service.preflight_guided(USER,'left'),PROFILE)
+            e.service.profile_read_check.assert_called_once()
+            self.assertEqual(e.calls,[('user','show')])
+            self.assertEqual(e.registry.call_count,2)
+            e.run.assert_not_called()
+            # A model saved during release must not inherit the earlier consent.
+            e.status.current['left_hand']['calibrated']=True
+            with self.assertRaisesRegex(ValueError,'replacement'):e.start()
+            self.assertEqual(e.calls,[('user','show')]*2)
+            e.backup.assert_not_called()
+            e.run.assert_not_called()
+
+    def test_before_release_same_name_changes_or_invalid_consent_preserve_owner(self):
+        for change in ('denied','changed_id','legacy_id','reported_id','inactive','model','consent'):
+            with self.subTest(change=change),self.environment() as e:
+                if change=='denied':e.service.profile_read_check.side_effect=ValueError('denied')
+                if change=='changed_id':e.registry.side_effect=[IDENTITY,dict(IDENTITY,user_id='other')]
+                if change=='legacy_id':
+                    del e.status.current['is_current']
+                    e.registry.side_effect=[IDENTITY,IDENTITY,dict(IDENTITY,user_id='other')]
+                if change=='reported_id':e.status.current['user_id']='other'
+                if change=='inactive':e.status.current['is_current']=False
+                if change=='model':e.status.current['left_hand']={}
+                if change=='consent':e.status.current['left_hand']['calibrated']=True
+                with self.assertRaises(ValueError):e.service.preflight_guided(USER,'left')
+                if change=='legacy_id':
+                    self.assertEqual(e.calls,[('user','show'),('user','list'),('user','show',USER),('user','show')])
+                else:self.assertEqual(e.calls,[] if change=='denied' else [('user','show')])
+                e.run.assert_not_called()
+                e.backup.assert_not_called()
+
+    def test_before_release_named_lookup_never_switches_or_creates_a_wearer(self):
+        for mode in ('other','missing','duplicate','create','legacy','linux'):
+            with self.subTest(mode=mode),self.environment() as e:
+                if mode=='legacy':del e.status.current['is_current']
+                if mode in ('other','missing','duplicate'):e.registry.side_effect=ValueError('not current')
+                if mode=='duplicate':e.status.users.append(dict(name=USER))
+                if mode in ('missing','create'):e.status.users=[]
+                with patch('official_device_discovery.use_native',return_value=mode!='linux'):
+                    if mode in ('missing','duplicate'):
+                        with self.assertRaises(ValueError):e.service.preflight_guided(USER,'left')
+                    else:
+                        row=e.service.preflight_guided(USER,'left',create_profile=mode=='create')
+                        self.assertEqual(row['name'],USER)
+                if mode in ('create','missing','duplicate'):
+                    self.assertEqual(e.calls,[('user','list')])
+                elif mode=='legacy':
+                    self.assertIn(('user','list'),e.calls)
+                    self.assertIn(('user','show',USER),e.calls)
+                else:self.assertEqual(e.calls,[('user','list'),('user','show',USER)])
+                if mode in ('create','linux'):e.registry.assert_not_called()
+                e.run.assert_not_called()
+                e.backup.assert_not_called()
+
     def test_changed_same_name_or_lost_identity_never_reaches_backup(self):
         for when in (1,2):
             for changed in (dict(IDENTITY,user_id='replacement'),ValueError('registry changed')):
