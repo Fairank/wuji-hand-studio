@@ -108,6 +108,15 @@ class HandoverTests(unittest.TestCase):
         return {'name':'calibration_handover','serial':SN,'viewer_token':TOKEN,'interface':'guided',
                 'profile':'Demo','side':'right','replace':False,**changes}
 
+    def test_replacement_consent_cannot_transfer_to_the_other_side(self):
+        with self.environment() as e:
+            with self.assertRaisesRegex(ValueError,'side'):
+                e.service.start(self.command(replace=True))
+            e.calibration.preflight_guided.assert_not_called()
+            e.calibration.start.assert_not_called()
+            self.assertTrue(e.viewer.snapshot()['active'])
+            e.relay.close.assert_not_called()
+
     def test_guided_handover_uses_exact_live_viewer_not_stale_advertisement(self):
         with self.environment() as e:
             result=e.service.start(self.command())

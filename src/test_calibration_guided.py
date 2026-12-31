@@ -342,6 +342,109 @@ class GuidedWorkerPreflightTests(unittest.TestCase):
             yield SimpleNamespace(args=[token,SN,'left','900','guided',USER,'keep'],capture=capture,
                 query=query,prepare=prepare,contained=contained,pipe=pipe,tty=tty)
 
+    @contextmanager
+    def direct(self, *, change=None, extra=(), answers=None,discovery=None):
+        import glove_windows_link,windows_ethernet
+        sn='WG1_TEST'
+        version='2026.12.21'
+        address='192.168.21.10:50001'
+        row=dict(sn=sn,device_type='wuji_glove',handedness='left',address='udp://'+address)
+        row.update(change or {})
+        with self.environment(override=dict(serial=sn,cli_version=version,calibration_route=discovery)) as env,ExitStack() as stack:
+            env.args[1]=sn
+            env.prepare.return_value={**COMPONENT,'version':version}
+            stack.enter_context(patch.object(native.sys,'platform','win32'))
+            env.local=stack.enter_context(patch.object(glove_windows_link,'_sources',return_value={'192.168.21.39'}))
+            env.link=stack.enter_context(patch.object(windows_ethernet.TOPOLOGY,'links',return_value=(('dock',1,1),)))
+            env.revision=stack.enter_context(patch.object(windows_ethernet.TOPOLOGY,'read',return_value=3))
+            def query(*args):
+                if args==('user','show'):return profile()
+                if args==('device','list','--no-probe'):return dict(devices=[row,*extra])
+                if args==('get','hand_side','--sn',sn):return dict(value='left',sn=sn)
+                if args in [('get',key,'--address',address) for key in ('hand_side','serial_number')]:
+                    if answers is not None:return next(answers)
+                    return dict(path=args[1],value='left' if args[1]=='hand_side' else sn)
+                raise AssertionError(repr(args))
+            env.query.side_effect=query
+            yield env
+
+    def test_direct_worker_reads_exact_device_twice_and_never_repeats_sn_discovery(self):
+        with self.direct() as env:
+            self.assertEqual(native.worker_main(env.args),0,env.capture.getvalue())
+            self.assertEqual([c.args[1] for c in env.query.call_args_list],
+                ['show','list','serial_number','hand_side','serial_number'])
+            env.pipe.assert_called_once_with([COMPONENT['binary'],'--jsonl','calib','hand-model',
+                '--address','192.168.21.10:50001','--timeout-s','900'])
+            env.tty.assert_not_called()
+
+    def test_only_exact_recent_inline_observation_skips_the_repeat_lookup(self):
+        import test_fast_entry_0115 as entry
+        row=dict(sn='WG1_TEST',device_type='wuji_glove',handedness='left',address='udp://192.168.21.10:50001')
+        started=time.monotonic()
+        with entry.PreviewEntryTests().discovered([row],supplement=False) as (viewer,read), \
+                patch('glove_windows_link._sources',return_value={'192.168.21.39'}):
+            route=viewer.calibration_route('WG1_TEST','left',started)
+            self.assertTrue(route)
+            self.assertIsNone(viewer.calibration_route('WG1_TEST','right',started))
+            self.assertIsNone(viewer.calibration_route('WG1_TEST','left',time.monotonic()+1))
+            read.assert_called_once()
+        for change in ({},dict(serial='WG1_OTHER'),dict(side='right'),dict(local='192.168.21.45'),
+                       dict(seen=time.time()-9),dict(tick=time.monotonic()-9)):
+            with self.subTest(change=change),self.direct(discovery={**route,**change}) as env:
+                self.assertEqual(native.worker_main(env.args),0,env.capture.getvalue())
+                calls=[c.args[1] for c in env.query.call_args_list]
+                self.assertEqual(calls,['show']+(['list'] if change else [])+['serial_number','hand_side','serial_number'])
+                env.pipe.assert_called_once()
+
+    def test_conflicting_reports_never_open_a_glove(self):
+        other=dict(sn='WG1_OTHER',device_type='wuji_glove',handedness='right')
+        for change,extra in [
+                (dict(status='conflict'),[]),(dict(serial='WG1_OTHER'),[]),
+                (dict(side='right'),[]),(dict(handedness='right'),[]),
+                (dict(device_type='wuji_hand'),[]),(dict(ip='192.168.21.12'),[]),
+                ({},[dict(other,address='udp://192.168.21.10:7447')]),
+                ({},[dict(other,ip='192.168.21.10')]),
+                ({},[dict(other,sn='WG1_TEST',address='udp://192.168.21.11:50001')])]:
+            with self.subTest(change=change,extra=extra),self.direct(change=change,extra=extra) as env:
+                self.assertEqual(native.worker_main(env.args),1)
+                self.assertEqual(env.query.call_count,2)
+                env.pipe.assert_not_called();env.tty.assert_not_called()
+
+    def test_device_swap_or_wrong_resource_during_preflight_blocks_capture(self):
+        serial=dict(path='serial_number',value='WG1_TEST')
+        side=dict(path='hand_side',value='left')
+        wrong=dict(serial,value='WG1_OTHER')
+        for replies in ([wrong],[dict(serial,path='firmware_version')],[serial,dict(side,error='busy')],
+                        [serial,dict(side,value='right')],[serial,side,wrong],[serial,side,dict(serial,sn='WG1_OTHER')]):
+            with self.subTest(replies=replies),self.direct(answers=iter(replies)) as env:
+                self.assertEqual(native.worker_main(env.args),1)
+                self.assertEqual(env.query.call_count,len(replies)+2)
+                env.pipe.assert_not_called();env.tty.assert_not_called()
+
+    def test_dock_change_ambiguous_source_or_missing_topology_blocks_capture(self):
+        for key,values in [('revision',[0]),('link',[None]),('revision',[3,3,3,4]),
+                           ('link',[('a',),('a',),('b',)]),('local',[{'a','b'}]),('local',[{'a'},{'a'},{'b'}])]:
+            with self.subTest(key=key,values=values),self.direct() as env:
+                getattr(env,key).side_effect=values
+                self.assertEqual(native.worker_main(env.args),1)
+                self.assertIn('network changed',env.capture.getvalue())
+                env.pipe.assert_not_called()
+
+    def test_new_wearer_after_direct_checks_cannot_inherit_capture(self):
+        with self.direct() as env,patch('calibration_identity.read_current_sdk_user',
+                side_effect=[SDK_USER,dict(SDK_USER,user_id='other')]):
+            self.assertEqual(native.worker_main(env.args),1)
+            self.assertIn('wearer identity changed',env.capture.getvalue())
+            env.pipe.assert_not_called()
+
+    def test_usb_or_no_local_route_keeps_original_serial_selector(self):
+        for change in [dict(address='usb://001'),dict(address='zenoh://local'),{}]:
+            with self.subTest(change=change),self.direct(change=change) as env:
+                env.local.return_value=set()
+                self.assertEqual(native.worker_main(env.args),0,env.capture.getvalue())
+                env.pipe.assert_called_once_with([COMPONENT['binary'],'--jsonl','calib','hand-model',
+                    '--sn','WG1_TEST','--timeout-s','900'])
+
     def test_worker_rechecks_profile_before_typed_side_and_machine_pipe(self):
         with self.environment() as env:
             self.assertEqual(native.worker_main(env.args),0)

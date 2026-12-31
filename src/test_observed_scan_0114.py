@@ -2,9 +2,11 @@
 from contextlib import ExitStack
 from unittest import TestCase
 from unittest.mock import Mock, patch
+import subprocess
 import time
 
 import cli_coordination
+import device_network
 from device_inventory import build_inventory
 import official_device_discovery as discovery
 import test_unified_device_discovery_0279 as shared
@@ -152,6 +154,24 @@ class ObservedScanTests(TestCase):
         self.assertEqual(failed['devices'], [])
         self.assertIsNone(failed['network_notice'])
         self.assertIn('failed read', failed['error'])
+
+    def test_adapter_timeout_before_or_after_discovery_keeps_fresh_cli_rows(self):
+        def timeout(command, **kwargs):
+            raise subprocess.TimeoutExpired(command, kwargs['timeout'])
+        def read(*args, **kwargs):
+            with patch.object(subprocess, 'run', side_effect=timeout):
+                device_network.read_windows()
+        for hook in (self.before, self.after):
+            with self.subTest(hook=hook):
+                hook.side_effect = read
+                state = self.scan()
+                hook.side_effect = None
+                self.assertIsNone(state['error'])
+                self.assertEqual(state['devices'], [GLOVE])
+                self.assertIn('Could not verify the dedicated device routes', state['network_notice'])
+                self.assertNotIn('Get-NetIPAddress', state['network_notice'])
+                self.assertFalse(cli_coordination.reservation(self.view.folder))
+                self.assertIsNone(self.scan(manual=True)['network_notice'])
 
     def test_replaced_viewer_cannot_finish_the_prior_discovery(self):
         def replace(folder, token, revision, cancelled, check, rows, **kwargs):

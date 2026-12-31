@@ -599,6 +599,18 @@ class OfficialVisualization:
         except (OSError,ValueError,AttributeError):return None
         return dict(serial=serial,side=device['side'],address=raw['address'],local=local,seen=stamp[0],tick=stamp[1])
 
+    def calibration_route(self,serial,side,scan_started):
+        """Only the inline scan committed by this explicit calibration request."""
+        from bridge_config import load_config
+        from windows_ethernet import TOPOLOGY
+        with self.lock:
+            s=self.state
+            if (not self._viewer_observation or self._viewer_observation[1]<scan_started or self._entry_observation
+                    or s.get('phase')!='idle' or s.get('busy') or s.get('active')
+                    or self.scan_token or self.token or not TOPOLOGY.links()):return None
+            route=self._viewer_route(serial,'2026.12.21',load_config())
+            if route and route['side']==side and route['seen']==s.get('scanned_at'):return route
+
     def take_released_glove(self,source,serial,side,config):
         """Transfer a confirmed live Viewer endpoint once, never a directory guess.
 
@@ -610,11 +622,13 @@ class OfficialVisualization:
             if not proof or not isinstance(source,dict):return None
             token,route,network,stopped=proof
             s=self.state
+            age=time.time()-route['seen']
+            elapsed=monotonic()-route['tick']
             if (source.get('mode')!='official' or source.get('kind')!='glove'
                     or source.get('session')!=token or source.get('serial')!=serial
                     or route['serial']!=serial or route['side']!=side
                     or not 0<=monotonic()-stopped<4
-                    or not 0<=time.time()-route['seen']<30 or not 0<=monotonic()-route['tick']<30
+                    or not (0<=age and 0<=elapsed and abs(age-elapsed)<2)
                     or s.get('phase')!='idle' or s.get('native_release')!='graceful'
                     or s.get('backend')!='windows_native' or s.get('cli_version')!='2026.12.21'
                     or any(s.get(k) for k in ('busy','active','scanning','error','sdk_error','viewer_error','scan_cleanup_required'))
@@ -638,9 +652,27 @@ class OfficialVisualization:
                     if (self._network_revision(config,refresh=True)!=network or
                             _sources(host)!={route['local']}):
                         raise ValueError('接入时网口已改变，请重新查找 / Glove link changed during handover')
-                return value,guard_link
-            except (OSError,ValueError,AttributeError):pass
-            return None
+            except (OSError,ValueError,AttributeError):return None
+            if max(age,elapsed)<30:return value,guard_link
+            reported=copy.deepcopy(reported)
+        # A long preview has outlived discovery. Use its just-released socket
+        # endpoint only for a fresh read, under the switch's CLI gate and
+        # without holding the Viewer lock. Never renew the directory entry.
+        from native_cli import json_command
+        try:
+            identity=json_command('get','serial_number','--address',value['address'])
+            if identity!={'path':'serial_number','value':serial}:return None
+            guard_link()
+        except (OSError,ValueError,RuntimeError,AttributeError):return None
+        with self.lock:
+            if (not 0<=monotonic()-stopped<4 or self.token or self.scan_token or self.process
+                    or self.native_job or self.transport or self._released_glove or self._direct_session
+                    or self.state is not s or s.get('phase')!='idle' or s.get('native_release')!='graceful'
+                    or s.get('scanned_at')!=route['seen'] or self.observation_network!=network
+                    or self.observation_config!=config or s.get('reported_device')!=reported
+                    or any(s.get(k) for k in ('busy','active','scanning','error','sdk_error','viewer_error','scan_cleanup_required'))):
+                return None
+        return value,guard_link
 
     def discover_inline(self):
         """Explicit synchronous scan for calibration, with identical ownership."""

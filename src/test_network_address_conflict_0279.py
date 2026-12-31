@@ -85,6 +85,35 @@ class AddressChoiceTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 network.read_windows()
 
+    def test_adapter_read_errors_do_not_expose_the_command_or_apply_cached_settings(self):
+        cached = [nic(GUID)]
+        original = copy.deepcopy(cached)
+        topology = SimpleNamespace(read=lambda: 11)
+        with patch.dict(sys.modules, windows_ethernet=SimpleNamespace(TOPOLOGY=topology)), \
+                patch.object(network.sys, 'platform', 'win32'), \
+                patch.object(network, '_setup', None), \
+                patch.object(network, '_cache', cached), \
+                patch.object(network, '_run_elevated_route_script') as elevated:
+            for failure in (subprocess.TimeoutExpired, subprocess.CalledProcessError):
+                def fail(command, **options):
+                    self.assertEqual(options['timeout'], 12)
+                    self.assertIn('Get-NetIPAddress', command[-1])
+                    if failure is subprocess.TimeoutExpired:
+                        raise failure(command, 12)
+                    raise failure(1, command)
+                with self.subTest(failure=failure), patch.object(subprocess, 'run', side_effect=fail):
+                    with self.assertRaises(RuntimeError) as caught:
+                        network.configure(GUID)
+                    message = str(caught.exception)
+                    self.assertIn('网卡', message)
+                    self.assertIn('adapter', message)
+                    self.assertNotIn('powershell', message.lower())
+                    self.assertNotIn('Get-NetIPAddress', message)
+                    self.assertIs(network._cache, cached)
+                    self.assertEqual(cached, original)
+                    self.assertIsNone(network._setup)
+                    elevated.assert_not_called()
+
     def test_explicit_configure_rechecks_occupancy_and_launches_only_available_address(self):
         calls = []
 

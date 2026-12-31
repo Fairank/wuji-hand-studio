@@ -40,6 +40,69 @@ def _attach_pipes(*,output_only=False):
         setattr(sys,attribute,stream)
 
 
+def _guided_target(serial,side,version,query,discovery=None):
+    """Resolve the exact Windows WG1 using passive discovery, never a supplied IP."""
+    fallback=['--sn',serial]
+    if (sys.platform!='win32' or version!='2026.12.21' or not serial.startswith('WG1')
+            or side not in ('left','right')):return fallback,None
+    from calibration_transport import route_from_discovery
+    from device_inventory import normalize_devices
+    from glove_windows_link import _sources
+    from windows_ethernet import TOPOLOGY
+    revision=TOPOLOGY.read(refresh=True)
+    links=TOPOLOGY.links()
+    selector=None
+    if isinstance(discovery,dict) and discovery.get('side')==side:
+        from official_visualization import _viewer_selector
+        selector=_viewer_selector(serial,version,discovery)
+    if selector and selector[0]=='--address':
+        # Only the private marker carries the just-completed inline scan.
+        # Neither browser input nor the user's last known address is accepted.
+        return _verified_target(serial,selector[1],{discovery['local']},revision,links,query)
+    report=query('device','list','--no-probe')
+    if not isinstance(report,dict) or report.get('error') is not None or not isinstance(report.get('devices'),list):
+        raise ValueError('无法核对手套列表 / Invalid glove discovery response')
+    rows=report['devices']
+    info=normalize_devices(rows,source='official_cli',observed_at=time.time())
+    if info['conflicts'] or info['rejected'] or len(rows)!=len(info['devices']):
+        raise ValueError('手套目录身份冲突，请重新查找 / Ambiguous glove discovery')
+    device=next((d for d in info['devices'] if d['sn']==serial),None)
+    if not device:return fallback,None
+    row=next((d for d in rows if (d.get('sn') or d.get('serial'))==serial),None)
+    if (not row or not device['selectable'] or device.get('address_conflicts') or device['kind']!='glove'
+            or device['side'] not in (None,side) or row.get('status') not in (None,'online','available','reachable')):
+        raise ValueError('手套身份或左右手不一致 / Glove identity or hand side changed')
+    if (device['transport']!='udp' or row.get('device_type')!='wuji_glove'
+            or row.get('handedness')!=side or row.get('sn')!=serial):return fallback,None
+    if len(device['addresses'])!=1:
+        raise ValueError('手套地址冲突 / Ambiguous glove address')
+    route=route_from_discovery(rows,serial)
+    if not route:return fallback,None
+    address=route['address']
+    if row.get('address')!='udp://'+address or not address.endswith(':50001'):return fallback,None
+    local=_sources(address.split(':')[0])
+    if not local:return fallback,None
+    return _verified_target(serial,address,local,revision,links,query)
+
+
+def _verified_target(serial,address,local,revision,links,query):
+    from glove_windows_link import _sources
+    from windows_ethernet import TOPOLOGY
+    host=address.split(':')[0]
+    def check_network():
+        if (not revision or not links or len(local)!=1 or TOPOLOGY.read(refresh=True)!=revision
+                or TOPOLOGY.links()!=links or _sources(host)!=local):
+            raise ValueError('手套网络已变化，请重新查找 / Glove network changed; repeat discovery')
+    def verify():
+        check_network()
+        identity=query('get','serial_number','--address',address)
+        if identity!={'path':'serial_number','value':serial}:
+            raise ValueError('手套序列号不匹配，请重新查找 / Glove serial number differs; repeat discovery')
+        check_network()
+    verify()
+    return ['--address',address],verify
+
+
 def worker_main(arguments):
     """Internal entry; no device command before job, user and side validation."""
     _attach_pipes()
@@ -86,14 +149,21 @@ def worker_main(arguments):
             elif marker.get('interface') in ('guided','restore'):raise ValueError('Owned worker mode cannot become an unrelated interactive terminal')
             # The official skill specifies the exact top-level typed value.
             # Missing, numeric or unknown values do not establish handedness.
-            hand={} if restoring else json_command('get','hand_side','--sn',serial)
+            selector,verify=(['--sn',serial],None)
+            if guided:selector,verify=_guided_target(serial,expected_side,marker.get('cli_version'),json_command,
+                                                    marker.get('calibration_route'))
+            hand={} if restoring else json_command('get','hand_side',*selector)
             side=expected_side if restoring else hand.get('value') if isinstance(hand,dict) else None
-            if side not in ('left','right') or expected_side!='auto' and side!=expected_side:
+            if (side not in ('left','right') or expected_side!='auto' and side!=expected_side
+                    or verify and hand!={'path':'hand_side','value':expected_side}):
                 raise ValueError('Selected glove hand side could not be verified / 手套左右手核对失败')
             device=hand.get('device')
             if device is not None and not isinstance(device,dict):raise ValueError('Invalid official device identity')
-            for returned in (hand.get('sn'),hand.get('serial'),(device or {}).get('sn')):
+            for returned in (hand.get('sn'),hand.get('serial'),(device or {}).get('sn'),(device or {}).get('serial')):
                 if returned is not None and returned!=serial:raise ValueError('Official CLI returned a different device identity')
+            if verify:
+                verify()
+                require_sdk_user(read_current_sdk_user(user),marker.get('sdk_user'),user)
             component=prepare(strict=True)
             if component['version']!=marker.get('cli_version'):raise ValueError('Official CLI changed before capture')
             if restoring:
@@ -110,11 +180,11 @@ def worker_main(arguments):
                   else 'official_jsonl_native' if guided else 'official_tty')
         print(json.dumps(dict(type='ready',source=source,serial=serial,side=side)),flush=True)
         # Human mode owns its original user/overwrite prompts, pose art and result.
-        # A single exact SN selector is used; side is independently verified above.
+        # One selector only. A direct route has also passed exact identity checks.
         if restore_profile:
             return run([component['binary'], '--json', 'user', 'import', str(archive), '--as', restore_profile])
         if restoring:return run([component['binary'],'user','import',str(archive)])
-        return run([component['binary'],*(['--jsonl'] if guided else []),'calib','hand-model','--sn',serial,'--timeout-s',timeout])
+        return run([component['binary'],*(['--jsonl'] if guided else []),'calib','hand-model',*selector,'--timeout-s',timeout])
     except Exception as error:
         print(json.dumps(dict(type='error',message=str(error)[:700])),flush=True)
         return 1
@@ -146,7 +216,7 @@ class NativeCalibration:
         """The original Human TTY owns user selection and overwrite prompts."""
         return self._start(serial,expected_side,timeout,cancel_check=cancel_check)
 
-    def start_guided(self,serial,side,user,replace=False,timeout=900,*,cancel_check=None):
+    def start_guided(self,serial,side,user,replace=False,timeout=900,*,cancel_check=None,discovery=None):
         from calibration_guided import validate_profile
         from calibration_identity import read_current_sdk_user
         from native_cli import json_command
@@ -167,7 +237,8 @@ class NativeCalibration:
                 cli_version=prepare(strict=True)['version'],cancel_check=cancel_check)
         try:
             if cancel_check is not None:cancel_check()
-            return self._start(serial,side,timeout,user=user,replace=replace,sdk_user=sdk_user,cancel_check=cancel_check,run_id=run_id,backup=backup)
+            return self._start(serial,side,timeout,user=user,replace=replace,sdk_user=sdk_user,cancel_check=cancel_check,
+                               run_id=run_id,backup=backup,discovery=discovery)
         except BaseException as error:
             if backup and self.owner.run.get('id')!=run_id:
                 self._start_failure(error,run_id,serial,side,user,sdk_user,backup,False,False)
@@ -181,7 +252,7 @@ class NativeCalibration:
         return self._start(value['serial'],value['side'],timeout,user=value['profile'],sdk_user=value['sdk_user'],
             backup=CalibrationBackups.summary(value),restoring=True,restore_copy=restore_copy)
 
-    def _start(self,serial,expected_side,timeout,user=None,replace=False,sdk_user=None,cancel_check=None,run_id=None,backup=None,restoring=False,restore_copy=False):
+    def _start(self,serial,expected_side,timeout,user=None,replace=False,sdk_user=None,cancel_check=None,run_id=None,backup=None,restoring=False,restore_copy=False,discovery=None):
         run_id=run_id or uuid.uuid4().hex
         if (not isinstance(serial,str) or not re.fullmatch('[A-Za-z0-9][A-Za-z0-9_-]{0,79}',serial)
                 or expected_side not in (None,'left','right') or type(timeout) is not int or not 60<=timeout<=1800):
@@ -217,6 +288,7 @@ class NativeCalibration:
                     from calibration_identity import sdk_user_identity
                     sdk_user=sdk_user_identity(sdk_user,user)
                     marker.update(interface='guided',user=user,replace=replace,sdk_user=sdk_user)
+                    if discovery is not None:marker['calibration_route']=discovery
                 atomic(self.folder/'session.json',marker)
                 command=[sys.executable]
                 if not getattr(sys,'frozen',False):command.append(str(Path(__file__).with_name('desktop.py')))

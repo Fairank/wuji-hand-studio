@@ -100,8 +100,15 @@ def analyse(adapters, address='', side='left', *, target='hand'):
 
 
 def _run(command):
-    r = subprocess.run(command, capture_output=True, timeout=12,
-                       creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+    # Subprocess errors include the full command. Report a failed adapter read
+    # to the route observer without exposing the script or inferring a free IP.
+    try:
+        r = subprocess.run(command, capture_output=True, timeout=12,
+                           creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+    except subprocess.TimeoutExpired:
+        raise RuntimeError('读取网卡信息超时，请重试。 / Network adapter check timed out. Try again.') from None
+    except subprocess.SubprocessError:
+        raise RuntimeError('无法读取网卡信息，请重试。 / Could not read device network adapters. Try again.') from None
     if r.returncode:
         raise RuntimeError('Could not read device network adapters')
     return r.stdout.decode('utf-8-sig', errors='replace')

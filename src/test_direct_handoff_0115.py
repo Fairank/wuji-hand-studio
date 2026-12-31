@@ -85,6 +85,32 @@ class DirectHandoffTests(unittest.TestCase):
                 self.assertIsNone(v.take_released_glove(source,SN,'left' if case=='side' else 'right',cfg))
                 self.assertIsNone(v.take_released_glove(source,SN,'right',cfg))
 
+    def test_long_viewer_revalidates_endpoint_without_renewing_scan_or_reusing_receipt(self):
+        for case in ('ok','wrong','unreachable','new_owner','dock','clock','late','new_report'):
+            with self.subTest(case=case),self.released() as (v,source,cfg,sources):
+                route=v._released_glove[1]
+                route['seen']-=90;route['tick']-=90
+                stamp=v.state['scanned_at']=route['seen']
+                if case=='clock':route['tick']-=30
+                def reply(*args):
+                    if case=='unreachable':raise ValueError('cannot reach device')
+                    if case=='new_owner':v.token='c'*32
+                    if case=='new_report':v.state['reported_device']['sn']='WG1_OTHER'
+                    if case=='dock':sources.return_value=set()
+                    return dict(path='serial_number',value='WG1_OTHER' if case=='wrong' else SN)
+                clock=time.monotonic()
+                with patch('native_cli.json_command',side_effect=reply,create=True) as read, \
+                        patch('official_visualization.monotonic',side_effect=[clock,clock,clock+(6 if case=='late' else 0)]):
+                    result=v.take_released_glove(source,SN,'right',cfg)
+                if case=='clock':read.assert_not_called()
+                else:read.assert_called_once_with('get','serial_number','--address','192.168.2.101:50001')
+                if case=='ok':
+                    self.assertEqual(result[0]['address'],'192.168.2.101:50001')
+                    result[1]()
+                else:self.assertIsNone(result)
+                self.assertIsNone(v.take_released_glove(source,SN,'right',cfg))
+                self.assertEqual(v.state['scanned_at'],stamp)
+
     def test_only_same_glove_authorized_switch_can_consume(self):
         case=saved.SavedControllerTests()
         for allowed in (True,False):

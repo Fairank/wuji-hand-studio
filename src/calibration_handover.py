@@ -177,6 +177,7 @@ class CalibrationHandover:
                 self._not_cancelled()
                 # A stale selection is refreshed only after the final explicit
                 # Start. Discovery never opens a streaming connection.
+                scan_started=time.monotonic()
                 rows=self.controller.calibration_devices(fresh=True)
                 from calibration_cli import is_glove_device
                 matches=[row for row in rows if isinstance(row,dict)
@@ -194,6 +195,11 @@ class CalibrationHandover:
                 import os
                 record=dict(source='explicit_calibration',serial=serial,side=side,
                             owner_pid=os.getpid(),owner_start=identity(os.getpid()),checked_at=time.time())
+                proof=getattr(viewer,'calibration_route',None)
+                if interface=='guided' and callable(proof) and matches[0].get('source')=='official_cli':
+                    route=proof(serial,side,scan_started)
+                    if isinstance(route,dict) and route.get('address')==matches[0].get('address'):
+                        record['calibration_route']=route
                 self._set(phase='starting')
                 state=self.controller.calibration.start(side,serial,replace,interface=interface,
                     connected=record,profile=command.get('profile'),create_profile=create,
@@ -251,6 +257,8 @@ class CalibrationHandover:
                 side=record['side'] or requested_side
                 if side not in ('left','right'):
                     raise ValueError('请先确认本次手套的左右手 / Confirm the selected glove hand side first')
+                if interface=='guided' and replace and side!=requested_side:
+                    raise ValueError('请重新确认要替换的手型侧别 / Confirm the hand side to replace')
                 if interface=='guided':self.controller.calibration.preflight_guided(profile,side,replace,create_profile=create_profile)
                 self._not_cancelled()
                 # This marks only our local transition, not a claim of new

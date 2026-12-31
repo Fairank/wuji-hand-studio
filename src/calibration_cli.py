@@ -378,6 +378,8 @@ class CalibrationCLI:
                 with self.lock:self.native=native
                 options=dict(cancel_check=cancel_check) if cancel_check is not None else {}
                 if interface=='terminal':return native.start_human(serial,expected_side=side,timeout=timeout_s,**options)
+                if connected.get('source')=='explicit_calibration' and isinstance(connected.get('calibration_route'),dict):
+                    options['discovery']=connected['calibration_route']
                 return native.start_guided(serial,side,profile,replace,timeout_s,**options)
         if side not in ('left', 'right') or not isinstance(serial, str) or not _SERIAL.fullmatch(serial):
             raise ValueError('Select a discovered glove and its hand side')
